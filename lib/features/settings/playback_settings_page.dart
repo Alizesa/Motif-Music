@@ -163,7 +163,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             key: const ValueKey('preload-next-track'),
             title: const Text('预加载下一首'),
             subtitle: const Text(
-              '缓冲充足且接近曲尾时，提前校验并准备下一首 LX 音频的开头。可能用到少量流量，不保存文件。',
+              '缓冲充足且接近曲尾时，按已选音源顺序预读下一首 LX 音频的开头。可能用到少量流量，不保存文件。',
             ),
             value: settings.value.preloadNext,
             onChanged: settings.isReady && !settings.isSaving

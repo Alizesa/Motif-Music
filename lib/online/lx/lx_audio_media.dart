@@ -7,6 +7,7 @@ import 'fixture/lx_fixture_wave.dart';
 import '../domain/online_error.dart';
 import 'lx_audio_check.dart';
 import 'lx_flac_integrity.dart';
+import 'lx_preload_budget.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
 const _flacEndBudget = 32 * 1024;
@@ -22,7 +23,7 @@ Future<ControlledAudioInput> openLxAudio(
   FixtureRangeTransport transport,
   PcmCancellation cancellation, {
   bool sequential = false,
-  bool preload = false,
+  LxPreloadBudget? preload,
   LxAudioCheck? check,
 }) async {
   final first = await cancellation.until(
@@ -35,10 +36,17 @@ Future<ControlledAudioInput> openLxAudio(
     final probe = _Probe(
       first.body,
       cancellation,
-      limit: preload ? _preloadFirstResponseLimit : null,
+      limit: preload == null ? null : _preloadFirstResponseLimit,
+      budget: preload,
     );
     final magic = await probe.read(4);
     if (_text(magic) == 'RIFF') {
+      // The WAV reader checks a fixed header; its first four bytes have
+      // already been read and charged by the probe above.
+      if (preload?.reserveMedia(FixtureWave.headerBytes - magic.length) ==
+          false) {
+        throw _formatError;
+      }
       final wave = await FixtureWave.openManaged(
         _FirstResponse(
           transport,
@@ -113,10 +121,14 @@ Future<ControlledAudioInput> openLxAudio(
             seekable &&
             flac.maxFrame > 0 &&
             flac.maxFrame + 128 <= _flacEndBudget) {
+          final tailBytes = flac.maxFrame + 128;
+          // Reserve the tail even if the range later proves unusable. A warm
+          // candidate cannot skip a check just because earlier sources failed.
+          if (preload?.reserveMedia(tailBytes) == false) throw _formatError;
           final tail = await _readFlacTail(
             transport,
             envelope.size,
-            flac.maxFrame + 128,
+            tailBytes,
             envelope.tag!,
             cancellation,
           );
@@ -173,11 +185,12 @@ Future<ControlledAudioInput> openLxAudio(
         (check == null && dataOffset + audio.length == envelope.size)) {
       throw _formatError;
     }
-    final extra = preload
+    final extra = preload != null
         ? await probe.read(
             (lxPreloadHeadBytes - audio.length)
                 .clamp(0, envelope.size - probe.offset)
-                .clamp(0, _preloadFirstResponseLimit - probe.offset),
+                .clamp(0, _preloadFirstResponseLimit - probe.offset)
+                .clamp(0, preload.mediaBytesLeft),
           )
         : const <int>[];
     cancellation.check();
@@ -605,8 +618,9 @@ final class _AudioRead implements ControlledPcmRead {
 }
 
 final class _Probe {
-  _Probe(this.body, this.cancellation, {this.limit});
+  _Probe(this.body, this.cancellation, {this.limit, this.budget});
   final int? limit;
+  final LxPreloadBudget? budget;
   final ControlledPcmRead body;
   final PcmCancellation cancellation;
   int offset = 0;
@@ -617,7 +631,11 @@ final class _Probe {
     while (done < count) {
       final limit = (count - done).clamp(1, 32 * 1024);
       final chunk = await cancellation.until(body.read(limit));
-      if (chunk.isEmpty || chunk.length > limit) throw _formatError;
+      if (chunk.isEmpty ||
+          chunk.length > limit ||
+          budget?.reserveMedia(chunk.length) == false) {
+        throw _formatError;
+      }
       result.setRange(done, done + chunk.length, chunk);
       done += chunk.length;
       offset += chunk.length;
@@ -636,7 +654,9 @@ final class _Probe {
   }
 
   void _checkBudget(int count) {
-    if (count < 0 || (limit != null && count > limit! - offset)) {
+    if (count < 0 ||
+        (limit != null && count > limit! - offset) ||
+        (budget != null && count > budget!.mediaBytesLeft)) {
       throw _formatError;
     }
   }

@@ -61,6 +61,8 @@ final class FixtureWave implements ControlledPcmInput {
     return openManaged(transport, cancellation);
   }
 
+  static const headerBytes = _headerBytes;
+
   /// The transport owns the URL and checks its destination on every open.
   static Future<FixtureWave> openManaged(
     FixtureRangeTransport transport,

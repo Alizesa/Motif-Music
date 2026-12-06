@@ -15,6 +15,7 @@ import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/lx/lx_source_manager.dart';
 import 'package:motif/online/lx/lx_source_store.dart';
@@ -49,6 +50,7 @@ void main() {
   late List<int> totals;
   late int? duration, detailDuration;
   late int detailCalls, scriptRequests, admittedRequests;
+  late Map<String, int> requestsForSource;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
   setUp(() async {
@@ -71,6 +73,7 @@ void main() {
     detailDuration = null;
     detailCalls = 0;
     scriptRequests = admittedRequests = 0;
+    requestsForSource = {};
     owner = PcmCancellation();
     saved = BytesBuilder();
     totals = [];
@@ -108,7 +111,7 @@ void main() {
         final p = event['source'];
         final tier = (event['info'] as Map)['type'];
         attempts.add('$p/$name/$tier');
-        for (var i = 0; i < scriptRequests; i++) {
+        for (var i = 0; i < (requestsForSource[name] ?? scriptRequests); i++) {
           await onRequest({
             'url': 'https://api.fixture.invalid/candidate-$i',
             'options': <String, Object?>{},
@@ -191,16 +194,18 @@ void main() {
     write: write ?? (chunk) async => saved.add(chunk),
   );
 
-  Future<ControlledOnlineStream?> preload({String? primary}) =>
-      registry.preload(
-        catalogTrack(duration: duration),
-        OnlineQuality.standard,
-        preferredSourceId: primary ?? ids['A']!,
-        fallbackOrder: [ids['B']!],
-        scriptOrder: const [],
-        cancellation: owner,
-        mayUseOnline: () async => true,
-      );
+  Future<ControlledOnlineStream?> preload({
+    String? primary,
+    List<String>? backups,
+  }) => registry.preload(
+    catalogTrack(duration: duration),
+    OnlineQuality.standard,
+    preferredSourceId: primary ?? ids['A']!,
+    fallbackOrder: backups ?? [ids['B']!],
+    scriptOrder: const [],
+    cancellation: owner,
+    mayUseOnline: () async => true,
+  );
 
   test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
     scriptRequests = 6;
@@ -229,25 +234,115 @@ void main() {
     expect(opens, ['A', 'A']);
   });
 
-  test('managed preload refuses a preview without background platform, script, or QQ fallback', () async {
-    media['A'] = mp3Fixture().sublist(0, 417 * 250);
-    await expectLater(preload(), throwsA(isA<LxAudioCheckFailure>()));
-    expect(attempts, ['tx/A/128k']);
-    expect(opens, ['A']);
-    expect(bodies.single.readers.single.closed, isTrue);
-    expect(catalog.queries, isEmpty);
-    expect(qq.calls, isEmpty);
+  test(
+    'a preview advances to the enabled, selected backup on the same platform',
+    () async {
+      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      final stream = (await preload())!;
+      expect(stream.sourceId, ids['B']);
+      expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+      expect(opens, ['A', 'B']);
+      expect(bodies.first.readers.single.closed, isTrue);
+      expect(catalog.queries, isEmpty);
+      expect(qq.calls, isEmpty);
+      stream.input.close();
+    },
+  );
+
+  test('the warm script budget is shared by primary and backup', () async {
+    requestsForSource = {'A': 3, 'B': 3};
+    unavailable.add('tx/A');
+    final stream = (await preload())!;
+    expect(stream.sourceId, ids['B']);
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(admittedRequests, LxPreloadBudget.maxScriptRequests);
+    expect(opens, ['B']);
+    stream.input.close();
   });
 
-  test('managed preload skips a forced alternate channel and missing duration without requests', () async {
+  test(
+    'discarded candidates count toward the same media byte budget',
+    () async {
+      const tag = 120 * 1024;
+      media['A'] = Uint8List.fromList([
+        73,
+        68,
+        51,
+        4,
+        0,
+        0,
+        0,
+        tag >> 14 & 127,
+        tag >> 7 & 127,
+        tag & 127,
+        ...Uint8List(tag),
+        ...mp3Fixture(id3: false).sublist(0, 417 * 250),
+      ]);
+      final stream = (await preload())!;
+      expect(stream.sourceId, ids['B']);
+      expect(opens, ['A', 'B']);
+      final used = bodies.fold(
+        0,
+        (count, body) => count + body.readers.single.offset,
+      );
+      expect(used, LxPreloadBudget.maxMediaBytes);
+      final input = stream.input as ControlledEncodedInput;
+      final reader = await input.openAt(0, PcmCancellation());
+      expect(await reader.read(8192), media['B']!.sublist(74, 74 + 8192));
+      reader.close();
+      input.close();
+    },
+  );
+
+  test(
+    'does not cross the real foreground QQ boundary to preload a later script',
+    () async {
+      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      await expectLater(
+        preload(backups: ['qq', ids['B']!]),
+        throwsA(isA<LxAudioCheckFailure>()),
+      );
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+      expect(catalog.queries, isEmpty);
+      expect(qq.calls, isEmpty);
+    },
+  );
+
+  for (final code in [401, 403, 429]) {
+    test(
+      'terminal media HTTP $code stops preloading instead of contacting the backup',
+      () async {
+        status['A'] = code;
+        await expectLater(preload(), throwsA(isA<OnlineException>()));
+        expect(attempts, ['tx/A/128k']);
+        expect(opens, ['A']);
+        expect(bodies.single.readers.single.closed, isTrue);
+      },
+    );
+  }
+
+  test(
+    'a non-tx primary by itself or missing duration does not trigger network',
+    () async {
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.kw), isTrue);
+      expect(await preload(backups: const []), isNull);
+      duration = null;
+      expect(await preload(), isNull);
+      expect(attempts, isEmpty);
+      expect(opens, isEmpty);
+      expect(detailCalls, 0);
+      expect(catalog.queries, isEmpty);
+    },
+  );
+
+  test('a selected tx candidate can precede a different-platform primary in the real order', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.kw), isTrue);
-    expect(await preload(), isNull);
-    duration = null;
-    expect(await preload(primary: ids['B']!), isNull);
-    expect(attempts, isEmpty);
-    expect(opens, isEmpty);
-    expect(detailCalls, 0);
+    final stream = (await preload())!;
+    expect(stream.sourceId, ids['B']);
+    expect(attempts, ['tx/B/128k']);
     expect(catalog.queries, isEmpty);
+    stream.input.close();
   });
 
   test('backup selection drives playback in its saved order without selecting a mode', () async {

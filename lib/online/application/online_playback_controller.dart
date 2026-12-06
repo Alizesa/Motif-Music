@@ -39,16 +39,15 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (engine case BufferedAudioEngine buffering) {
       _subscriptions.add(
         buffering.waitingForPlaybackBuffer.listen((waiting) {
-          if (waiting) _suspendPreload(pendingOnly: true);
+          if (waiting && !_loading) _suspendPreload(pendingOnly: true);
         }),
       );
     }
     _subscriptions.addAll([
       engine.playWhenReady.listen((value) {
         _playing = value;
-        // The engine may publish not-playing just before natural completion.
-        // Keep an already verified prefix available for that handoff.
-        if (!value) _suspendPreload(pendingOnly: true);
+        _clearPreloadPause();
+        if (!value && !_loading) _pausePreloadAfterCompletionSignal();
         _notify();
       }),
       engine.position.listen((value) {
@@ -100,6 +99,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   late OnlinePlaybackPreferences _preloadPreferences;
   Duration? _preloadSincePosition;
   Duration? _preloadLastPosition;
+  Timer? _preloadPause;
   bool _catalogLocal = false;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Future<void> _engineTail = Future.value();
@@ -164,13 +164,33 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   void _resetPreload() {
+    _clearPreloadPause();
     _preloader.reset();
     _preloadSincePosition = _preloadLastPosition = null;
   }
 
   void _suspendPreload({bool pendingOnly = false}) {
+    _clearPreloadPause();
     _preloader.cancel(pendingOnly: pendingOnly);
     _preloadSincePosition = _preloadLastPosition = null;
+  }
+
+  void _clearPreloadPause() {
+    _preloadPause?.cancel();
+    _preloadPause = null;
+  }
+
+  void _pausePreloadAfterCompletionSignal() {
+    _preloadSincePosition = _preloadLastPosition = null;
+    if (_closed || !_preloader.hasPending) return;
+    // The native engine can publish not-playing immediately before EOF on
+    // another event stream. Keep the attempt for that transition, not a pause.
+    _preloadPause = Timer(const Duration(milliseconds: 200), () {
+      _preloadPause = null;
+      if (!_closed && !_playing && !_loading) {
+        _suspendPreload(pendingOnly: true);
+      }
+    });
   }
 
   void _maybePreload() {
@@ -262,7 +282,8 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<bool> _load(QqTrack track, void Function() commitQueue) async {
     if (_closed) return false;
-    _preloader.keepReadyFor(track);
+    _clearPreloadPause();
+    _preloader.keepFor(track);
     _preloadSincePosition = _preloadLastPosition = null;
     final generation = ++_generation;
     _intent?.cancel();
@@ -292,11 +313,14 @@ class OnlinePlaybackController extends ChangeNotifier {
         fallbackSourceId: preferences.fallbackSourceId,
         fallbackOrder: preferences.fallbackOrder,
         scriptOrder: preferences.scriptOrder,
-        confirm: confirmLocal,
+        confirm: (track, local) {
+          _preloader.cancel();
+          return confirmLocal(track, local);
+        },
         isCurrent: isCurrent,
         cancellation: intent,
         trace: trace,
-        takePreloaded: () => _preloader.take(track, preferences),
+        takePreloaded: () => _preloader.take(track, preferences, intent),
       );
       if (resolved.stream case ControlledOnlineStream stream) managed = stream;
       if (!isCurrent()) return false;

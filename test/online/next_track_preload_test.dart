@@ -15,6 +15,7 @@ import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/settings/online_playback_preferences.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
@@ -143,28 +144,61 @@ void main() {
     expect(source.played, tracks.take(2));
   });
 
-  test('a warming failure is silent, not retried by progress, and does not block the normal next', () async {
+  test('failed primary warms the selected backup once, not on every progress event', () async {
     source.warm = (_, _, _) async =>
         throw const OnlineException(OnlineErrorKind.unavailable);
     await start();
     await endWindow();
     await endWindow(first: 165, last: 170);
     expect(source.warmed, [tracks[1]]);
+    expect(backup.warmed, [tracks[1]]);
     expect(playback.error, isNull);
     expect(await playback.next(), isTrue);
-    expect(source.played, tracks.take(2));
-    expect(backup.warmed, isEmpty);
+    expect(engine.controlled, same(backup.lastWarm!.input));
+    expect(source.played, [tracks[0]]);
+    expect(backup.played, isEmpty);
   });
 
+  for (final natural in [false, true]) {
+    test(
+      '${natural ? 'natural EOF' : 'manual next'} adopts an in-flight matching attempt',
+      () async {
+        final gate = Completer<ControlledOnlineStream>();
+        source.warm = (_, _, _) => gate.future;
+        await start();
+        await endWindow();
+        expect(source.warmed, [tracks[1]]);
+        Future<bool>? moving;
+        if (natural) {
+          engine.completeTrack();
+        } else {
+          moving = playback.next();
+        }
+        await _flush();
+        expect(playback.isLoading, isTrue);
+        expect(source.warmScope!.cancelled, isFalse);
+        expect(source.played, [tracks[0]]);
+        final ready = source.create(OnlineQuality.standard);
+        gate.complete(ready);
+        if (moving != null) expect(await moving, isTrue);
+        await _flush();
+        expect(playback.currentTrack, tracks[1]);
+        expect(engine.controlled, same(ready.input));
+        expect(source.played, [tracks[0]]);
+        expect(ready.owner.cancelled, isFalse);
+      },
+    );
+  }
+
   test(
-    'manual next never waits for pending warm work and closes its late stream',
+    'manual next only waits briefly and closes the late speculative stream',
     () async {
       final gate = Completer<ControlledOnlineStream>();
       source.warm = (_, _, _) => gate.future;
       await start();
       await endWindow();
       expect(source.warmed, [tracks[1]]);
-      expect(await playback.next(), isTrue);
+      expect(await playback.next().timeout(const Duration(seconds: 2)), isTrue);
       expect(source.warmScope!.cancelled, isTrue);
       final late = source.create(OnlineQuality.standard);
       gate.complete(late);
@@ -172,6 +206,27 @@ void main() {
       expect((late.input as _WarmInput).closed, isTrue);
       expect(late.owner.cancelled, isTrue);
       expect(source.played, tracks.take(2));
+    },
+  );
+
+  test(
+    'replacing a selection during handoff cancels its pending speculative work',
+    () async {
+      final gate = Completer<ControlledOnlineStream>();
+      source.warm = (_, _, _) => gate.future;
+      await start();
+      await endWindow();
+      final stale = playback.next();
+      await _flush();
+      expect(await playback.select(2), isTrue);
+      expect(await stale, isFalse);
+      final late = source.create(OnlineQuality.standard);
+      gate.complete(late);
+      await _flush();
+      expect(late.owner.cancelled, isTrue);
+      expect((late.input as _WarmInput).closed, isTrue);
+      expect(playback.currentTrack, tracks[2]);
+      expect(source.played, [tracks[0], tracks[2]]);
     },
   );
 
@@ -273,7 +328,32 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 20));
     expect((stream.input as _WarmInput).closed, isTrue);
-    expect(preload.take(tracks[1], settings.value), isNull);
+    expect(
+      await preload.take(tracks[1], settings.value, PcmCancellation()),
+      isNull,
+    );
+    preload.reset();
+  });
+
+  testWidgets('a matching handoff can wait up to, but not past, 500 ms', (
+    tester,
+  ) async {
+    final gate = Completer<ControlledOnlineStream>();
+    final preload = NextTrackPreloader(prepare: (_, _, _, _) => gate.future);
+    preload.start(tracks[1], settings.value);
+    var done = false;
+    final claimed = preload
+        .take(tracks[1], settings.value, PcmCancellation())
+        .whenComplete(() => done = true);
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(done, isFalse);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(done, isTrue);
+    expect(await claimed, isNull);
+    final late = source.create(OnlineQuality.standard);
+    gate.complete(late);
+    await tester.pump();
+    expect((late.input as _WarmInput).closed, isTrue);
     preload.reset();
   });
 
@@ -401,6 +481,7 @@ class _WarmSource implements LxPreloadSource {
     QqTrack track,
     OnlineQuality quality,
     PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
     DiagnosticTrace? trace,
   }) async {
     warmed.add(track);

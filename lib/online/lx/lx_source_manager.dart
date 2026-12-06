@@ -17,6 +17,7 @@ import 'lx_native_worker.dart';
 import 'lx_audio_media.dart';
 import 'lx_audio_check.dart';
 import 'lx_ordered_source.dart';
+import 'lx_preload_budget.dart';
 import 'lx_download.dart';
 import 'lx_network.dart';
 import 'lx_request_error.dart';
@@ -486,6 +487,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     QqTrack track,
     OnlineQuality quality,
     PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
     DiagnosticTrace? trace,
   }) => _resolvePlayback(
     track,
@@ -493,7 +495,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     cancellation,
     trace: trace,
     onlyPlatform: LxPlatform.tx,
-    preloading: true,
+    preloadBudget: budget,
   );
 
   Future<ControlledOnlineStream> _resolvePlayback(
@@ -502,7 +504,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
-    bool preloading = false,
+    LxPreloadBudget? preloadBudget,
   }) async {
     if (!source.qualities.contains(quality)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
@@ -523,7 +525,7 @@ final class _ManagedLxSource implements LxPreloadSource {
         trace,
         onlyPlatform: onlyPlatform,
         requireDuration: useMediaChecks,
-        preloading: preloading,
+        preloadBudget: preloadBudget,
         accept: (target, scope, platform) => _probePlayback(
           target,
           owner,
@@ -531,7 +533,7 @@ final class _ManagedLxSource implements LxPreloadSource {
           platform,
           trace,
           useMediaChecks: useMediaChecks,
-          preloading: preloading,
+          preloadBudget: preloadBudget,
         ),
       );
       if (work.cancelled) {
@@ -582,7 +584,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     LxPlatform platform,
     DiagnosticTrace? trace, {
     required bool useMediaChecks,
-    required bool preloading,
+    required LxPreloadBudget? preloadBudget,
   }) async {
     final probe = PcmCancellation();
     final unlink = selection.listen(probe.cancel);
@@ -600,7 +602,7 @@ final class _ManagedLxSource implements LxPreloadSource {
                 ),
                 probe,
                 check: LxAudioCheck(target.durationMs),
-                preload: preloading,
+                preload: preloadBudget,
               )
             : open!(target.uri, owner, probe),
         discard: (late) => late.close(),

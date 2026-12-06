@@ -8,6 +8,7 @@ import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
 import 'lx_music_platform.dart';
 import 'lx_audio_check.dart';
+import 'lx_preload_budget.dart';
 import 'lx_request_error.dart';
 
 const lxOrderedSourceId = 'lx:ordered';
@@ -45,6 +46,7 @@ abstract interface class LxPreloadSource implements OrderedLxSource {
     QqTrack track,
     OnlineQuality quality,
     PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
     DiagnosticTrace? trace,
   });
 }
@@ -52,7 +54,7 @@ abstract interface class LxPreloadSource implements OrderedLxSource {
 /// Keep QQ and other explicitly selected providers in position. Within each
 /// uninterrupted run of scripts, exhaust the original platform before matching
 /// another one, just as for a script-only download.
-Iterable<(PlaybackUrlResolver, LxPlatform?)> _candidates(
+Iterable<(PlaybackUrlResolver, LxPlatform?)> orderedSourceCandidates(
   List<PlaybackUrlResolver> sources,
   OnlineQuality quality,
 ) sync* {
@@ -114,7 +116,10 @@ Future<T> trySourceOrder<T>({
     LxAudioCheckFailure? audioFailure;
     final failedScripts = <PlaybackUrlResolver>{};
     var attempted = false;
-    for (final (source, platform) in _candidates(sources, quality)) {
+    for (final (source, platform) in orderedSourceCandidates(
+      sources,
+      quality,
+    )) {
       check();
       if (!registered(source) || failedScripts.contains(source)) continue;
       try {

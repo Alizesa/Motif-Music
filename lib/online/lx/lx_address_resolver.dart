@@ -11,6 +11,7 @@ import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
 import 'lx_music_platform.dart';
 import 'lx_audio_check.dart';
+import 'lx_preload_budget.dart';
 import 'lx_native_worker.dart';
 import 'lx_network.dart';
 import 'lx_platform_catalog.dart';
@@ -78,7 +79,7 @@ final class LxAddressResolver {
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
     bool requireDuration = false,
-    bool preloading = false,
+    LxPreloadBudget? preloadBudget,
     required FutureOr<T> Function(LxAudioTarget, PcmCancellation, LxPlatform)
     accept,
   }) async {
@@ -92,7 +93,7 @@ final class LxAddressResolver {
     final deadline = Timer(lxWorkerTimeout, scope.cancel);
     try {
       scope.check();
-      final prepared = preloading
+      final prepared = preloadBudget != null
           ? track
           : await _prepareTrack(track, quality, scope, trace);
       scope.check();
@@ -156,7 +157,7 @@ final class LxAddressResolver {
             quality,
             scope,
             trace,
-            requestLimit: preloading ? 4 : null,
+            preloadBudget: preloadBudget,
           );
         } on OnlineException catch (error) {
           scope.check();
@@ -209,9 +210,9 @@ final class LxAddressResolver {
     OnlineQuality quality,
     PcmCancellation work,
     DiagnosticTrace? trace, {
-    int? requestLimit,
+    LxPreloadBudget? preloadBudget,
   }) async {
-    final broker = _LxRequestBroker(fetch, trace, requestLimit);
+    final broker = _LxRequestBroker(fetch, trace, preloadBudget);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
       DiagnosticField.state: DiagnosticResult.started,
@@ -411,8 +412,8 @@ final class _OriginSlots {
 }
 
 final class _LxRequestBroker {
-  _LxRequestBroker(this.fetch, this.trace, this.requestLimit);
-  final int? requestLimit;
+  _LxRequestBroker(this.fetch, this.trace, this.preloadBudget);
+  final LxPreloadBudget? preloadBudget;
   final _origins = <String, _OriginSlots>{};
   int _inFlight = 0;
   final LxFetch fetch;
@@ -463,7 +464,7 @@ final class _LxRequestBroker {
       });
       return refused;
     }
-    if (requestLimit case final limit? when candidate > limit) return refused;
+    if (preloadBudget?.reserveScriptRequest() == false) return refused;
     final uri = checkedLxUrl(message['url']);
     if (uri == null) {
       denied ??= const LxRequestException(LxRequestFailure.apiAddress);

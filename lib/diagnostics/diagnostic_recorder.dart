@@ -11,6 +11,7 @@ enum DiagnosticEvent {
   playbackRequested,
   preloadStarted,
   preloadReady,
+  preloadHandoffWaiting,
   preloadUsed,
   preloadDiscarded,
   localMatch,

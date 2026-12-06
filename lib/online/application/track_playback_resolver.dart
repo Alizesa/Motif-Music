@@ -91,7 +91,7 @@ class TrackPlaybackResolver {
     AudioQuality? reportedQuality,
     PcmCancellation? cancellation,
     DiagnosticTrace? trace,
-    ControlledOnlineStream? Function()? takePreloaded,
+    Future<ControlledOnlineStream?> Function()? takePreloaded,
   }) async {
     void checkCurrent() {
       if (!isCurrent()) throw const PlaybackCancelled();
@@ -134,8 +134,17 @@ class TrackPlaybackResolver {
       }
     }
     checkCurrent();
+    final warmed = takePreloaded == null ? null : await takePreloaded();
+    try {
+      checkCurrent();
+      cancellation?.check();
+    } catch (_) {
+      warmed?.owner.cancel();
+      warmed?.input.close();
+      rethrow;
+    }
     final stream =
-        takePreloaded?.call() ??
+        warmed ??
         await sources.resolve(
           track,
           quality,

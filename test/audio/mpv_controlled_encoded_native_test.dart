@@ -10,6 +10,7 @@ import 'package:motif/audio/mpv_audio_engine.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 
 import '../support/lx_encoded_fixture.dart';
 
@@ -104,7 +105,7 @@ void main() {
           transport,
           PcmCancellation(),
           check: const LxAudioCheck(12000),
-          preload: true,
+          preload: LxPreloadBudget(),
         ) as ControlledEncodedInput;
         final owner = PcmCancellation();
         final errors = <String>[];

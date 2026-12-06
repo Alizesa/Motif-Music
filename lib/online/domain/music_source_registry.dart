@@ -8,6 +8,7 @@ import 'download_source.dart';
 import 'playback_source.dart';
 import '../qq/qq_track.dart';
 import '../lx/lx_ordered_source.dart';
+import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
 import '../lx/lx_music_platform.dart';
 
@@ -212,8 +213,54 @@ class MusicSourceRegistry {
     _changes.value++;
   }
 
-  /// Prepare only the first registered, selected provider, and only via a
-  /// directly supported LX QQ channel. A miss does not change foreground order.
+  List<PlaybackUrlResolver> _orderedPlaybackSources(
+    String preferredSourceId,
+    List<String>? fallbackOrder,
+    List<String> scriptOrder,
+  ) {
+    if (fallbackOrder == null) return _ordered(scriptOrder);
+    final registered = {for (final s in sources) s.id: s.resolver};
+    return [
+      for (final id in {preferredSourceId, ...fallbackOrder}) ?registered[id],
+    ];
+  }
+
+  Iterable<LxPreloadSource> _preloadCandidates(
+    String preferred,
+    List<String>? fallbackOrder,
+    List<String> scriptOrder,
+    OnlineQuality quality,
+  ) sync* {
+    final ordered = fallbackOrder == null
+        ? preferred == lxOrderedSourceId
+        : fallbackOrder.isNotEmpty;
+    if (ordered) {
+      // A speculative attempt can use only a prefix of the real order. Never
+      // jump past QQ, an opaque provider, or a cross-platform catalog match.
+      final selected = _orderedPlaybackSources(
+        preferred,
+        fallbackOrder,
+        scriptOrder,
+      );
+      for (final (source, platform) in orderedSourceCandidates(
+        selected,
+        quality,
+      )) {
+        if (source is! LxPreloadSource || platform != LxPlatform.tx) return;
+        yield source;
+      }
+      return;
+    }
+    // The legacy single-source dispatch tries other platforms inside the
+    // primary before considering its one fallback; leave that to the foreground.
+    final id = fallbackOrder == null ? effectivePrimary(preferred) : preferred;
+    final source = _managed[id]?.resolver;
+    if (source is LxPreloadSource && source.supports(LxPlatform.tx, quality)) {
+      yield source;
+    }
+  }
+
+  /// Prepare at most a short prefix of the same-platform foreground order.
   Future<ControlledOnlineStream?> preload(
     QqTrack track,
     OnlineQuality quality, {
@@ -229,52 +276,71 @@ class MusicSourceRegistry {
     if ((track.durationMs ?? 0) <= 0 || (track.mediaMid?.isEmpty ?? true)) {
       return null;
     }
-    final registrations = {
-      for (final source in sources) source.id: source.resolver,
-    };
-    final preferred = fallbackOrder == null
-        ? effectivePrimary(preferredSourceId)
-        : preferredSourceId;
-    final source = fallbackOrder != null
-        ? [
-            for (final id in [preferred, ...fallbackOrder]) ?registrations[id],
-          ].firstOrNull
-        : preferred == lxOrderedSourceId
-        ? _ordered(scriptOrder).firstOrNull
-        : registrations[preferred];
-    if (source is! LxPreloadSource ||
-        !source.supports(LxPlatform.tx, quality)) {
-      return null;
-    }
+    final selected = _preloadCandidates(
+      preferredSourceId,
+      fallbackOrder,
+      scriptOrder,
+      quality,
+    ).take(LxPreloadBudget.maxCandidates).toList(growable: false);
+    if (selected.isEmpty) return null;
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
-    _checkActive(null);
-    cancellation.check();
-    if (revision != _changes.value) return null;
-    final stream = await source.preload(
-      track,
-      quality,
-      cancellation,
-      trace: trace,
-    );
-    try {
+    final budget = LxPreloadBudget();
+    OnlineException? failure;
+    for (final source in selected) {
       _checkActive(null);
       cancellation.check();
-      if (revision != _changes.value || !_registered(source)) {
-        throw const OnlineException(OnlineErrorKind.closed);
+      if (revision != _changes.value ||
+          !_registered(source) ||
+          !budget.canProbe) {
+        break;
       }
-      if (stream.sourceId != source.sourceId ||
-          stream.requestedQuality != quality ||
-          stream.owner.cancelled ||
-          stream.uri.scheme != 'motif-controlled') {
-        throw const OnlineException(OnlineErrorKind.malformedResponse);
+      if (failure != null) {
+        _orderedFallback(trace, source.sourceId, quality, LxPlatform.tx);
       }
-      return stream;
-    } catch (_) {
-      stream.owner.cancel();
-      stream.input.close();
-      rethrow;
+      trace?.record(
+        DiagnosticEvent.sourceRequest,
+        _sourceFacts(source.sourceId, quality),
+      );
+      ControlledOnlineStream? stream;
+      var accepted = false;
+      try {
+        stream = await source.preload(
+          track,
+          quality,
+          cancellation,
+          budget: budget,
+          trace: trace,
+        );
+        _checkActive(null);
+        cancellation.check();
+        if (revision != _changes.value ||
+            !_registered(source) ||
+            stream.owner.cancelled) {
+          throw const OnlineException(OnlineErrorKind.closed);
+        }
+        if (stream.sourceId != source.sourceId ||
+            stream.requestedQuality != quality ||
+            stream.uri.scheme != 'motif-controlled') {
+          throw const OnlineException(OnlineErrorKind.malformedResponse);
+        }
+        trace?.record(DiagnosticEvent.sourceReady);
+        accepted = true;
+        return stream;
+      } on OnlineException catch (error) {
+        trace?.record(DiagnosticEvent.sourceFailure, diagnosticFailure(error));
+        cancellation.check();
+        if (!canTryNextSource(error)) rethrow;
+        failure = error;
+      } finally {
+        if (!accepted && stream != null) {
+          stream.owner.cancel();
+          stream.input.close();
+        }
+      }
     }
+    if (failure != null) throw failure;
+    return null;
   }
 
   Future<OnlineStream> resolve(
@@ -312,13 +378,11 @@ class MusicSourceRegistry {
       );
     }
     if (fallbackOrder != null || preferredSourceId == lxOrderedSourceId) {
-      final registrations = {for (final s in sources) s.id: s.resolver};
-      final selected = fallbackOrder == null
-          ? _ordered(scriptOrder)
-          : <PlaybackUrlResolver>[
-              for (final id in {preferredSourceId, ...fallbackOrder})
-                ?registrations[id],
-            ];
+      final selected = _orderedPlaybackSources(
+        preferredSourceId,
+        fallbackOrder,
+        scriptOrder,
+      );
       return trySourceOrder(
         sources: selected,
         quality: quality,
