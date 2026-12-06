@@ -11,6 +11,8 @@ import 'lx_flac_integrity.dart';
 const _maximumMediaBytes = 512 * 1024 * 1024;
 const _flacEndBudget = 32 * 1024;
 const _flacEndTimeout = Duration(seconds: 3);
+const lxPreloadHeadBytes = 64 * 1024;
+const _preloadFirstResponseLimit = 128 * 1024;
 const lxMaximumAudioMetadata = 16 * 1024 * 1024;
 const _formatError = FixtureMediaException(FixtureMediaFailure.format);
 const _rangeError = FixtureMediaException(FixtureMediaFailure.range);
@@ -20,6 +22,7 @@ Future<ControlledAudioInput> openLxAudio(
   FixtureRangeTransport transport,
   PcmCancellation cancellation, {
   bool sequential = false,
+  bool preload = false,
   LxAudioCheck? check,
 }) async {
   final first = await cancellation.until(
@@ -29,7 +32,11 @@ Future<ControlledAudioInput> openLxAudio(
   try {
     _requireMediaStatus(first.status, checked: check != null);
     final envelope = _envelope(first, 0);
-    final probe = _Probe(first.body, cancellation);
+    final probe = _Probe(
+      first.body,
+      cancellation,
+      limit: preload ? _preloadFirstResponseLimit : null,
+    );
     final magic = await probe.read(4);
     if (_text(magic) == 'RIFF') {
       final wave = await FixtureWave.openManaged(
@@ -166,6 +173,13 @@ Future<ControlledAudioInput> openLxAudio(
         (check == null && dataOffset + audio.length == envelope.size)) {
       throw _formatError;
     }
+    final extra = preload
+        ? await probe.read(
+            (lxPreloadHeadBytes - audio.length)
+                .clamp(0, envelope.size - probe.offset)
+                .clamp(0, _preloadFirstResponseLimit - probe.offset),
+          )
+        : const <int>[];
     cancellation.check();
     return _EncodedAudio(
       transport,
@@ -175,7 +189,10 @@ Future<ControlledAudioInput> openLxAudio(
       header,
       envelope.tag,
       seekable,
-      _PrefixRead(Uint8List.fromList([...header, ...audio]), first.body),
+      _PrefixRead(
+        Uint8List.fromList([...header, ...audio, ...extra]),
+        first.body,
+      ),
     );
   } catch (_) {
     first.body.close();
@@ -588,11 +605,13 @@ final class _AudioRead implements ControlledPcmRead {
 }
 
 final class _Probe {
-  _Probe(this.body, this.cancellation);
+  _Probe(this.body, this.cancellation, {this.limit});
+  final int? limit;
   final ControlledPcmRead body;
   final PcmCancellation cancellation;
   int offset = 0;
   Future<Uint8List> read(int count) async {
+    _checkBudget(count);
     final result = Uint8List(count);
     var done = 0;
     while (done < count) {
@@ -607,11 +626,18 @@ final class _Probe {
   }
 
   Future<void> skip(int count) async {
-    if (count < 0 || count > lxMaximumAudioMetadata) throw _formatError;
+    if (count > lxMaximumAudioMetadata) throw _formatError;
+    _checkBudget(count);
     for (var remaining = count; remaining > 0;) {
       final next = remaining.clamp(1, 32 * 1024);
       await read(next);
       remaining -= next;
+    }
+  }
+
+  void _checkBudget(int count) {
+    if (count < 0 || (limit != null && count > limit! - offset)) {
+      throw _formatError;
     }
   }
 }

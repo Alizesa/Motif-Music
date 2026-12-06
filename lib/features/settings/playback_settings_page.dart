@@ -124,6 +124,10 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               ],
               const SizedBox(height: 24),
               const Text('音质信息不足、版本冲突或存在多个同等版本时，会请你确认。'),
+              if (widget.onlineSettings case final settings?) ...[
+                const SizedBox(height: 28),
+                _preloadOption(settings),
+              ],
             ],
           ),
         ),
@@ -144,6 +148,35 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           subtitle: Text(subtitle),
         ),
       );
+
+  Widget _preloadOption(
+    OnlinePlaybackSettingsController settings,
+  ) => AnimatedBuilder(
+    animation: settings,
+    builder: (context, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('播放预加载', style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 8),
+        Card(
+          child: SwitchListTile(
+            key: const ValueKey('preload-next-track'),
+            title: const Text('预加载下一首'),
+            subtitle: const Text(
+              '缓冲充足且接近曲尾时，提前校验并准备下一首 LX 音频的开头。可能用到少量流量，不保存文件。',
+            ),
+            value: settings.value.preloadNext,
+            onChanged: settings.isReady && !settings.isSaving
+                ? (value) => unawaited(
+                    settings.save(settings.value.copyWith(preloadNext: value)),
+                  )
+                : null,
+          ),
+        ),
+        if (settings.isReady && settings.error != null) Text(settings.error!),
+      ],
+    ),
+  );
 
   Widget _onlineOptions(OnlinePlaybackSettingsController settings) =>
       AnimatedBuilder(

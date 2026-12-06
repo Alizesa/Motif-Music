@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
@@ -40,6 +42,8 @@ class MusicSourceRegistry {
 
   final List<MusicSourceRegistration> _builtIn;
   final Map<String, MusicSourceRegistration> _managed = {};
+  final _changes = ValueNotifier(0);
+  Listenable get changes => _changes;
   List<MusicSourceRegistration> get sources =>
       List.unmodifiable([..._builtIn, ..._managed.values]);
   Future<void> Function()? loadManaged;
@@ -198,9 +202,80 @@ class MusicSourceRegistry {
       throw StateError('LX registration unavailable');
     }
     _managed[source.id] = source;
+    _changes.value++;
   }
 
-  void revokeManaged(String id) => _managed.remove(id)?.resolver.close();
+  void revokeManaged(String id) {
+    final source = _managed.remove(id);
+    if (source == null) return;
+    source.resolver.close();
+    _changes.value++;
+  }
+
+  /// Prepare only the first registered, selected provider, and only via a
+  /// directly supported LX QQ channel. A miss does not change foreground order.
+  Future<ControlledOnlineStream?> preload(
+    QqTrack track,
+    OnlineQuality quality, {
+    required String preferredSourceId,
+    required List<String>? fallbackOrder,
+    required List<String> scriptOrder,
+    required PcmCancellation cancellation,
+    required Future<bool> Function() mayUseOnline,
+    DiagnosticTrace? trace,
+  }) async {
+    _checkActive(null);
+    cancellation.check();
+    if ((track.durationMs ?? 0) <= 0 || (track.mediaMid?.isEmpty ?? true)) {
+      return null;
+    }
+    final registrations = {
+      for (final source in sources) source.id: source.resolver,
+    };
+    final preferred = fallbackOrder == null
+        ? effectivePrimary(preferredSourceId)
+        : preferredSourceId;
+    final source = fallbackOrder != null
+        ? [
+            for (final id in [preferred, ...fallbackOrder]) ?registrations[id],
+          ].firstOrNull
+        : preferred == lxOrderedSourceId
+        ? _ordered(scriptOrder).firstOrNull
+        : registrations[preferred];
+    if (source is! LxPreloadSource ||
+        !source.supports(LxPlatform.tx, quality)) {
+      return null;
+    }
+    final revision = _changes.value;
+    if (!await mayUseOnline()) return null;
+    _checkActive(null);
+    cancellation.check();
+    if (revision != _changes.value) return null;
+    final stream = await source.preload(
+      track,
+      quality,
+      cancellation,
+      trace: trace,
+    );
+    try {
+      _checkActive(null);
+      cancellation.check();
+      if (revision != _changes.value || !_registered(source)) {
+        throw const OnlineException(OnlineErrorKind.closed);
+      }
+      if (stream.sourceId != source.sourceId ||
+          stream.requestedQuality != quality ||
+          stream.owner.cancelled ||
+          stream.uri.scheme != 'motif-controlled') {
+        throw const OnlineException(OnlineErrorKind.malformedResponse);
+      }
+      return stream;
+    } catch (_) {
+      stream.owner.cancel();
+      stream.input.close();
+      rethrow;
+    }
+  }
 
   Future<OnlineStream> resolve(
     QqTrack track,
@@ -427,5 +502,7 @@ class MusicSourceRegistry {
       source.resolver.close();
     }
     _managed.clear();
+    _changes.value++;
+    _changes.dispose();
   }
 }

@@ -38,6 +38,17 @@ abstract interface class OrderedLxSource
   });
 }
 
+/// Only managed LX sources can lease verified, cancellable audio to the
+/// speculative slot. A warm candidate never searches other platforms.
+abstract interface class LxPreloadSource implements OrderedLxSource {
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+  });
+}
+
 /// Keep QQ and other explicitly selected providers in position. Within each
 /// uninterrupted run of scripts, exhaust the original platform before matching
 /// another one, just as for a script-only download.

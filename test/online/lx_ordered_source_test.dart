@@ -11,6 +11,7 @@ import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
+import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
@@ -47,7 +48,7 @@ void main() {
   late BytesBuilder saved;
   late List<int> totals;
   late int? duration, detailDuration;
-  late int detailCalls;
+  late int detailCalls, scriptRequests, admittedRequests;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
   setUp(() async {
@@ -69,6 +70,7 @@ void main() {
     duration = 12000;
     detailDuration = null;
     detailCalls = 0;
+    scriptRequests = admittedRequests = 0;
     owner = PcmCancellation();
     saved = BytesBuilder();
     totals = [];
@@ -83,7 +85,10 @@ void main() {
         detailCalls++;
         return catalogTrack(duration: detailDuration);
       },
-      fetch: (_, _) => throw StateError('unexpected script HTTP'),
+      fetch: (_, _) async {
+        admittedRequests++;
+        return {'statusCode': 200};
+      },
       run: (_, {required info, event, required onRequest, required cancellation}) async {
         if (event == null) {
           return {
@@ -103,6 +108,12 @@ void main() {
         final p = event['source'];
         final tier = (event['info'] as Map)['type'];
         attempts.add('$p/$name/$tier');
+        for (var i = 0; i < scriptRequests; i++) {
+          await onRequest({
+            'url': 'https://api.fixture.invalid/candidate-$i',
+            'options': <String, Object?>{},
+          }, cancellation);
+        }
         if (unavailable.contains('$p/$name')) {
           return {'error': 'unavailable'};
         }
@@ -179,6 +190,65 @@ void main() {
     onTotal: totals.add,
     write: write ?? (chunk) async => saved.add(chunk),
   );
+
+  Future<ControlledOnlineStream?> preload({String? primary}) =>
+      registry.preload(
+        catalogTrack(duration: duration),
+        OnlineQuality.standard,
+        preferredSourceId: primary ?? ids['A']!,
+        fallbackOrder: [ids['B']!],
+        scriptOrder: const [],
+        cancellation: owner,
+        mayUseOnline: () async => true,
+      );
+
+  test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
+    scriptRequests = 6;
+    final stream = (await preload())!;
+    final input = stream.input as ControlledEncodedInput;
+    try {
+      expect(attempts, ['tx/A/128k']);
+      expect(admittedRequests, 4);
+      expect(detailCalls, 0);
+      expect(opens, ['A']);
+      expect(bodies.single.readers.single.offset, 74 + lxPreloadHeadBytes);
+      final reader = await input.openAt(0, PcmCancellation());
+      expect(await reader.read(8192), media['A']!.sublist(74, 74 + 8192));
+      expect(opens, ['A']);
+      reader.close();
+    } finally {
+      input.close();
+    }
+    final next = await playOne() as ControlledOnlineStream;
+    next.input.close();
+    expect(
+      admittedRequests,
+      10,
+      reason: 'the foreground script budget is unchanged',
+    );
+    expect(opens, ['A', 'A']);
+  });
+
+  test('managed preload refuses a preview without background platform, script, or QQ fallback', () async {
+    media['A'] = mp3Fixture().sublist(0, 417 * 250);
+    await expectLater(preload(), throwsA(isA<LxAudioCheckFailure>()));
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, ['A']);
+    expect(bodies.single.readers.single.closed, isTrue);
+    expect(catalog.queries, isEmpty);
+    expect(qq.calls, isEmpty);
+  });
+
+  test('managed preload skips a forced alternate channel and missing duration without requests', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.kw), isTrue);
+    expect(await preload(), isNull);
+    duration = null;
+    expect(await preload(primary: ids['B']!), isNull);
+    expect(attempts, isEmpty);
+    expect(opens, isEmpty);
+    expect(detailCalls, 0);
+    expect(catalog.queries, isEmpty);
+  });
 
   test('backup selection drives playback in its saved order without selecting a mode', () async {
     Future<OnlineStream> run(List<String> back) => registry.resolve(

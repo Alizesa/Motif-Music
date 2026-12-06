@@ -347,7 +347,7 @@ final class _SourceChangeError implements Exception {
   final String message;
 }
 
-final class _ManagedLxSource implements OrderedLxSource {
+final class _ManagedLxSource implements LxPreloadSource {
   _ManagedLxSource(this.address, this.open, this.download, this.mediaOpen);
   final LxMediaOpen? mediaOpen;
   @override
@@ -473,6 +473,36 @@ final class _ManagedLxSource implements OrderedLxSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+  }) => _resolvePlayback(
+    track,
+    quality,
+    cancellation,
+    trace: trace,
+    onlyPlatform: onlyPlatform,
+  );
+
+  @override
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+  }) => _resolvePlayback(
+    track,
+    quality,
+    cancellation,
+    trace: trace,
+    onlyPlatform: LxPlatform.tx,
+    preloading: true,
+  );
+
+  Future<ControlledOnlineStream> _resolvePlayback(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
+    bool preloading = false,
   }) async {
     if (!source.qualities.contains(quality)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
@@ -493,6 +523,7 @@ final class _ManagedLxSource implements OrderedLxSource {
         trace,
         onlyPlatform: onlyPlatform,
         requireDuration: useMediaChecks,
+        preloading: preloading,
         accept: (target, scope, platform) => _probePlayback(
           target,
           owner,
@@ -500,6 +531,7 @@ final class _ManagedLxSource implements OrderedLxSource {
           platform,
           trace,
           useMediaChecks: useMediaChecks,
+          preloading: preloading,
         ),
       );
       if (work.cancelled) {
@@ -550,6 +582,7 @@ final class _ManagedLxSource implements OrderedLxSource {
     LxPlatform platform,
     DiagnosticTrace? trace, {
     required bool useMediaChecks,
+    required bool preloading,
   }) async {
     final probe = PcmCancellation();
     final unlink = selection.listen(probe.cancel);
@@ -567,6 +600,7 @@ final class _ManagedLxSource implements OrderedLxSource {
                 ),
                 probe,
                 check: LxAudioCheck(target.durationMs),
+                preload: preloading,
               )
             : open!(target.uri, owner, probe),
         discard: (late) => late.close(),

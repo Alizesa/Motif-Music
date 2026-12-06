@@ -8,6 +8,33 @@ import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'playback_fakes.dart';
 
 void main() {
+  test('preload defaults on for new and old preferences; explicit off survives edits', () {
+    expect(const OnlinePlaybackPreferences().preloadNext, isTrue);
+    for (final version in [1, 2, 3]) {
+      final old = OnlinePlaybackPreferences.fromJson({
+        'version': version,
+        'quality': 'high',
+        'preferredSourceId': 'A',
+        if (version == 2) 'scriptOrder': ['B'],
+        if (version == 3) 'fallbackOrder': ['B'],
+      });
+      expect(old.preloadNext, isTrue);
+      final off = old
+          .copyWith(preloadNext: false)
+          .copyWith(quality: OnlineQuality.lossless);
+      final again = OnlinePlaybackPreferences.fromJson(off.toJson());
+      expect(again.preloadNext, isFalse);
+      expect(again.preferredSourceId, 'A');
+      expect(again.selectedBackups, old.selectedBackups);
+      expect(
+        OnlinePlaybackPreferences.fromJson(
+          again.copyWith(preloadNext: true).toJson(),
+        ).preloadNext,
+        isTrue,
+      );
+    }
+  });
+
   test('old single-source preferences never enroll other scripts; an ordered list survives restart', () {
     final legacy = OnlinePlaybackPreferences.fromJson({
       'version': 1,

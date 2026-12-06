@@ -78,6 +78,7 @@ final class LxAddressResolver {
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
     bool requireDuration = false,
+    bool preloading = false,
     required FutureOr<T> Function(LxAudioTarget, PcmCancellation, LxPlatform)
     accept,
   }) async {
@@ -91,7 +92,9 @@ final class LxAddressResolver {
     final deadline = Timer(lxWorkerTimeout, scope.cancel);
     try {
       scope.check();
-      final prepared = await _prepareTrack(track, quality, scope, trace);
+      final prepared = preloading
+          ? track
+          : await _prepareTrack(track, quality, scope, trace);
       scope.check();
       if ((requireDuration || onlyPlatform != null) &&
           (prepared.durationMs ?? 0) <= 0) {
@@ -153,6 +156,7 @@ final class LxAddressResolver {
             quality,
             scope,
             trace,
+            requestLimit: preloading ? 4 : null,
           );
         } on OnlineException catch (error) {
           scope.check();
@@ -204,9 +208,10 @@ final class LxAddressResolver {
     Map<String, Object?> music,
     OnlineQuality quality,
     PcmCancellation work,
-    DiagnosticTrace? trace,
-  ) async {
-    final broker = _LxRequestBroker(fetch, trace);
+    DiagnosticTrace? trace, {
+    int? requestLimit,
+  }) async {
+    final broker = _LxRequestBroker(fetch, trace, requestLimit);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
       DiagnosticField.state: DiagnosticResult.started,
@@ -406,7 +411,8 @@ final class _OriginSlots {
 }
 
 final class _LxRequestBroker {
-  _LxRequestBroker(this.fetch, this.trace);
+  _LxRequestBroker(this.fetch, this.trace, this.requestLimit);
+  final int? requestLimit;
   final _origins = <String, _OriginSlots>{};
   int _inFlight = 0;
   final LxFetch fetch;
@@ -457,6 +463,7 @@ final class _LxRequestBroker {
       });
       return refused;
     }
+    if (requestLimit case final limit? when candidate > limit) return refused;
     final uri = checkedLxUrl(message['url']);
     if (uri == null) {
       denied ??= const LxRequestException(LxRequestFailure.apiAddress);

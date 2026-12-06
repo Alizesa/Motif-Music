@@ -31,7 +31,7 @@ class ApplicationSettingsPage extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.high_quality_outlined),
                       title: const Text('播放音质'),
-                      subtitle: const Text('在线音质与本地版本选择'),
+                      subtitle: const Text('在线音质、本地版本与预加载'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: onOpenQuality,
                     ),

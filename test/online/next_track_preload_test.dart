@@ -1,0 +1,465 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/audio/controlled_encoded.dart';
+import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/online/application/next_track_preloader.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
+import 'package:motif/online/domain/download_source.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/domain/playback_source.dart';
+import 'package:motif/online/lx/lx_music_platform.dart';
+import 'package:motif/online/lx/lx_ordered_source.dart';
+import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/settings/online_playback_preferences.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
+
+import '../support/library_fixtures.dart';
+import 'playback_fakes.dart';
+
+void main() {
+  late _WarmEngine engine;
+  late OnlinePlaybackSettingsController settings;
+  late MusicSourceRegistry registry;
+  late OnlinePlaybackController playback;
+  late FakePlaybackSource qq;
+  late _WarmSource source, backup;
+  late bool localFound;
+  late int localChecks, confirmations;
+  final tracks = List.generate(3, (i) => playbackTrack(i + 1));
+
+  setUp(() async {
+    engine = _WarmEngine();
+    qq = FakePlaybackSource('qq');
+    source = _WarmSource('lx-A');
+    backup = _WarmSource('lx-B');
+    registry = MusicSourceRegistry(qq: qq);
+    for (final item in [source, backup]) {
+      registry.registerManaged(
+        MusicSourceRegistration(name: item.sourceId, resolver: item),
+      );
+    }
+    final store = MemoryPlaybackPreferencesStore()
+      ..value = const OnlinePlaybackPreferences(
+        preferredSourceId: 'lx-A',
+        fallbackOrder: ['lx-B'],
+      );
+    settings = OnlinePlaybackSettingsController(store);
+    await settings.initialize();
+    localFound = false;
+    localChecks = 0;
+    confirmations = 0;
+    playback = OnlinePlaybackController(
+      engine: engine,
+      resolver: TrackPlaybackResolver(
+        sources: registry,
+        matchLocal: (track, _) async {
+          localChecks++;
+          if (track == tracks[1] && localFound) {
+            final file = playbackFile(11);
+            return LocalPlaybackResolution(
+              status: LocalPlaybackStatus.selected,
+              reason: LocalPlaybackReason.uniqueVersion,
+              candidates: [file],
+              selected: file,
+            );
+          }
+          return LocalPlaybackResolution(
+            status: LocalPlaybackStatus.noMatch,
+            reason: LocalPlaybackReason.noCandidates,
+            candidates: [],
+          );
+        },
+        prepareLocal: (file) async => file,
+      ),
+      settings: settings,
+      confirmLocal: (_, _) async {
+        confirmations++;
+        return null;
+      },
+    );
+  });
+
+  tearDown(() async {
+    playback.dispose();
+    registry.close();
+    settings.dispose();
+    await engine.dispose();
+  });
+
+  Future<void> start() async {
+    expect(await playback.playQueue(tracks), isTrue);
+    await _flush();
+  }
+
+  Future<void> endWindow({
+    int first = 156,
+    int last = 164,
+    int buffered = 180,
+  }) async {
+    for (var s = first; s <= last; s++) {
+      engine.tick(s, buffered: buffered);
+    }
+    await _flush();
+  }
+
+  test('default on waits for continuous playback and enough buffer, then hands off once at EOF', () async {
+    await start();
+    expect(settings.value.preloadNext, isTrue);
+    await endWindow(first: 153, last: 159);
+    expect(source.warmed, isEmpty);
+    await endWindow(first: 160, last: 163, buffered: 165);
+    expect(source.warmed, isEmpty);
+    await endWindow(first: 164, last: 166);
+    expect(source.warmed, [tracks[1]]);
+    expect(source.played, [tracks[0]]);
+    expect(engine.openCount, 1);
+    final ready = source.lastWarm!;
+    engine.completeTrack();
+    await _flush();
+    expect(playback.currentTrack, tracks[1]);
+    expect(engine.controlled, same(ready.input));
+    expect(ready.owner.cancelled, isFalse);
+    expect(engine.openCount, 2);
+    expect(source.played, [tracks[0]]);
+    expect(backup.warmed, isEmpty);
+    expect(qq.calls, isEmpty);
+  });
+
+  test('an explicit off never runs speculation', () async {
+    expect(
+      await settings.save(settings.value.copyWith(preloadNext: false)),
+      isTrue,
+    );
+    await start();
+    await endWindow();
+    expect(source.warmed, isEmpty);
+    expect(await playback.next(), isTrue);
+    expect(source.played, tracks.take(2));
+  });
+
+  test('a warming failure is silent, not retried by progress, and does not block the normal next', () async {
+    source.warm = (_, _, _) async =>
+        throw const OnlineException(OnlineErrorKind.unavailable);
+    await start();
+    await endWindow();
+    await endWindow(first: 165, last: 170);
+    expect(source.warmed, [tracks[1]]);
+    expect(playback.error, isNull);
+    expect(await playback.next(), isTrue);
+    expect(source.played, tracks.take(2));
+    expect(backup.warmed, isEmpty);
+  });
+
+  test(
+    'manual next never waits for pending warm work and closes its late stream',
+    () async {
+      final gate = Completer<ControlledOnlineStream>();
+      source.warm = (_, _, _) => gate.future;
+      await start();
+      await endWindow();
+      expect(source.warmed, [tracks[1]]);
+      expect(await playback.next(), isTrue);
+      expect(source.warmScope!.cancelled, isTrue);
+      final late = source.create(OnlineQuality.standard);
+      gate.complete(late);
+      await _flush();
+      expect((late.input as _WarmInput).closed, isTrue);
+      expect(late.owner.cancelled, isTrue);
+      expect(source.played, tracks.take(2));
+    },
+  );
+
+  test(
+    'rebuffering cancels in-flight warm work even with no more position events',
+    () async {
+      final gate = Completer<ControlledOnlineStream>();
+      source.warm = (_, _, _) => gate.future;
+      await start();
+      await endWindow();
+      engine.stall();
+      await _flush();
+      expect(source.warmScope!.cancelled, isTrue);
+      final late = source.create(OnlineQuality.standard);
+      gate.complete(late);
+      await _flush();
+      expect((late.input as _WarmInput).closed, isTrue);
+      expect(playback.currentTrack, tracks[0]);
+      expect(playback.error, isNull);
+    },
+  );
+
+  test('foreground rechecks local availability and releases the unused prefetched input', () async {
+    await start();
+    await endWindow();
+    final warmed = source.lastWarm!;
+    final before = localChecks;
+    localFound = true;
+    expect(await playback.next(), isTrue);
+    expect(localChecks, before + 1);
+    expect(confirmations, 0);
+    expect(engine.opened.single.uri, playbackFile(11).location.locator);
+    expect((warmed.input as _WarmInput).closed, isTrue);
+    expect(source.played, [tracks[0]]);
+  });
+
+  for (final action in [
+    'disable',
+    'quality',
+    'revoke',
+    'seek',
+    'pause',
+    'replace',
+    'release',
+  ]) {
+    test(
+      '$action invalidates the ready resource without disturbing current playback',
+      () async {
+        await start();
+        await endWindow();
+        final warmed = source.lastWarm!;
+        switch (action) {
+          case 'disable':
+            await settings.save(settings.value.copyWith(preloadNext: false));
+          case 'quality':
+            await settings.save(
+              settings.value.copyWith(quality: OnlineQuality.high),
+            );
+          case 'revoke':
+            registry.revokeManaged(source.sourceId);
+          case 'seek':
+            await playback.seek(const Duration(seconds: 15));
+          case 'pause':
+            await playback.togglePlay();
+          case 'replace':
+            await playback.playQueue([tracks[1]]);
+          case 'release':
+            playback.releaseCatalogQueue();
+        }
+        expect((warmed.input as _WarmInput).closed, isTrue);
+        expect(warmed.owner.cancelled, isTrue);
+        if (action == 'quality') {
+          expect(await playback.next(), isTrue);
+          expect(source.lastForeground!.requestedQuality, OnlineQuality.high);
+        }
+        if (action == 'replace') expect(source.played, tracks.take(2));
+      },
+    );
+  }
+
+  test('does not promote a selected LX backup past the QQ primary', () async {
+    await settings.save(
+      settings.value.copyWith(preferredSourceId: 'qq', fallbackOrder: ['lx-A']),
+    );
+    await start();
+    await endWindow();
+    expect(qq.calls, hasLength(1));
+    expect(localChecks, 1);
+    expect(source.warmed, isEmpty);
+    expect(backup.warmed, isEmpty);
+  });
+
+  testWidgets('the unused ready representation expires after twenty seconds', (
+    tester,
+  ) async {
+    final stream = source.create(OnlineQuality.standard);
+    final preload = NextTrackPreloader(prepare: (_, _, _, _) async => stream);
+    preload.start(tracks[1], settings.value);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 20));
+    expect((stream.input as _WarmInput).closed, isTrue);
+    expect(preload.take(tracks[1], settings.value), isNull);
+    preload.reset();
+  });
+
+  testWidgets(
+    'the preparation budget cancels a stalled attempt and discards its late result',
+    (tester) async {
+      final gate = Completer<ControlledOnlineStream>();
+      PcmCancellation? scope;
+      final preload = NextTrackPreloader(
+        prepare: (_, _, work, _) {
+          scope = work;
+          return gate.future;
+        },
+      );
+      preload.start(tracks[1], settings.value);
+      await tester.pump(const Duration(seconds: 10));
+      expect(scope!.cancelled, isTrue);
+      final late = source.create(OnlineQuality.standard);
+      gate.complete(late);
+      await tester.pump();
+      expect((late.input as _WarmInput).closed, isTrue);
+      preload.reset();
+    },
+  );
+}
+
+Future<void> _flush() => Future<void>.delayed(Duration.zero);
+
+class _WarmEngine extends FakeAudioEngine
+    implements BufferedAudioEngine, ControlledEncodedAudioEngine {
+  final _positions = StreamController<Duration>.broadcast();
+  final _waits = StreamController<bool>.broadcast();
+  ControlledEncodedInput? controlled;
+  int _buffered = 180;
+  bool _waiting = false;
+  @override
+  PlaybackBuffer get playbackBuffer => (
+    playing: !_waiting,
+    waiting: _waiting,
+    bufferedThrough: Duration(seconds: _buffered),
+    duration: const Duration(seconds: 180),
+  );
+  @override
+  Stream<bool> get waitingForPlaybackBuffer => _waits.stream;
+  @override
+  Stream<Duration> get position => _positions.stream;
+  void tick(int position, {int buffered = 180}) {
+    _waiting = false;
+    _buffered = buffered;
+    _positions.add(Duration(seconds: position));
+  }
+
+  void stall() {
+    _waiting = true;
+    _waits.add(true);
+  }
+
+  @override
+  Future<void> openQueue(List<AudioTrack> tracks) async {
+    controlled?.close();
+    controlled = null;
+    await super.openQueue(tracks);
+  }
+
+  @override
+  Future<void> openControlledEncoded(
+    ControlledEncodedInput input, {
+    required String title,
+    String? artist,
+    String? album,
+    required String identity,
+    PcmCancellation? cancellation,
+    PcmCancellation? opening,
+  }) async {
+    cancellation?.check();
+    opening?.check();
+    controlled?.close();
+    controlled = input;
+    await super.openQueue([
+      AudioTrack(uri: identity, title: title, artist: artist, album: album),
+    ]);
+  }
+
+  @override
+  Future<void> dispose() async {
+    controlled?.close();
+    await _positions.close();
+    await _waits.close();
+    await super.dispose();
+  }
+}
+
+class _WarmSource implements LxPreloadSource {
+  _WarmSource(this.sourceId);
+  @override
+  final String sourceId;
+  final played = <QqTrack>[];
+  final warmed = <QqTrack>[];
+  final _lifetime = PcmCancellation();
+  PcmCancellation? warmScope;
+  ControlledOnlineStream? lastWarm, lastForeground;
+  Future<ControlledOnlineStream> Function(
+    QqTrack,
+    OnlineQuality,
+    PcmCancellation,
+  )?
+  warm;
+  int _number = 0;
+  @override
+  bool supports(LxPlatform platform, OnlineQuality quality) =>
+      platform == LxPlatform.tx;
+  ControlledOnlineStream create(OnlineQuality quality) {
+    final owner = PcmCancellation();
+    return ControlledOnlineStream(
+      uri: Uri(scheme: 'motif-controlled', path: '$sourceId/${++_number}'),
+      sourceId: sourceId,
+      requestedQuality: quality,
+      owner: owner,
+      input: _WarmInput(_lifetime.listen(owner.cancel)),
+    );
+  }
+
+  @override
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+  }) async {
+    warmed.add(track);
+    warmScope = cancellation;
+    final result =
+        await (warm?.call(track, quality, cancellation) ??
+            Future<ControlledOnlineStream>.value(create(quality)));
+    lastWarm = result;
+    return result;
+  }
+
+  @override
+  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) =>
+      resolveCancellable(track, quality, PcmCancellation());
+  @override
+  Future<OnlineStream> resolveCancellable(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
+  }) async {
+    cancellation.check();
+    played.add(track);
+    return lastForeground = create(quality);
+  }
+
+  @override
+  Set<OnlineQuality> get downloadQualities => {};
+  @override
+  Future<String> transfer(
+    QqTrack track,
+    OnlineQuality quality, {
+    required PcmCancellation cancellation,
+    required DownloadWrite write,
+    required void Function(int) onTotal,
+    DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
+  }) => throw StateError('preload must not use the download path');
+  @override
+  void close() => _lifetime.cancel();
+}
+
+class _WarmInput implements ControlledEncodedInput {
+  _WarmInput(this.release);
+  final void Function() release;
+  bool closed = false;
+  @override
+  ControlledAudioFormat get format => ControlledAudioFormat.mp3;
+  @override
+  bool get seekable => false;
+  @override
+  int get size => 1;
+  @override
+  Future<ControlledPcmRead> openAt(int offset, PcmCancellation cancellation) =>
+      throw UnimplementedError();
+  @override
+  void close() {
+    closed = true;
+    release();
+  }
+}

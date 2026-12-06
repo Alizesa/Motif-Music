@@ -104,6 +104,7 @@ void main() {
           transport,
           PcmCancellation(),
           check: const LxAudioCheck(12000),
+          preload: true,
         ) as ControlledEncodedInput;
         final owner = PcmCancellation();
         final errors = <String>[];
@@ -150,6 +151,12 @@ void main() {
                 (position) => position > const Duration(milliseconds: 30),
               )
               .timeout(const Duration(seconds: 5));
+          expect(engine.playbackBuffer.playing, isTrue);
+          expect(engine.playbackBuffer.waiting, isFalse);
+          expect(
+            engine.playbackBuffer.duration,
+            greaterThan(const Duration(seconds: 10)),
+          );
           final sought = engine.position.firstWhere(
             (position) => position >= const Duration(seconds: 6),
           );

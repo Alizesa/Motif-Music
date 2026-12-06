@@ -6,6 +6,7 @@ class OnlinePlaybackPreferences {
 
   const OnlinePlaybackPreferences({
     this.quality = OnlineQuality.standard,
+    this.preloadNext = true,
     this.preferredSourceId = 'qq',
     this.fallbackSourceId,
     this.scriptOrder = const [],
@@ -13,6 +14,7 @@ class OnlinePlaybackPreferences {
   });
 
   final OnlineQuality quality;
+  final bool preloadNext;
   final String preferredSourceId;
   final String? fallbackSourceId;
   final List<String> scriptOrder;
@@ -43,6 +45,7 @@ class OnlinePlaybackPreferences {
 
   Map<String, Object?> toJson() => {
     'quality': quality.name,
+    if (!preloadNext) 'preloadNext': false,
     'preferredSourceId': preferredSourceId,
     if (fallbackOrder case final order?) ...{
       'version': 3,
@@ -86,6 +89,7 @@ class OnlinePlaybackPreferences {
     if (qualities.length != 1) throw const FormatException('Invalid quality');
     return OnlinePlaybackPreferences(
       quality: qualities.single,
+      preloadNext: json['preloadNext'] != false,
       scriptOrder: unified
           ? const []
           : List.unmodifiable(order.cast<String>().toSet()),
@@ -99,6 +103,7 @@ class OnlinePlaybackPreferences {
 
   OnlinePlaybackPreferences copyWith({
     OnlineQuality? quality,
+    bool? preloadNext,
     String? preferredSourceId,
     String? fallbackSourceId,
     bool clearFallback = false,
@@ -125,6 +130,7 @@ class OnlinePlaybackPreferences {
       }
       return OnlinePlaybackPreferences(
         quality: quality ?? this.quality,
+        preloadNext: preloadNext ?? this.preloadNext,
         preferredSourceId: primary,
         fallbackOrder: List.unmodifiable(order),
       );
@@ -135,6 +141,7 @@ class OnlinePlaybackPreferences {
         : fallbackSourceId ?? this.fallbackSourceId;
     return OnlinePlaybackPreferences(
       quality: quality ?? this.quality,
+      preloadNext: preloadNext ?? this.preloadNext,
       scriptOrder: List.unmodifiable((scriptOrder ?? this.scriptOrder).toSet()),
       preferredSourceId: primary,
       fallbackSourceId: fallback == primary ? null : fallback,

@@ -53,6 +53,20 @@ abstract interface class AudioEngine {
   Future<void> dispose();
 }
 
+typedef PlaybackBuffer = ({
+  bool playing,
+  bool waiting,
+  Duration bufferedThrough,
+  Duration duration,
+});
+
+/// Optional decoder evidence. A player without buffer information must not
+/// start speculative network work on behalf of the currently playing track.
+abstract interface class BufferedAudioEngine {
+  PlaybackBuffer get playbackBuffer;
+  Stream<bool> get waitingForPlaybackBuffer;
+}
+
 enum AudioQueueNavigation { next, previous }
 
 /// Optional bridge for native media keys when the application owns the queue.

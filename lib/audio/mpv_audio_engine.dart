@@ -15,6 +15,7 @@ final class MpvAudioEngine
     implements
         AudioEngine,
         ApplicationQueueAudioEngine,
+        BufferedAudioEngine,
         ControlledPcmAudioEngine,
         ControlledEncodedAudioEngine {
   MpvAudioEngine({PlayerApi? player, this.diagnostics})
@@ -178,6 +179,20 @@ final class MpvAudioEngine
 
   @override
   Stream<bool> get playWhenReady => _player.stream.playWhenReady;
+
+  @override
+  PlaybackBuffer get playbackBuffer {
+    final state = _player.state;
+    return (
+      playing: state.playback.playing,
+      waiting: state.network.buffering || state.network.pausedForCache,
+      bufferedThrough: state.network.buffer,
+      duration: _controlled?.duration ?? state.playback.duration,
+    );
+  }
+
+  @override
+  Stream<bool> get waitingForPlaybackBuffer => _player.stream.pausedForCache;
 
   late final _position = _withControlled(_player.stream.position, (position) {
     final track = _controlled;

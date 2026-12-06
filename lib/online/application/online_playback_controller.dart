@@ -9,10 +9,12 @@ import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../../library/domain/library_models.dart';
 import '../../library/domain/library_playback_error.dart';
+import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
+import 'next_track_preloader.dart';
 import 'recommendation_queue.dart';
 import 'track_playback_resolver.dart';
 
@@ -27,13 +29,31 @@ class OnlinePlaybackController extends ChangeNotifier {
     this.diagnostics,
   }) {
     continuation = RecommendationContinuation(queue: queue, onChanged: _notify);
+    _preloader = NextTrackPreloader(
+      prepare: resolver.preload,
+      diagnostics: diagnostics,
+    );
+    _preloadPreferences = settings.value;
+    settings.addListener(_preloadSettingsChanged);
+    resolver.sources.changes.addListener(_resetPreload);
+    if (engine case BufferedAudioEngine buffering) {
+      _subscriptions.add(
+        buffering.waitingForPlaybackBuffer.listen((waiting) {
+          if (waiting) _suspendPreload(pendingOnly: true);
+        }),
+      );
+    }
     _subscriptions.addAll([
       engine.playWhenReady.listen((value) {
         _playing = value;
+        // The engine may publish not-playing just before natural completion.
+        // Keep an already verified prefix available for that handoff.
+        if (!value) _suspendPreload(pendingOnly: true);
         _notify();
       }),
       engine.position.listen((value) {
         _position = value;
+        _maybePreload();
         _notify();
       }),
       engine.duration.listen((value) {
@@ -49,6 +69,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       }),
       engine.errors.listen((_) {
         // The engine adapter records typed native events; don't capture text.
+        _suspendPreload();
         _error = '播放失败，请重试。';
         _notify();
       }),
@@ -75,6 +96,11 @@ class OnlinePlaybackController extends ChangeNotifier {
   DiagnosticTrace? _playingTrace;
   final RecommendationQueue queue = RecommendationQueue();
   late final RecommendationContinuation continuation;
+  late final NextTrackPreloader _preloader;
+  late OnlinePlaybackPreferences _preloadPreferences;
+  Duration? _preloadSincePosition;
+  Duration? _preloadLastPosition;
+  bool _catalogLocal = false;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Future<void> _engineTail = Future.value();
   Future<bool> Function()? _retry;
@@ -131,6 +157,71 @@ class OnlinePlaybackController extends ChangeNotifier {
         : queue.currentIndex,
   };
 
+  void _preloadSettingsChanged() {
+    if (identical(_preloadPreferences, settings.value)) return;
+    _preloadPreferences = settings.value;
+    _resetPreload();
+  }
+
+  void _resetPreload() {
+    _preloader.reset();
+    _preloadSincePosition = _preloadLastPosition = null;
+  }
+
+  void _suspendPreload({bool pendingOnly = false}) {
+    _preloader.cancel(pendingOnly: pendingOnly);
+    _preloadSincePosition = _preloadLastPosition = null;
+  }
+
+  void _maybePreload() {
+    final player = engine;
+    if (_closed ||
+        _loading ||
+        _completed ||
+        _error != null ||
+        !_playing ||
+        _current == null ||
+        !settings.isReady ||
+        !settings.value.preloadNext ||
+        player is! BufferedAudioEngine) {
+      return;
+    }
+    final snapshot = (player as BufferedAudioEngine).playbackBuffer;
+    if (!snapshot.playing || snapshot.waiting || _position <= Duration.zero) {
+      _suspendPreload(pendingOnly: true);
+      return;
+    }
+    final last = _preloadLastPosition;
+    if (last != null &&
+        (_position < last ||
+            _position - last > const Duration(milliseconds: 2500))) {
+      _suspendPreload();
+    }
+    _preloadLastPosition = _position;
+    final since = _preloadSincePosition ??= _position;
+    if (_position - since < const Duration(seconds: 3)) return;
+
+    // Only the next already-enqueued item, never a recommendation fetch or
+    // a second native playlist entry. A short window keeps the lease fresh.
+    final remaining = snapshot.duration - _position;
+    if (remaining <= const Duration(seconds: 1) ||
+        remaining > const Duration(seconds: 20)) {
+      return;
+    }
+    if (!_catalogLocal &&
+        snapshot.bufferedThrough - _position < const Duration(seconds: 10) &&
+        snapshot.bufferedThrough <
+            snapshot.duration - const Duration(milliseconds: 500)) {
+      _preloader.cancel(pendingOnly: true);
+      return;
+    }
+    final index = queue.currentIndex + 1;
+    if (index >= queue.tracks.length) return;
+    final next = queue.tracks[index];
+    if (next.identity == _current!.identity) return;
+    _preloader.start(next, settings.value);
+  }
+
   Future<bool> playQueue(
     List<QqTrack> tracks, {
     int startIndex = 0,
@@ -143,6 +234,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       _report(error, stage: DiagnosticStage.resolve);
       return false;
     }
+    _resetPreload();
     continuation.stop();
     _retry = () => playQueue(
       draft.tracks,
@@ -170,6 +262,8 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<bool> _load(QqTrack track, void Function() commitQueue) async {
     if (_closed) return false;
+    _preloader.keepReadyFor(track);
+    _preloadSincePosition = _preloadLastPosition = null;
     final generation = ++_generation;
     _intent?.cancel();
     final intent = _intent = PcmCancellation();
@@ -202,6 +296,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         isCurrent: isCurrent,
         cancellation: intent,
         trace: trace,
+        takePreloaded: () => _preloader.take(track, preferences),
       );
       if (resolved.stream case ControlledOnlineStream stream) managed = stream;
       if (!isCurrent()) return false;
@@ -275,6 +370,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _stopWatchingControlled();
         commitQueue();
         _current = track;
+        _catalogLocal = resolved.localFile != null;
         _external = null;
         _currentUri = resolved.uri;
         _playingTrace = trace;
@@ -282,6 +378,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           _watchControlled = stream.owner.listen(() {
             if (_currentUri != resolved.uri || _closed) return;
             trace?.record(DiagnosticEvent.controlledRevoked);
+            _suspendPreload();
             _completed = true;
             _playing = false;
             _notify();
@@ -316,6 +413,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       if (!ownedByEngine) managed?.input.close();
       if (identical(_intent, intent)) _intent = null;
       if (isCurrent()) {
+        _resetPreload();
         _loading = false;
         _requested = null;
         _notify();
@@ -326,6 +424,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   /// The library route has already verified this file using playFile.
   Future<void> playLocal(LocalAudioFile file) async {
     if (_closed) throw const PlaybackCancelled();
+    _resetPreload();
     final generation = ++_generation;
     final trace = diagnostics?.begin(DiagnosticOperation.playback);
     trace?.record(DiagnosticEvent.playbackRequested, {
@@ -401,6 +500,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   void releaseCatalogQueue() {
     if (_closed) return;
+    _resetPreload();
     _generation++;
     _intent?.cancel();
     _stopWatchingControlled();
@@ -470,6 +570,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<void> togglePlay() async {
     if (_closed || _loading) return;
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
+    if (_playing) _suspendPreload();
     _action(action);
     if (_current != null && _completed) {
       await select(queue.currentIndex);
@@ -495,6 +596,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<void> seek(Duration target) async {
     if (_closed || _loading) return;
+    _suspendPreload();
     _action(DiagnosticAction.seek, target: target);
     try {
       final generation = _generation;
@@ -543,6 +645,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) return;
     _nativeQueue = snapshot;
     if (!_loading && snapshot.currentTrack?.uri != _currentUri) {
+      _resetPreload();
       _generation++;
       _intent?.cancel();
       _stopWatchingControlled();
@@ -571,6 +674,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         trace.record(DiagnosticEvent.playbackFailed, facts);
       }
     }
+    _suspendPreload();
     _error = switch (error) {
       OnlineException value => value.toString(),
       LibraryPlaybackException value => value.toString(),
@@ -587,6 +691,9 @@ class OnlinePlaybackController extends ChangeNotifier {
   void dispose() {
     if (_closed) return;
     _closed = true;
+    _resetPreload();
+    settings.removeListener(_preloadSettingsChanged);
+    resolver.sources.changes.removeListener(_resetPreload);
     if (engine case ApplicationQueueAudioEngine navigation) {
       navigation.useApplicationQueueNavigation(false);
     }

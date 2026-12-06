@@ -4,6 +4,7 @@ import '../../library/domain/audio_quality.dart';
 import '../../library/domain/library_models.dart';
 import '../../library/domain/library_playback_error.dart';
 import '../../library/domain/local_playback_matcher.dart';
+import '../../settings/online_playback_preferences.dart';
 import '../domain/music_source_registry.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
@@ -57,6 +58,27 @@ class TrackPlaybackResolver {
   matchLocal;
   final Future<LocalAudioFile> Function(LocalAudioFile file) prepareLocal;
 
+  Future<ControlledOnlineStream?> preload(
+    QqTrack track,
+    OnlinePlaybackPreferences preferences,
+    PcmCancellation cancellation,
+    DiagnosticTrace? trace,
+  ) => sources.preload(
+    track,
+    preferences.quality,
+    preferredSourceId: preferences.preferredSourceId,
+    fallbackOrder: preferences.fallbackOrder,
+    scriptOrder: preferences.scriptOrder,
+    cancellation: cancellation,
+    trace: trace,
+    mayUseOnline: () async {
+      final local = await cancellation.until(matchLocal(track, null));
+      cancellation.check();
+      // Never open a local file or ask for confirmation speculatively.
+      return local.status == LocalPlaybackStatus.noMatch;
+    },
+  );
+
   Future<ResolvedPlaybackTrack> resolve(
     QqTrack track,
     OnlineQuality quality, {
@@ -69,6 +91,7 @@ class TrackPlaybackResolver {
     AudioQuality? reportedQuality,
     PcmCancellation? cancellation,
     DiagnosticTrace? trace,
+    ControlledOnlineStream? Function()? takePreloaded,
   }) async {
     void checkCurrent() {
       if (!isCurrent()) throw const PlaybackCancelled();
@@ -111,17 +134,19 @@ class TrackPlaybackResolver {
       }
     }
     checkCurrent();
-    final stream = await sources.resolve(
-      track,
-      quality,
-      preferredSourceId: preferredSourceId,
-      fallbackSourceId: fallbackSourceId,
-      fallbackOrder: fallbackOrder,
-      scriptOrder: scriptOrder,
-      checkActive: checkCurrent,
-      cancellation: cancellation,
-      trace: trace,
-    );
+    final stream =
+        takePreloaded?.call() ??
+        await sources.resolve(
+          track,
+          quality,
+          preferredSourceId: preferredSourceId,
+          fallbackSourceId: fallbackSourceId,
+          fallbackOrder: fallbackOrder,
+          scriptOrder: scriptOrder,
+          checkActive: checkCurrent,
+          cancellation: cancellation,
+          trace: trace,
+        );
     return ResolvedPlaybackTrack(uri: stream.uri.toString(), stream: stream);
   }
 }

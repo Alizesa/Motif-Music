@@ -9,6 +9,10 @@ import 'package:flutter/foundation.dart';
 enum DiagnosticEvent {
   lifecycle,
   playbackRequested,
+  preloadStarted,
+  preloadReady,
+  preloadUsed,
+  preloadDiscarded,
   localMatch,
   localFallback,
   sourceRequest,
@@ -103,7 +107,7 @@ enum DiagnosticField {
   lxAvailable,
 }
 
-enum DiagnosticOperation { playback, download }
+enum DiagnosticOperation { playback, download, preload }
 
 enum DiagnosticSource { qq, lx, other }
 

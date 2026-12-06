@@ -5,8 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/features/settings/playback_settings_page.dart';
 import 'package:motif/library/data/library_database.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'package:motif/settings/playback_quality_repository.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
+
+import '../online/playback_fakes.dart';
 
 class FailingSettingsRepository extends PlaybackQualitySettingsRepository {
   FailingSettingsRepository(super.database);
@@ -39,14 +42,21 @@ void main() {
   });
   tearDown(() => database.close());
 
-  Future<void> open(WidgetTester tester, {double scale = 1}) async {
+  Future<void> open(
+    WidgetTester tester, {
+    double scale = 1,
+    OnlinePlaybackSettingsController? online,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         builder: (_, child) => MediaQuery(
           data: MediaQueryData(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
-        home: PlaybackSettingsPage(repository: repository),
+        home: PlaybackSettingsPage(
+          repository: repository,
+          onlineSettings: online,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -54,6 +64,34 @@ void main() {
 
   RadioListTile<PlaybackQualityMode> tile(WidgetTester tester, String name) =>
       tester.widget(find.byKey(ValueKey('quality-$name')));
+
+  testWidgets(
+    'preload switch is on by default and saving off survives reopening',
+    (tester) async {
+      final store = MemoryPlaybackPreferencesStore();
+      final first = OnlinePlaybackSettingsController(store);
+      final reopened = OnlinePlaybackSettingsController(store);
+      addTearDown(first.dispose);
+      addTearDown(reopened.dispose);
+      await open(tester, online: first);
+      final toggle = find.byKey(const ValueKey('preload-next-track'));
+      await tester.scrollUntilVisible(toggle, 180);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      store.saveError = StateError('fixture failure');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      store.saveError = null;
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await open(tester, online: reopened);
+      await tester.scrollUntilVisible(toggle, 180);
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'full size rows select via subtitle and persist after reopening',
