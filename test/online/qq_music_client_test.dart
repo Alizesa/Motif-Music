@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/qq_public_search.dart'
+    show qqPublicSearchRequest;
 import 'package:motif/online/qq/qq_response_parser.dart';
 
 import 'online_fakes.dart';
@@ -15,6 +19,40 @@ void main() {
   setUp(() {
     http = FakeQqTransport();
     clock = TestClock();
+  });
+
+  test('public request body and checksum match both original LX clients', () {
+    // Fixed vectors from the original desktop v2.12.7 and mobile v1.9.4.
+    const id = '0123456789ABCDEF0123456789ABCDEF00042';
+    for (final (query, page, count, sign, digest) in [
+      (
+        '周杰伦 稻香',
+        2,
+        30,
+        'zzcd5baad4fdnvk1soy6qqqjam0tka8htl1via5f5428c',
+        '62097a43c293c83984f6b07371235c15722136918e6240b06011ed6997b34ef5',
+      ),
+      (
+        r'A & "B" \ C',
+        1,
+        3,
+        'zzc61bf47by8eiitspyopxzfdukwj5e4jjs84265bceb',
+        '2708595a348946af7b73cb6c14b90555bffd8b971acda805f329c390ccbb103b',
+      ),
+    ]) {
+      final request = qqPublicSearchRequest(query, page, count, searchId: id);
+      expect(request.uri.path, '/cgi-bin/musics.fcg');
+      expect(request.uri.queryParameters, {'sign': sign});
+      expect(
+        sha256.convert(utf8.encode(jsonEncode(request.jsonBody))).toString(),
+        digest,
+      );
+      final comm = request.jsonBody!['comm'] as Map;
+      expect(comm['uin'], '0');
+      expect(comm['tmeLoginType'], 0);
+      expect(comm['psrf_qqaccess_token'], isEmpty);
+      expect(comm.containsKey('authst'), isFalse);
+    }
   });
 
   test(
@@ -33,11 +71,19 @@ void main() {
       final uri = http.requests.single.uri;
       expect(uri.host, 'u.y.qq.com');
       expect(uri.scheme, 'https');
-      final module = http.requests.single.jsonBody!['SONG'] as Map;
+      expect(uri.path, '/cgi-bin/musics.fcg');
+      expect(uri.queryParameters['sign'], matches(r'^zzc[a-z0-9]+$'));
+      expect((http.requests.single.jsonBody!['comm'] as Map)['uin'], '0');
+      final module =
+          http.requests.single.jsonBody![qqPublicSearchModule] as Map;
       expect(module['module'], 'music.search.SearchCgiService');
       expect(module['method'], 'DoSearchForQQMusicDesktop');
       expect((module['param'] as Map)['query'], '周杰伦 稻香');
-      expect(http.requests.single.userAgent, 'QQMusic 20050009(android 14)');
+      expect(
+        (module['param'] as Map)['searchid'],
+        matches(r'^[0-9A-F]{32}[0-9]{5}$'),
+      );
+      expect(http.requests.single.userAgent, 'QQMusic 14090508(android 12)');
     },
   );
 
@@ -50,9 +96,24 @@ void main() {
     expect(http.requests.length, 1);
     await api.search('Song', page: 2);
     expect(http.requests.length, 2);
-    final module = http.requests.last.jsonBody!['SONG'] as Map;
+    final module = http.requests.last.jsonBody![qqPublicSearchModule] as Map;
     expect((module['param'] as Map)['page_num'], 2);
-    expect(http.requests.every((r) => r.jsonBody!.containsKey('SONG')), isTrue);
+    expect(
+      http.requests.every((r) => r.jsonBody!.containsKey(qqPublicSearchModule)),
+      isTrue,
+    );
+  });
+
+  test('anonymous search accepts the upstream req response and preserves an actual empty result', () async {
+    http.reply = (_) async =>
+        searchResponse(module: 'req', tracks: [], total: 0);
+    final api = testClient(http, clock);
+    addTearDown(api.close);
+    final page = await api.search('No results');
+    expect(page.tracks, isEmpty);
+    expect(page.total, 0);
+    expect(page.hasMore, isFalse);
+    expect(http.requests, hasLength(1));
   });
 
   test('invalid search input is rejected before queueing anything', () {
@@ -132,7 +193,7 @@ void main() {
   test(
     'search and detail TTLs are independent with no background refresh',
     () async {
-      http.reply = (r) async => r.jsonBody!.containsKey('SONG')
+      http.reply = (r) async => r.jsonBody!.containsKey(qqPublicSearchModule)
           ? searchResponse()
           : moduleResponse({'track_info': songJson()});
       final api = testClient(http, clock);

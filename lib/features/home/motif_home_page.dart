@@ -352,6 +352,9 @@ class _MotifHomePageState extends State<MotifHomePage>
       client: widget.qqMusic,
       playback: _playback,
       onDownload: _download,
+      onLogin: widget.sessions != null && widget.authClient != null
+          ? _openLogin
+          : null,
     ),
   );
 

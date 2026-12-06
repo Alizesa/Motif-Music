@@ -12,9 +12,13 @@ import 'package:motif/library/data/library_database.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/auth/qq_auth_client.dart';
+import 'package:motif/online/qq/auth/qq_session_manager.dart';
+import 'package:motif/online/qq/qq_account_api.dart';
 
 import '../online/online_fakes.dart';
 import '../online/playback_fakes.dart';
+import '../online/qq_auth_fakes.dart';
 import '../support/library_fixtures.dart';
 
 Future<void> _withTargetPlatform(
@@ -62,6 +66,8 @@ void main() {
     WidgetTester tester, {
     TextScaler scaler = TextScaler.noScaling,
     DiagnosticSave? saveDiagnosticReport,
+    QqSessionManager? sessions,
+    QqAuthClient? auth,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -72,6 +78,8 @@ void main() {
         home: MotifHomePage(
           library: library,
           qqMusic: client,
+          sessions: sessions,
+          authClient: auth,
           engineFactory: () => engine,
           preferencesStore: MemoryPlaybackPreferencesStore(),
           saveDiagnosticReport: saveDiagnosticReport,
@@ -93,6 +101,63 @@ void main() {
     await tester.enterText(find.byKey(const Key('qq-search-input')), 'Song');
     await tester.tap(find.byKey(const Key('qq-search-submit')));
     await tester.pump();
+  }
+
+  Future<void> withSearchAccount(
+    WidgetTester tester,
+    Future<void> Function(
+      QqSessionManager,
+      QqAuthClient,
+      FakeQqAccountTransport,
+    )
+    use, {
+    bool signedIn = false,
+  }) async {
+    final vault = MemoryQqVault();
+    final sessions = signedIn
+        ? await signedSession(vault)
+        : QqSessionManager(vault: vault);
+    final catalog = FakeQqAccountTransport()
+      ..reply = (request) async => request.jsonBody!.containsKey('SONG')
+          ? accountResponse(jsonDecode(searchResponse(module: 'SONG').body))
+          : accountModuleResponse(request, {});
+    final account = QqAccountApi(
+      sessions: sessions,
+      transport: catalog,
+      coordinator: clock.coordinator(),
+    );
+    final authRequests = FakeQqAccountTransport()
+      ..reply = (request) async {
+        if (request.uri.path == '/ptqrshow') {
+          return accountResponse(
+            'unused QR',
+            cookies: ['qrsig=fixture; Path=/'],
+          );
+        }
+        final method = (request.jsonBody!['phoneLogin'] as Map)['method'];
+        return accountModuleResponse(
+          request,
+          method == 'Login' ? loginData() : {},
+        );
+      };
+    final auth = QqAuthClient(transport: authRequests);
+    // The initial test client and the replacement share the fake wire. Keep
+    // it open until test teardown; no real credential storage or network.
+    client = QqMusicClient(
+      transport: transport,
+      accountApi: account,
+      coordinator: clock.coordinator(),
+      now: clock.now,
+    );
+    try {
+      await use(sessions, auth, catalog);
+    } finally {
+      // Dispose while the widget test can still drain the fake async zone.
+      await tester.pumpWidget(const SizedBox.shrink());
+      auth.close();
+      account.close();
+      await sessions.close();
+    }
   }
 
   testWidgets('Android shows the bottom Home/My navigation', (tester) async {
@@ -187,6 +252,147 @@ void main() {
     expect(find.text('重试'), findsOneWidget);
   });
 
+  testWidgets(
+    'refused anonymous search opens QQ login and preserves the keyword on cancel',
+    (tester) async {
+      await withSearchAccount(tester, (sessions, auth, signed) async {
+        transport.reply = (_) async => jsonResponse({
+          'code': 0,
+          qqPublicSearchModule: {'code': 2001},
+        });
+        tester.view.physicalSize = const Size(360, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        await pumpHome(
+          tester,
+          sessions: sessions,
+          auth: auth,
+          scaler: const TextScaler.linear(1.6),
+        );
+        await openSearch(tester);
+        await submitQuery(tester);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('未登录搜索'), findsOneWidget);
+        final login = find.byKey(const Key('qq-search-login'));
+        await tester.tap(login);
+        await tester.pumpAndSettle();
+        expect(find.text('登录 QQ 音乐'), findsOneWidget);
+        expect(find.text('手机 QQ'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(find.text('Song'), findsOneWidget);
+        expect(login, findsOneWidget);
+        expect(transport.requests, hasLength(1));
+        expect(signed.requests, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    },
+  );
+
+  testWidgets(
+    'successful login retries the same search exactly once under the saved account',
+    (tester) async {
+      await withSearchAccount(tester, (sessions, auth, signed) async {
+        transport.reply = (_) async => jsonResponse({'code': 2001});
+        await pumpHome(tester, sessions: sessions, auth: auth);
+        await openSearch(tester);
+        await submitQuery(tester);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('qq-search-login')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('手机号'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('qq-login-phone')),
+          '13800000000',
+        );
+        await tester.tap(find.byKey(const Key('qq-send-code')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('qq-login-code')),
+          '123456',
+        );
+        await tester.tap(find.text('登录'));
+        await tester.pumpAndSettle();
+        expect(sessions.account, isNotNull);
+        expect(transport.requests, hasLength(1));
+        final request = signed.requests.singleWhere(
+          (r) => r.jsonBody!.containsKey('SONG'),
+        );
+        final params = (request.jsonBody!['SONG'] as Map)['param'] as Map;
+        expect(params['query'], 'Song');
+        expect(params['page_num'], 1);
+        expect(request.cookie, contains('fixture-key'));
+        expect(find.byKey(const Key('qq-track-songMid001')), findsOneWidget);
+        expect(find.byKey(const Key('qq-search-login')), findsNothing);
+      });
+    },
+  );
+
+  testWidgets('explicit QQ rate limiting is not shown as a login problem', (
+    tester,
+  ) async {
+    await withSearchAccount(tester, (sessions, auth, signed) async {
+      transport.reply = (_) async =>
+          jsonResponse({}, status: 429, retryAfter: '120');
+      await pumpHome(tester, sessions: sessions, auth: auth);
+      await openSearch(tester);
+      await submitQuery(tester);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('请求过于频繁'), findsOneWidget);
+      expect(find.byKey(const Key('qq-search-login')), findsNothing);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(transport.requests, hasLength(1));
+      expect(signed.requests, isEmpty);
+    });
+  });
+
+  testWidgets(
+    'logged-in rejection preserves the HTTP status without a login prompt',
+    (tester) async {
+      await withSearchAccount(tester, (sessions, auth, signed) async {
+        signed.reply = (request) async => request.jsonBody!.containsKey('SONG')
+            ? accountResponse({}, status: 403)
+            : accountModuleResponse(request, {});
+        await pumpHome(tester, sessions: sessions, auth: auth);
+        await openSearch(tester);
+        await submitQuery(tester);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('HTTP 403'), findsOneWidget);
+        expect(find.byKey(const Key('qq-search-login')), findsNothing);
+        expect(sessions.account, isNotNull);
+        expect(transport.requests, isEmpty);
+      }, signedIn: true);
+    },
+  );
+
+  testWidgets(
+    'after signed expiry the user can log in again or explicitly retry public search',
+    (tester) async {
+      await withSearchAccount(tester, (sessions, auth, signed) async {
+        signed.reply = (request) async => request.jsonBody!.containsKey('SONG')
+            ? accountResponse({}, status: 401)
+            : accountModuleResponse(request, {});
+        await pumpHome(tester, sessions: sessions, auth: auth);
+        await openSearch(tester);
+        await submitQuery(tester);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('QQ 音乐登录已失效'), findsOneWidget);
+        expect(find.byKey(const Key('qq-search-login')), findsOneWidget);
+        expect(transport.requests, isEmpty);
+        await tester.tap(find.text('重试'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('qq-track-songMid001')), findsOneWidget);
+        expect(transport.requests, hasLength(1));
+        expect(sessions.account, isNull);
+      }, signedIn: true);
+    },
+  );
+
   testWidgets('search results only issue QQ song-search requests', (
     tester,
   ) async {
@@ -196,13 +402,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(transport.requests, hasLength(1));
-    expect(transport.requests.single.jsonBody!.containsKey('SONG'), isTrue);
+    expect(
+      transport.requests.single.jsonBody!.containsKey(qqPublicSearchModule),
+      isTrue,
+    );
     expect(transport.requests.single.jsonBody!.containsKey('req_1'), isFalse);
   });
   testWidgets('search selection reaches QQ vkey and the shared mini player', (
     tester,
   ) async {
-    transport.reply = (request) async => request.jsonBody!.containsKey('SONG')
+    transport.reply = (request) async =>
+        request.jsonBody!.containsKey(qqPublicSearchModule)
         ? searchResponse()
         : moduleResponse({
             'midurlinfo': [
@@ -246,7 +456,8 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('qq-search-next-page')));
     await tester.pumpAndSettle();
-    final search = transport.requests.last.jsonBody!['SONG'] as Map;
+    final search =
+        transport.requests.last.jsonBody![qqPublicSearchModule] as Map;
     expect((search['param'] as Map)['query'], 'Song');
     expect((search['param'] as Map)['page_num'], 2);
   });
@@ -257,7 +468,8 @@ void main() {
     final old = Completer<QqHttpResponse>();
     transport.reply = (request) {
       final query =
-          ((request.jsonBody!['SONG'] as Map)['param'] as Map)['query'];
+          ((request.jsonBody![qqPublicSearchModule] as Map)['param']
+              as Map)['query'];
       if (query == 'Old') return old.future;
       return Future.value(
         searchResponse(
@@ -305,7 +517,8 @@ void main() {
     'debug settings capture a playback failure across route changes',
     (tester) async {
       var failure = false;
-      transport.reply = (request) async => request.jsonBody!.containsKey('SONG')
+      transport.reply = (request) async =>
+          request.jsonBody!.containsKey(qqPublicSearchModule)
           ? searchResponse(
               tracks: [songJson()..['name'] = 'Private song title'],
             )

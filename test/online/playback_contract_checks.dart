@@ -335,7 +335,8 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
   'QQ search and vkey use the aligned MusicOne envelopes': () async {
     final transport = FakeQqTransport();
     final clock = TestClock();
-    transport.reply = (request) async => request.jsonBody!.containsKey('SONG')
+    transport.reply = (request) async =>
+        request.jsonBody!.containsKey(qqPublicSearchModule)
         ? searchResponse()
         : moduleResponse({
             'midurlinfo': [

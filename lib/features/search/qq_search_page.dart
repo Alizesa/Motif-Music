@@ -14,11 +14,13 @@ class QqSearchPage extends StatefulWidget {
     required this.client,
     required this.playback,
     this.onDownload,
+    this.onLogin,
   });
 
   final QqMusicClient client;
   final OnlinePlaybackController playback;
   final void Function(QqTrack)? onDownload;
+  final Future<void> Function()? onLogin;
 
   @override
   State<QqSearchPage> createState() => _QqSearchPageState();
@@ -28,10 +30,11 @@ class _QqSearchPageState extends State<QqSearchPage> {
   final _query = TextEditingController();
   List<QqTrack> _tracks = const [];
   String? _activeQuery;
-  String? _error;
+  Object? _error;
   int _page = 0;
   bool _hasMore = false;
   bool _loading = false;
+  bool _openingLogin = false;
   int _generation = 0;
 
   @override
@@ -43,7 +46,8 @@ class _QqSearchPageState extends State<QqSearchPage> {
 
   Future<void> _search({bool nextPage = false, bool retry = false}) async {
     final query = nextPage || retry ? _activeQuery : _query.text.trim();
-    if (query == null ||
+    if (_openingLogin ||
+        query == null ||
         query.isEmpty ||
         (nextPage && (_loading || !_hasMore)) ||
         (!nextPage && _loading && query == _activeQuery)) {
@@ -74,14 +78,70 @@ class _QqSearchPageState extends State<QqSearchPage> {
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
-        _error = error is OnlineException
-            ? error.toString()
-            : '搜索失败，请检查关键词后重试。';
+        _error = error is OnlineException ? error : '搜索失败，请检查关键词后重试。';
       });
     } finally {
       if (mounted && generation == _generation) {
         setState(() => _loading = false);
       }
+    }
+  }
+
+  bool get _loginCanHelp => switch (_error) {
+    QqAnonymousSearchRejected() ||
+    OnlineException(
+      kind: OnlineErrorKind.authenticationRequired ||
+          OnlineErrorKind.sessionExpired,
+    ) => true,
+    _ => false,
+  };
+
+  String _searchErrorText(Object error) => switch (error) {
+    OnlineException(kind: OnlineErrorKind.authenticationRequired) =>
+      '这次 QQ 搜索需要登录。请登录 QQ 音乐后重试。',
+    OnlineException(kind: OnlineErrorKind.sessionExpired) =>
+      'QQ 音乐登录已失效。可重新登录，也可重试公开搜索。',
+    QqAnonymousSearchRejected() => error.toString(),
+    OnlineException(kind: OnlineErrorKind.rejected) => 'QQ 音乐搜索：$error',
+    _ => error.toString(),
+  };
+
+  Future<void> _loginForSearch() async {
+    final openLogin = widget.onLogin;
+    final sessions = widget.client.accountApi?.sessions;
+    if (openLogin == null ||
+        sessions == null ||
+        !_loginCanHelp ||
+        _loading ||
+        _openingLogin) {
+      return;
+    }
+    final before = sessions.epoch;
+    final generation = _generation;
+    setState(() => _openingLogin = true);
+    try {
+      await openLogin();
+    } finally {
+      if (mounted) setState(() => _openingLogin = false);
+    }
+    if (!mounted ||
+        generation != _generation ||
+        sessions.epoch == before ||
+        sessions.account == null) {
+      return;
+    }
+    // Start from page one after signing in; never append signed results to an
+    // anonymous page. A cancelled login or edited input must not submit.
+    if (_query.text.trim() == _activeQuery) {
+      await _search(retry: true);
+    } else {
+      setState(() {
+        _error = null;
+        _activeQuery = null;
+        _tracks = const [];
+        _page = 0;
+        _hasMore = false;
+      });
     }
   }
 
@@ -125,7 +185,9 @@ class _QqSearchPageState extends State<QqSearchPage> {
                     suffixIcon: IconButton(
                       key: const Key('qq-search-submit'),
                       tooltip: '搜索',
-                      onPressed: _loading && _query.text.trim() == _activeQuery
+                      onPressed:
+                          _openingLogin ||
+                              (_loading && _query.text.trim() == _activeQuery)
                           ? null
                           : () => unawaited(_search()),
                       icon: const Icon(Icons.arrow_forward_rounded),
@@ -139,11 +201,21 @@ class _QqSearchPageState extends State<QqSearchPage> {
               if (_loading) const LinearProgressIndicator(),
               if (_error case final error?)
                 MaterialBanner(
-                  content: Text(error),
+                  content: Text(_searchErrorText(error)),
                   leading: const Icon(Icons.error_outline_rounded),
                   actions: [
+                    if (_loginCanHelp &&
+                        widget.onLogin != null &&
+                        widget.client.accountApi != null)
+                      TextButton(
+                        key: const Key('qq-search-login'),
+                        onPressed: _loading || _openingLogin
+                            ? null
+                            : () => unawaited(_loginForSearch()),
+                        child: const Text('登录 QQ 音乐'),
+                      ),
                     TextButton(
-                      onPressed: _loading
+                      onPressed: _loading || _openingLogin
                           ? null
                           : () => unawaited(
                               _search(
@@ -171,7 +243,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                                 padding: const EdgeInsets.all(12),
                                 child: OutlinedButton.icon(
                                   key: const Key('qq-search-next-page'),
-                                  onPressed: _loading
+                                  onPressed: _loading || _openingLogin
                                       ? null
                                       : () =>
                                             unawaited(_search(nextPage: true)),

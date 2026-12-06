@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/network/request_coordinator.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
+import 'package:motif/online/qq/qq_public_search.dart';
+
+export 'package:motif/online/qq/qq_public_search.dart'
+    show qqPublicSearchModule;
 
 class TestClock {
   DateTime time = DateTime.utc(2026, 11, 21);
@@ -82,21 +86,24 @@ QqHttpResponse jsonResponse(
   retryAfter: retryAfter,
 );
 
-QqHttpResponse searchResponse({List<Object?>? tracks, int total = 1}) =>
-    jsonResponse({
-      'code': 0,
-      'SONG': {
-        'code': 0,
-        'data': {
-          'body': {
-            'song': {
-              'list': tracks ?? [songJson()],
-            },
-          },
-          'meta': {'sum': total},
+QqHttpResponse searchResponse({
+  List<Object?>? tracks,
+  int total = 1,
+  String module = qqPublicSearchModule,
+}) => jsonResponse({
+  'code': 0,
+  module: {
+    'code': 0,
+    'data': {
+      'body': {
+        'song': {
+          'list': tracks ?? [songJson()],
         },
       },
-    });
+      'meta': {'sum': total},
+    },
+  },
+});
 
 QqHttpResponse moduleResponse(Object data, {int code = 0}) => jsonResponse({
   'code': 0,

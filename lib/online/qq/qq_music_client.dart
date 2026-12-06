@@ -6,6 +6,7 @@ import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../network/qq_http_transport.dart';
 import '../network/request_coordinator.dart';
+import 'qq_public_search.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
 import 'qq_account_api.dart';
@@ -36,44 +37,76 @@ class QqMusicClient implements PlaybackUrlResolver {
   final DateTime Function() _now;
   final String _guid;
   final QqAccountApi? accountApi;
+  bool _closed = false;
   @override
   String get sourceId => 'qq';
   static final _musicUri = Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg');
 
   Future<QqSearchPage> search(String query, {int page = 1, int pageSize = 30}) {
     final text = qqSearchQuery(query, page: page, pageSize: pageSize);
-    if (accountApi?.sessions.snapshot.credential != null) {
-      return accountApi!.search(text, page: page, pageSize: pageSize);
+    return _search(text, page, pageSize);
+  }
+
+  Future<QqSearchPage> _search(String text, int page, int pageSize) async {
+    final account = accountApi;
+    final sessions = account?.sessions;
+    // Startup restores the vault asynchronously. A fast search must not be
+    // sent as anonymous while the saved account is still being read.
+    if (sessions?.status == QqSessionStatus.loading) {
+      await sessions!.initialize();
     }
-    return _coordinator.run(
-      jsonEncode(['search', text, page, pageSize]),
-      ttl: const Duration(minutes: 10),
-      request: () async {
-        final root = await _json(
-          QqHttpRequest(
-            uri: _musicUri,
-            userAgent: qqSearchUserAgent,
-            jsonBody: {
-              'comm': qqSearchComm(),
-              'SONG': {
-                'module': 'music.search.SearchCgiService',
-                'method': 'DoSearchForQQMusicDesktop',
-                'param': qqSearchParameters(text, page, pageSize),
-              },
-            },
-          ),
-        );
-        final song = qqObject(root['SONG']);
-        _checkCode(song);
-        final data = qqObject(song['data']);
-        if ((qqInt(data['code']) ?? 0) != 0 ||
-            (data['meta'] is Map &&
-                (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0)) {
-          throw const OnlineException(OnlineErrorKind.rejected);
-        }
-        return parseQqSearchPage(data, page, pageSize);
-      },
-    );
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    final snapshot = sessions?.snapshot;
+    if (snapshot?.credential != null) {
+      return account!.search(text, page: page, pageSize: pageSize);
+    }
+    // A failed signed search is not replayed automatically. A new user
+    // search with no credential can still use the public catalog.
+    void checkSession() {
+      if (snapshot != null && !sessions!.isCurrent(snapshot)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+    }
+
+    try {
+      final result = await _coordinator.run(
+        jsonEncode(['search', snapshot?.epoch, text, page, pageSize]),
+        ttl: const Duration(minutes: 10),
+        request: () async {
+          checkSession();
+          final root = await _json(
+            qqPublicSearchRequest(
+              text,
+              page,
+              pageSize,
+              searchId: newQqSearchId(),
+            ),
+          );
+          checkSession();
+          final song = qqObject(root[qqPublicSearchModule] ?? root['req']);
+          _checkCode(song);
+          final data = qqObject(song['data']);
+          for (final field in const ['code', 'subcode']) {
+            if (qqInt(data[field]) != null) _checkCode(data, field: field);
+          }
+          if (data['meta'] is Map &&
+              (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0) {
+            throw const OnlineException(OnlineErrorKind.rejected);
+          }
+          return parseQqSearchPage(data, page, pageSize);
+        },
+      );
+      checkSession();
+      return result;
+    } on OnlineException catch (error) {
+      checkSession();
+      if (error.kind == OnlineErrorKind.rejected) {
+        // The rejection describes the anonymous route, including its current
+        // cooldown. It does not prove that QQ requires login for every search.
+        throw QqAnonymousSearchRejected(retryAt: error.retryAt);
+      }
+      rethrow;
+    }
   }
 
   Future<QqTrack> detail(String mid, {int songType = 0}) {
@@ -204,8 +237,8 @@ class QqMusicClient implements PlaybackUrlResolver {
     return root;
   }
 
-  void _checkCode(Map<String, Object?> value) {
-    final code = qqInt(value['code']);
+  void _checkCode(Map<String, Object?> value, {String field = 'code'}) {
+    final code = qqInt(value[field]);
     if (code == null) {
       throw const OnlineException(OnlineErrorKind.malformedResponse);
     }
@@ -233,6 +266,8 @@ class QqMusicClient implements PlaybackUrlResolver {
 
   @override
   void close() {
+    if (_closed) return;
+    _closed = true;
     _coordinator.close();
     _transport.close();
   }
@@ -241,4 +276,17 @@ class QqMusicClient implements PlaybackUrlResolver {
     final random = Random.secure();
     return '${random.nextInt(9) + 1}${List.generate(9, (_) => random.nextInt(10)).join()}';
   }
+}
+
+/// An anonymous QQ search was refused, or is waiting out a refusal cooldown.
+final class QqAnonymousSearchRejected extends OnlineException {
+  const QqAnonymousSearchRejected({super.retryAt})
+    : super(OnlineErrorKind.rejected);
+
+  @override
+  QqAnonymousSearchRejected withRetryAt(DateTime value) =>
+      QqAnonymousSearchRejected(retryAt: value);
+
+  @override
+  String toString() => 'QQ 音乐暂未接受未登录搜索。可以稍后重试，或登录 QQ 音乐后再试。';
 }
