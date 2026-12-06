@@ -38,28 +38,6 @@ abstract interface class OrderedLxSource
   });
 }
 
-bool _canTryNext(OnlineException error) {
-  if (error is LxRequestException &&
-      const {
-        LxRequestFailure.tls,
-        LxRequestFailure.apiAddress,
-        LxRequestFailure.mediaAddress,
-        LxRequestFailure.privateAddress,
-        LxRequestFailure.headers,
-      }.contains(error.reason)) {
-    return false;
-  }
-  return const {
-    OnlineErrorKind.unavailable,
-    OnlineErrorKind.unsupported,
-    OnlineErrorKind.unsupportedQuality,
-    OnlineErrorKind.unsupportedFormat,
-    OnlineErrorKind.unsupportedRequest,
-    OnlineErrorKind.scriptFailed,
-    OnlineErrorKind.transport,
-  }.contains(error.kind);
-}
-
 /// Keep QQ and other explicitly selected providers in position. Within each
 /// uninterrupted run of scripts, exhaust the original platform before matching
 /// another one, just as for a script-only download.
@@ -152,7 +130,7 @@ Future<T> trySourceOrder<T>({
         }
       } on OnlineException catch (e) {
         check();
-        if (accepted || !_canTryNext(e)) rethrow;
+        if (accepted || !canTryNextSource(e)) rethrow;
         if (e.kind == OnlineErrorKind.scriptFailed) failedScripts.add(source);
         if (e is LxAudioCheckFailure) audioFailure ??= e;
         last = e;

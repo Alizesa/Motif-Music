@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import 'fixture/lx_fixture_wave.dart';
-import 'lx_audio_check.dart';
 import '../domain/online_error.dart';
+import 'lx_audio_check.dart';
+import 'lx_flac_integrity.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
+const _flacEndBudget = 32 * 1024;
+const _flacEndTimeout = Duration(seconds: 3);
 const lxMaximumAudioMetadata = 16 * 1024 * 1024;
 const _formatError = FixtureMediaException(FixtureMediaFailure.format);
 const _rangeError = FixtureMediaException(FixtureMediaFailure.range);
@@ -23,18 +27,7 @@ Future<ControlledAudioInput> openLxAudio(
     discard: (late) => late.body.close(),
   );
   try {
-    if (first.status == 429) {
-      throw const OnlineException(OnlineErrorKind.rateLimited);
-    }
-    if (check != null && const {404, 410}.contains(first.status)) {
-      throw const OnlineException(OnlineErrorKind.unavailable);
-    }
-    if (check != null && first.status >= 500 && first.status < 600) {
-      throw const OnlineException(OnlineErrorKind.transport);
-    }
-    if (!const {200, 206}.contains(first.status)) {
-      throw const OnlineException(OnlineErrorKind.operationRejected);
-    }
+    _requireMediaStatus(first.status, checked: check != null);
     final envelope = _envelope(first, 0);
     final probe = _Probe(first.body, cancellation);
     final magic = await probe.read(4);
@@ -49,7 +42,7 @@ Future<ControlledAudioInput> openLxAudio(
           ),
         ),
         cancellation,
-        sequential: sequential,
+        sequential: sequential || first.status == 200 || envelope.tag == null,
       );
       try {
         check?.verify(
@@ -68,27 +61,14 @@ Future<ControlledAudioInput> openLxAudio(
     final Uint8List header;
     final Uint8List audio;
     final int dataOffset;
+    var seekable = envelope.ranges && envelope.tag != null;
     if (_text(magic) == 'fLaC') {
       format = ControlledAudioFormat.flac;
       var block = await probe.read(4);
       if ((block[0] & 0x7f) != 0 || _size24(block, 1) != 34) throw _formatError;
       final info = await probe.read(34);
-      final values = ByteData.sublistView(info);
-      final minimum = values.getUint16(0);
-      final maximum = values.getUint16(2);
-      final packed = values.getUint64(10);
-      final rate = packed >> 44;
-      final channels = ((packed >> 41) & 7) + 1;
-      final bits = ((packed >> 36) & 31) + 1;
-      if (minimum < 16 ||
-          maximum < minimum ||
-          rate < 8000 ||
-          rate > 384000 ||
-          channels > 8 ||
-          bits < 8 ||
-          bits > 32) {
-        throw _formatError;
-      }
+      final flac = LxFlacIntegrity(info);
+      if (!flac.validStreamInfo) throw _formatError;
       var blocks = 1;
       while (block[0] & 0x80 == 0) {
         if (++blocks > 128) throw _formatError;
@@ -100,14 +80,46 @@ Future<ControlledAudioInput> openLxAudio(
         if (probe.offset > lxMaximumAudioMetadata) throw _formatError;
       }
       dataOffset = probe.offset;
-      audio = await probe.read(4);
-      if (audio[0] != 255 || (audio[1] & 0xfe) != 0xf8) throw _formatError;
-      check?.verify(
-        'flac',
-        (packed & 0xfffffffff) * 1000 / rate,
-        depth: bits,
-        rate: rate,
-      );
+      final audioBytes = envelope.size - dataOffset;
+      if (check == null) {
+        audio = await probe.read(4);
+        if (audio[0] != 255 || (audio[1] & 0xfe) != 0xf8) throw _formatError;
+      } else {
+        check.verify(
+          'flac',
+          flac.samples * 1000 / flac.rate,
+          depth: flac.depth,
+          rate: flac.rate,
+        );
+        flac.verifySize(audioBytes);
+        final small = audioBytes <= _flacEndBudget;
+        audio = await probe.read(
+          small ? audioBytes : LxFlacIntegrity.maxHeaderBytes,
+        );
+        final variable = flac.verifyStart(audio, audioBytes);
+        // A tiny FLAC can be proved using the original response alone. For
+        // larger seekable files, spend at most one bounded, identity-pinned
+        // request, and never use its bytes as input to the player.
+        if (small) {
+          flac.verifyEnd(audio, variable: variable);
+        } else if (!sequential &&
+            seekable &&
+            flac.maxFrame > 0 &&
+            flac.maxFrame + 128 <= _flacEndBudget) {
+          final tail = await _readFlacTail(
+            transport,
+            envelope.size,
+            flac.maxFrame + 128,
+            envelope.tag!,
+            cancellation,
+          );
+          if (tail == null) {
+            seekable = false;
+          } else {
+            flac.verifyEnd(tail, variable: variable);
+          }
+        }
+      }
       // Drop optional tags, artwork and reference metadata. The decoder only
       // needs STREAMINFO and the audio frames, all read from this one resource.
       header = Uint8List.fromList([...magic, 0x80, 0, 0, 34, ...info]);
@@ -150,7 +162,10 @@ Future<ControlledAudioInput> openLxAudio(
             );
       header = Uint8List(0);
     }
-    if (dataOffset + audio.length >= envelope.size) throw _formatError;
+    if (dataOffset + audio.length > envelope.size ||
+        (check == null && dataOffset + audio.length == envelope.size)) {
+      throw _formatError;
+    }
     cancellation.check();
     return _EncodedAudio(
       transport,
@@ -159,12 +174,68 @@ Future<ControlledAudioInput> openLxAudio(
       dataOffset,
       header,
       envelope.tag,
-      envelope.ranges && envelope.tag != null,
+      seekable,
       _PrefixRead(Uint8List.fromList([...header, ...audio]), first.body),
     );
   } catch (_) {
     first.body.close();
     rethrow;
+  }
+}
+
+void _requireMediaStatus(int status, {required bool checked}) {
+  if (status == 429) {
+    throw const OnlineException(OnlineErrorKind.rateLimited);
+  }
+  if (checked && (status == 404 || status == 410)) {
+    throw const OnlineException(OnlineErrorKind.unavailable);
+  }
+  if (checked && status >= 500 && status < 600) {
+    throw const OnlineException(OnlineErrorKind.transport);
+  }
+  if (status != 200 && status != 206) {
+    throw const OnlineException(OnlineErrorKind.operationRejected);
+  }
+}
+
+Future<Uint8List?> _readFlacTail(
+  FixtureRangeTransport transport,
+  int size,
+  int count,
+  String tag,
+  PcmCancellation cancellation,
+) async {
+  cancellation.check();
+  final work = PcmCancellation();
+  final unlink = cancellation.listen(work.cancel);
+  final timer = Timer(_flacEndTimeout, work.cancel);
+  FixtureRangeResponse? tail;
+  try {
+    final offset = size - count;
+    tail = await work.until<FixtureRangeResponse>(
+      transport.open(offset, tag, work),
+      discard: (late) => late.body.close(),
+    );
+    // An origin that ignored If-Range hasn't proven these bytes belong to the
+    // open representation. The already opened response can still play in order.
+    if (tail.status == 200 || tail.status == 416) return null;
+    _requireMediaStatus(tail.status, checked: true);
+    try {
+      final envelope = _envelope(tail, offset);
+      if (envelope.size != size || envelope.tag != tag) return null;
+    } on FixtureMediaException {
+      return null;
+    }
+    return await _Probe(tail.body, work).read(count);
+  } on PcmCancelled {
+    cancellation.check();
+    if (!work.cancelled) rethrow;
+    return null;
+  } finally {
+    timer.cancel();
+    unlink();
+    tail?.body.close();
+    work.cancel();
   }
 }
 
@@ -253,19 +324,27 @@ Future<Uint8List> _checkMp3(
   final side = first.version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
   int? frames;
   int? declaredBytes;
+  var hasXing = false;
   for (final at in {4 + side, if (prefix[1] & 1 == 0) 6 + side}) {
-    if (at + 12 > data.lengthInBytes ||
+    if (at + 8 > data.lengthInBytes ||
         !const {0x58696e67, 0x496e666f}.contains(data.getUint32(at))) {
       continue;
     }
+    hasXing = true;
     final flags = data.getUint32(at + 4);
-    frames = flags & 1 == 0 ? 0 : data.getUint32(at + 8);
-    if (flags & 3 == 3 && at + 16 <= data.lengthInBytes) {
-      declaredBytes = data.getUint32(at + 12);
+    var field = at + 8;
+    if (flags & 1 != 0) {
+      if (field + 4 > data.lengthInBytes) throw _formatError;
+      frames = data.getUint32(field);
+      field += 4;
+    }
+    if (flags & 2 != 0) {
+      if (field + 4 > data.lengthInBytes) throw _formatError;
+      declaredBytes = data.getUint32(field);
     }
     break;
   }
-  if (frames == null && first.size >= 54 && data.getUint32(36) == 0x56425249) {
+  if (!hasXing && first.size >= 54 && data.getUint32(36) == 0x56425249) {
     frames = data.getUint32(50);
     declaredBytes = data.getUint32(46);
   }
@@ -291,14 +370,14 @@ Future<Uint8List> _checkMp3(
     throw _formatError;
   }
   if (frames == null && !constant) {
-    throw const LxAudioCheckFailure('无法核实变码率音频时长。');
+    throw const LxAudioCheckFailure(LxAudioCheckIssue.unknownVbrDuration);
   }
+  final payload = declaredBytes ?? audioBytes;
+  if (payload < parts.length + next.size - 4) throw _formatError;
   final ms = frames == null
-      ? audioBytes * 8 / first.kbps
+      ? payload * 8 / first.kbps
       : frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
-  final bps = frames == null
-      ? first.kbps * 1000.0
-      : (declaredBytes ?? audioBytes) * 8000 / ms;
+  final bps = frames == null ? first.kbps * 1000.0 : payload * 8000 / ms;
   // An advertised VBR frame count cannot describe more audio than the
   // payload could encode even at the lowest supported MPEG bitrate.
   if (frames != null && bps < (first.version == 3 ? 32000 : 8000) * 0.98) {

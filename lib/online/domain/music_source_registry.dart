@@ -6,6 +6,7 @@ import 'download_source.dart';
 import 'playback_source.dart';
 import '../qq/qq_track.dart';
 import '../lx/lx_ordered_source.dart';
+import '../lx/lx_request_error.dart';
 import '../lx/lx_music_platform.dart';
 
 class MusicSourceRegistration {
@@ -280,17 +281,8 @@ class MusicSourceRegistry {
     } on OnlineException catch (error) {
       _checkActive(checkActive);
       cancellation?.check();
-      // Account rejection and cooldowns must not become a fallback loop.
-      if (fallback == null ||
-          !{
-            OnlineErrorKind.unavailable,
-            OnlineErrorKind.unsupported,
-            OnlineErrorKind.unsupportedFormat,
-            OnlineErrorKind.unsupportedQuality,
-            OnlineErrorKind.unsupportedRequest,
-            OnlineErrorKind.scriptFailed,
-            OnlineErrorKind.transport,
-          }.contains(error.kind)) {
+      // Account rejection, unsafe media and cooldowns don't permit fallback.
+      if (fallback == null || !canTryNextSource(error)) {
         rethrow;
       }
       if (trace?.active == true) {

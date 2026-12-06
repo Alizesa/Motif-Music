@@ -485,31 +485,27 @@ final class _ManagedLxSource implements OrderedLxSource {
     var handedOff = false;
     try {
       work.check();
-      final target = await address.resolve(
+      final useMediaChecks = open == null || onlyPlatform != null;
+      final input = await address.select(
         track,
         quality,
         work,
         trace,
         onlyPlatform: onlyPlatform,
+        requireDuration: useMediaChecks,
+        accept: (target, scope, platform) => _probePlayback(
+          target,
+          owner,
+          scope,
+          platform,
+          trace,
+          useMediaChecks: useMediaChecks,
+        ),
       );
-      final override = open;
-      final input = await work.until(
-        override == null || onlyPlatform != null
-            ? openLxAudio(
-                LxMediaTransport(
-                  target.uri,
-                  owner,
-                  open: mediaOpen,
-                  trace: trace,
-                ),
-                work,
-                check: onlyPlatform == null
-                    ? null
-                    : LxAudioCheck(target.durationMs),
-              )
-            : override(target.uri, owner, work),
-        discard: (late) => late.close(),
-      );
+      if (work.cancelled) {
+        input.close();
+        work.check();
+      }
       final ControlledAudioInput owned;
       if (input is ControlledPcmInput) {
         owned = _OwnedInput(input, release);
@@ -536,32 +532,76 @@ final class _ManagedLxSource implements OrderedLxSource {
         throw const OnlineException(OnlineErrorKind.closed);
       }
       throw const OnlineException(OnlineErrorKind.transport);
-    } on LxAudioCheckFailure catch (error) {
-      trace?.record(DiagnosticEvent.lxMediaFailure, diagnosticFailure(error));
-      rethrow;
-    } on FixtureMediaException catch (error) {
-      trace?.record(DiagnosticEvent.lxMediaFailure, {
-        DiagnosticField.reason: error.kind,
-      });
-      throw OnlineException(switch (error.kind) {
-        FixtureMediaFailure.format => OnlineErrorKind.unsupportedFormat,
-        FixtureMediaFailure.transport ||
-        FixtureMediaFailure.truncated => OnlineErrorKind.transport,
-        FixtureMediaFailure.denied => OnlineErrorKind.rejected,
-        FixtureMediaFailure.range =>
-          onlyPlatform == null
-              ? OnlineErrorKind.malformedResponse
-              : OnlineErrorKind.unsupportedFormat,
-      });
-    } on IOException {
-      throw const OnlineException(OnlineErrorKind.transport);
     } finally {
       detach();
       unlink();
       if (!handedOff) {
+        work.cancel();
         owner.cancel();
         release();
       }
+    }
+  }
+
+  Future<ControlledAudioInput> _probePlayback(
+    LxAudioTarget target,
+    PcmCancellation owner,
+    PcmCancellation selection,
+    LxPlatform platform,
+    DiagnosticTrace? trace, {
+    required bool useMediaChecks,
+  }) async {
+    final probe = PcmCancellation();
+    final unlink = selection.listen(probe.cancel);
+    var accepted = false;
+    try {
+      probe.check();
+      final input = await probe.until(
+        useMediaChecks
+            ? openLxAudio(
+                LxMediaTransport(
+                  target.uri,
+                  owner,
+                  open: mediaOpen,
+                  trace: trace,
+                ),
+                probe,
+                check: LxAudioCheck(target.durationMs),
+              )
+            : open!(target.uri, owner, probe),
+        discard: (late) => late.close(),
+      );
+      if (probe.cancelled) {
+        input.close();
+        probe.check();
+      }
+      accepted = true;
+      return input;
+    } on LxAudioCheckFailure catch (error) {
+      trace?.record(DiagnosticEvent.lxMediaFailure, {
+        DiagnosticField.platform: platform,
+        ...diagnosticFailure(error),
+      });
+      rethrow;
+    } on FixtureMediaException catch (error) {
+      trace?.record(DiagnosticEvent.lxMediaFailure, {
+        DiagnosticField.platform: platform,
+        DiagnosticField.reason: error.kind,
+      });
+      throw OnlineException(switch (error.kind) {
+        FixtureMediaFailure.format ||
+        FixtureMediaFailure.range => OnlineErrorKind.unsupportedFormat,
+        FixtureMediaFailure.transport ||
+        FixtureMediaFailure.truncated => OnlineErrorKind.transport,
+        FixtureMediaFailure.denied => OnlineErrorKind.rejected,
+      });
+    } on IOException {
+      throw const OnlineException(OnlineErrorKind.transport);
+    } finally {
+      // Keep the winning HTTP body attached to the source owner, not to the
+      // selection deadline that is cancelled as soon as a winner is found.
+      unlink();
+      if (!accepted) probe.cancel();
     }
   }
 

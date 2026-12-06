@@ -16,38 +16,79 @@ Uint8List mp3Fixture({bool id3 = true}) {
   return result.takeBytes();
 }
 
-// Native FLAC constant subframes, stereo 16-bit silence at 44.1 kHz.
-Uint8List flacFixture({bool metadata = true}) {
-  const samples = 44100 * 12;
-  final info = Uint8List(34);
-  final data = ByteData.sublistView(info);
-  data.setUint16(0, samples % 4096);
-  data.setUint16(2, 4096);
-  data.setUint64(10, (44100 << 44) | (1 << 41) | (15 << 36) | samples);
-  final bytes = BytesBuilder()
-    ..add([102, 76, 97, 67, metadata ? 0 : 128, 0, 0, 34, ...info]);
-  if (metadata) {
-    // An application metadata block is ignored by the single-file bridge.
-    bytes.add([130, 0, 0, 12, ...List.filled(12, 0)]);
-  }
+// Self-generated native FLAC, no third-party recordings. Three verbatim
+// frames put the file beyond a small whole-prefix probe without large tests.
+Uint8List flacFixture({
+  bool metadata = true,
+  int depth = 16,
+  int samples = 44100 * 12,
+  bool variable = false,
+  bool withVerbatimFrames = false,
+  bool frameSizes = true,
+}) {
+  final frames = BytesBuilder();
+  var smallest = 0xffffff;
+  var largest = 0;
   var left = samples;
   for (var frame = 0; left > 0; frame++) {
-    final block = left.clamp(0, 4096);
+    final block = left.clamp(0, variable && frame.isOdd ? 3072 : 4096);
     final header = <int>[
       255,
-      248,
+      variable ? 249 : 248,
       block == 4096 ? 201 : 121,
-      24,
-      if (frame < 128) frame else ...[192 | (frame >> 6), 128 | (frame & 63)],
+      depth == 24 ? 28 : 24,
+      ..._flacNumber(variable ? samples - left : frame),
       if (block != 4096) ...[(block - 1) >> 8, (block - 1) & 255],
     ];
     header.add(_crc(header, 8, 7));
-    final encoded = <int>[...header, 0, 0, 0, 0, 0, 0];
+    final verbatim = withVerbatimFrames && frame < 3;
+    final channelBytes = (verbatim ? block : 1) * (depth ~/ 8);
+    final encoded = <int>[
+      ...header,
+      for (var channel = 0; channel < 2; channel++) ...[
+        verbatim ? 2 : 0,
+        ...Uint8List(channelBytes),
+      ],
+    ];
     final crc = _crc(encoded, 16, 0x8005);
-    bytes.add([...encoded, crc >> 8, crc & 255]);
+    frames.add([...encoded, crc >> 8, crc & 255]);
+    final size = encoded.length + 2;
+    if (size < smallest) smallest = size;
+    if (size > largest) largest = size;
     left -= block;
   }
-  return bytes.takeBytes();
+  final info = Uint8List(34);
+  final data = ByteData.sublistView(info);
+  data.setUint16(0, variable ? 3072 : 4096);
+  data.setUint16(2, 4096);
+  if (frameSizes) {
+    info[4] = smallest >> 16;
+    data.setUint16(5, smallest & 0xffff);
+    info[7] = largest >> 16;
+    data.setUint16(8, largest & 0xffff);
+  }
+  data.setUint64(10, (44100 << 44) | (1 << 41) | ((depth - 1) << 36) | samples);
+  return (BytesBuilder()
+        ..add([102, 76, 97, 67, metadata ? 0 : 128, 0, 0, 34, ...info])
+        // An application metadata block is ignored by the single-file bridge.
+        ..add([
+          if (metadata) ...[130, 0, 0, 12, ...Uint8List(12)],
+        ])
+        ..add(frames.takeBytes()))
+      .takeBytes();
+}
+
+List<int> _flacNumber(int value) {
+  if (value < 128) return [value];
+  final length = value < 2048
+      ? 2
+      : value < 65536
+      ? 3
+      : 4;
+  return [
+    ((255 << (8 - length)) & 255) | (value >> (6 * (length - 1))),
+    for (var i = length - 2; i >= 0; i--) 128 | ((value >> (6 * i)) & 63),
+  ];
 }
 
 int _crc(List<int> bytes, int width, int polynomial) {

@@ -34,8 +34,10 @@ typedef LxPublicDetail = Future<QqTrack> Function(
   required int songType,
 });
 
-/// Resolves a URL for one enabled script revision. Does not own the queue,
-/// open media, change the requested tier or select other imported scripts.
+typedef LxAudioTarget = ({Uri uri, int? durationMs});
+
+/// Resolves candidates for one enabled script revision. Never changes the
+/// requested tier or selects other imported scripts.
 final class LxAddressResolver {
   const LxAddressResolver({
     required this.source,
@@ -52,35 +54,58 @@ final class LxAddressResolver {
   final LxPublicDetail? publicDetail;
   final LxPlatformCatalog catalog;
 
-  Future<({Uri uri, int? durationMs})> resolve(
+  Future<LxAudioTarget> resolve(
     QqTrack track,
     OnlineQuality quality,
     PcmCancellation work,
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
+  }) => select(
+    track,
+    quality,
+    work,
+    trace,
+    onlyPlatform: onlyPlatform,
+    accept: (target, _, _) => target,
+  );
+
+  /// A playback URL is only provisional. Inspect the media before returning
+  /// so a bad representation can still advance within the same script.
+  Future<T> select<T>(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation work,
+    DiagnosticTrace? trace, {
+    LxPlatform? onlyPlatform,
+    bool requireDuration = false,
+    required FutureOr<T> Function(LxAudioTarget, PcmCancellation, LxPlatform)
+    accept,
   }) async {
     if (!source.qualities.contains(quality)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
     }
     final scope = PcmCancellation();
     final detach = work.listen(scope.cancel);
-    // One foreground deadline across metadata, all platform attempts and the
-    // native queue. Each worker is still reaped before admitting another.
+    // One foreground deadline across metadata, all platform attempts and
+    // playback validation. Workers are reaped before admitting another.
     final deadline = Timer(lxWorkerTimeout, scope.cancel);
     try {
       scope.check();
       final prepared = await _prepareTrack(track, quality, scope, trace);
       scope.check();
-      if (onlyPlatform != null && (prepared.durationMs ?? 0) <= 0) {
+      if ((requireDuration || onlyPlatform != null) &&
+          (prepared.durationMs ?? 0) <= 0) {
         throw const LxAudioCheckFailure.missingTrackDuration();
       }
       final script = await store.read(source);
       scope.check();
       OnlineException? firstFailure;
+      OnlineException? mediaFailure;
       for (final platform
           in onlyPlatform == null ? LxPlatform.values : [onlyPlatform]) {
         if (!source.supports(platform, quality)) continue;
         scope.check();
+        final Uri uri;
         try {
           Map<String, Object?>? music;
           if (platform == LxPlatform.tx) {
@@ -121,7 +146,7 @@ final class LxAddressResolver {
             });
             if (music == null) continue;
           }
-          final uri = await _scriptAddress(
+          uri = await _scriptAddress(
             script,
             platform,
             music,
@@ -129,7 +154,6 @@ final class LxAddressResolver {
             scope,
             trace,
           );
-          return (uri: uri, durationMs: prepared.durationMs);
         } on OnlineException catch (error) {
           scope.check();
           if (!const {
@@ -144,9 +168,26 @@ final class LxAddressResolver {
             rethrow;
           }
           firstFailure ??= error;
+          continue;
+        }
+        scope.check();
+        try {
+          return await accept(
+            (uri: uri, durationMs: prepared.durationMs),
+            scope,
+            platform,
+          );
+        } on OnlineException catch (error) {
+          scope.check();
+          if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
+          if (error is LxAudioCheckFailure || mediaFailure == null) {
+            mediaFailure = error;
+          }
         }
       }
-      throw firstFailure ?? const OnlineException(OnlineErrorKind.unavailable);
+      throw mediaFailure ??
+          firstFailure ??
+          const OnlineException(OnlineErrorKind.unavailable);
     } on PcmCancelled {
       work.check();
       throw const LxRequestException(LxRequestFailure.scriptTimeout);
@@ -238,7 +279,7 @@ final class LxAddressResolver {
   ) async {
     final detail = publicDetail;
     if (detail == null ||
-        (track.durationMs != null &&
+        ((track.durationMs ?? 0) > 0 &&
             track.artists.isNotEmpty &&
             track.title.trim().isNotEmpty &&
             (!source.supports(LxPlatform.tx, quality) ||
@@ -286,7 +327,9 @@ final class LxAddressResolver {
         songId: track.songId ?? extra.songId,
         albumMid: track.albumMid ?? extra.albumMid,
         mediaMid: track.mediaMid ?? extra.mediaMid,
-        durationMs: track.durationMs ?? extra.durationMs,
+        durationMs: (track.durationMs ?? 0) > 0
+            ? track.durationMs
+            : extra.durationMs,
         qualitySizes: {...extra.qualitySizes, ...track.qualitySizes},
       );
     } on Exception catch (error) {

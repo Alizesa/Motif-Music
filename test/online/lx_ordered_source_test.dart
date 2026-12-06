@@ -10,6 +10,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
+import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
@@ -35,16 +36,18 @@ void main() {
   late LxSourceManager manager;
   late CatalogFixture catalog;
   late FakePlaybackSource qq;
-  late Map<String, String> ids;
+  late Map<String, String> ids, addresses;
   late List<String> order, attempts, opens;
   late Map<String, Uint8List> media;
   late Map<String, int> status;
   late List<EncodedFixtureTransport> bodies;
+  late List<PcmCancellation> mediaScopes;
   late Set<String> unavailable;
   late PcmCancellation owner;
   late BytesBuilder saved;
   late List<int> totals;
-  late int? duration;
+  late int? duration, detailDuration;
+  late int detailCalls;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
   setUp(() async {
@@ -56,12 +59,16 @@ void main() {
         kwRow({'DURATION': '12'}),
       ];
     ids = {};
+    addresses = {};
     attempts = [];
     opens = [];
     unavailable = {};
     status = {};
     bodies = [];
+    mediaScopes = [];
     duration = 12000;
+    detailDuration = null;
+    detailCalls = 0;
     owner = PcmCancellation();
     saved = BytesBuilder();
     totals = [];
@@ -72,41 +79,42 @@ void main() {
       store: LxSourceStore(() async => temp),
       registry: registry,
       catalog: LxPlatformCatalog(open: catalog.open),
+      publicDetail: (_, {required songType}) async {
+        detailCalls++;
+        return catalogTrack(duration: detailDuration);
+      },
       fetch: (_, _) => throw StateError('unexpected script HTTP'),
-      run:
-          (
-            _, {
-            required info,
-            event,
-            required onRequest,
-            required cancellation,
-          }) async {
-            if (event == null) {
-              return {
-                'capabilities': {
-                  'sources': {
-                    for (final p in ['tx', 'kw'])
-                      p: {
-                        'type': 'music',
-                        'actions': ['musicUrl'],
-                        'qualitys': ['128k', '320k', 'flac'],
-                      },
+      run: (_, {required info, event, required onRequest, required cancellation}) async {
+        if (event == null) {
+          return {
+            'capabilities': {
+              'sources': {
+                for (final p in ['tx', 'kw'])
+                  p: {
+                    'type': 'music',
+                    'actions': ['musicUrl'],
+                    'qualitys': ['128k', '320k', 'flac'],
                   },
-                },
-              };
-            }
-            final name = info['name']!;
-            final p = event['source'];
-            final tier = (event['info'] as Map)['type'];
-            attempts.add('$p/$name/$tier');
-            if (unavailable.contains('$p/$name')) {
-              return {'error': 'unavailable'};
-            }
-            return {'url': 'https://media.fixture.invalid/$name'};
-          },
+              },
+            },
+          };
+        }
+        final name = info['name']!;
+        final p = event['source'];
+        final tier = (event['info'] as Map)['type'];
+        attempts.add('$p/$name/$tier');
+        if (unavailable.contains('$p/$name')) {
+          return {'error': 'unavailable'};
+        }
+        return {
+          'url':
+              'https://media.fixture.invalid/${addresses['$p/$name'] ?? name}',
+        };
+      },
       mediaOpen: (uri, headers, scope) async {
         final name = uri.pathSegments.single;
         opens.add(name);
+        mediaScopes.add(scope);
         await beforeMedia?.call(scope);
         scope.check();
         final bytes = media[name]!;
@@ -150,6 +158,14 @@ void main() {
     scriptOrder: order,
     cancellation: owner,
   ) as ControlledOnlineStream;
+  Future<OnlineStream> playOne({String? fallback}) => registry.resolve(
+    catalogTrack(duration: duration),
+    OnlineQuality.standard,
+    preferredSourceId: ids['A']!,
+    fallbackSourceId: fallback,
+    fallbackOrder: fallback == null ? const [] : null,
+    cancellation: owner,
+  );
   Future<String> download({
     OnlineQuality quality = OnlineQuality.standard,
     Future<void> Function(Uint8List)? write,
@@ -279,6 +295,141 @@ void main() {
     input.close();
     expect(qq.calls, isEmpty);
   });
+  test('one selected script advances after a preview without enrolling other scripts', () async {
+    media['A'] = mp3Fixture().sublist(0, 417 * 250);
+    media['A-kw'] = mp3Fixture();
+    addresses['kw/A'] = 'A-kw';
+    final stream = await playOne() as ControlledOnlineStream;
+    final input = stream.input as ControlledEncodedInput;
+    try {
+      expect(stream.sourceId, ids['A']);
+      expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+      expect(opens, ['A', 'A-kw']);
+      expect(bodies.first.readers.single.closed, isTrue);
+      expect(bodies.last.readers.single.closed, isFalse);
+      expect(mediaScopes.last.cancelled, isFalse);
+      final reader = await input.openAt(0, PcmCancellation());
+      expect(await reader.read(4), [255, 251, 144, 0]);
+      reader.close();
+      expect(qq.calls, isEmpty);
+    } finally {
+      input.close();
+    }
+  });
+
+  test(
+    'a fixed platform rejects the preview without trying another platform',
+    () async {
+      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+      expect(bodies.first.readers.single.closed, isTrue);
+      expect(catalog.queries, isEmpty);
+      expect(qq.calls, isEmpty);
+    },
+  );
+
+  test(
+    'one selected script can recover an expired address in another platform',
+    () async {
+      status['A'] = 410;
+      media['A-kw'] = mp3Fixture();
+      addresses['kw/A'] = 'A-kw';
+      final stream = await playOne() as ControlledOnlineStream;
+      stream.input.close();
+      expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+      expect(opens, ['A', 'A-kw']);
+      expect(bodies.every((t) => t.readers.single.closed), isTrue);
+    },
+  );
+
+  test(
+    'a zero original duration can be completed from the same QQ catalog entry',
+    () async {
+      duration = 0;
+      detailDuration = 12000;
+      final stream = await playOne() as ControlledOnlineStream;
+      stream.input.close();
+      expect(detailCalls, 1);
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+    },
+  );
+
+  test(
+    'missing original duration stops single-source playback before probing',
+    () async {
+      duration = null;
+      await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+      expect(detailCalls, 1);
+      expect(attempts, isEmpty);
+      expect(opens, isEmpty);
+    },
+  );
+
+  test('a truncated FLAC with the right advertised duration loses to the checked backup', () async {
+    final short = media['A'] = flacFixture(
+      samples: 11 * 44100,
+      frameSizes: false,
+    );
+    final fields = ByteData.sublistView(short);
+    fields.setUint64(18, (44100 << 44) | (1 << 41) | (15 << 36) | (12 * 44100));
+    final stream = await play();
+    stream.input.close();
+    expect(stream.sourceId, ids['B']);
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(opens, ['A', 'B']);
+    expect(bodies.every((body) => body.readers.single.closed), isTrue);
+  });
+
+  for (final code in [401, 403, 429]) {
+    test('single-source media status $code stops all fallback', () async {
+      status['A'] = code;
+      await expectLater(
+        playOne(fallback: 'qq'),
+        throwsA(isA<OnlineException>()),
+      );
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+      expect(qq.calls, isEmpty);
+    });
+  }
+
+  test('legacy backup does not bypass LX TLS policy', () async {
+    beforeMedia = (_) async =>
+        throw const LxRequestException(LxRequestFailure.tls);
+    await expectLater(
+      playOne(fallback: 'qq'),
+      throwsA(isA<LxRequestException>()),
+    );
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, ['A']);
+    expect(qq.calls, isEmpty);
+  });
+
+  test(
+    'cancelled single-source media does not try another platform or backup',
+    () async {
+      final entered = Completer<void>();
+      beforeMedia = (scope) async {
+        entered.complete();
+        await scope.until(Completer<void>().future);
+      };
+      final rejected = expectLater(
+        playOne(fallback: 'qq'),
+        throwsA(isA<PcmCancelled>()),
+      );
+      await entered.future;
+      owner.cancel();
+      await rejected;
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+      expect(qq.calls, isEmpty);
+    },
+  );
+
   test('wrong actual bitrate is discarded before downloading B in the original tier', () async {
     final high = media['B'] = _highMp3();
     order = [ids['A']!, ids['A']!, ids['B']!];

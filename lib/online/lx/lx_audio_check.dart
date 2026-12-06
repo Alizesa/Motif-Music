@@ -22,10 +22,10 @@ final class LxAudioCheck {
         expected <= 0 ||
         !durationMs.isFinite ||
         durationMs <= 0) {
-      throw const LxAudioCheckFailure('无法核实音频时长。');
+      throw const LxAudioCheckFailure(LxAudioCheckIssue.unknownDuration);
     }
     if ((durationMs - expected).abs() > math.max(2000, expected * .02)) {
-      throw const LxAudioCheckFailure('音频时长与原曲不符，可能是试听片段或其他版本。');
+      throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongDuration);
     }
     final highRes = (depth ?? 0) > 16 || (rate ?? 0) > 48000;
     final knownFlac = codec == 'flac' && (depth ?? 0) > 0 && (rate ?? 0) > 0;
@@ -42,23 +42,41 @@ final class LxAudioCheck {
       OnlineQuality.hiRes => knownFlac && highRes,
     };
     if (!matches) {
-      throw const LxAudioCheckFailure(
-        '实际音频与所选下载音质不符。',
-        kind: OnlineErrorKind.unsupportedQuality,
-      );
+      throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongQuality);
     }
   }
 }
 
+enum LxAudioCheckIssue {
+  missingTrackDuration,
+  unknownDuration,
+  unknownVbrDuration,
+  wrongDuration,
+  incompleteFlac,
+  wrongQuality,
+}
+
 final class LxAudioCheckFailure extends OnlineException {
-  const LxAudioCheckFailure(
-    this.message, {
-    OnlineErrorKind kind = OnlineErrorKind.unavailable,
-  }) : super(kind);
+  const LxAudioCheckFailure(this.issue)
+    : super(
+        issue == LxAudioCheckIssue.missingTrackDuration
+            ? OnlineErrorKind.operationRejected
+            : issue == LxAudioCheckIssue.wrongQuality
+            ? OnlineErrorKind.unsupportedQuality
+            : OnlineErrorKind.unavailable,
+      );
   const LxAudioCheckFailure.missingTrackDuration()
-    : message = '缺少原曲时长，无法核实候选音频。',
-      super(OnlineErrorKind.operationRejected);
-  final String message;
+    : this(LxAudioCheckIssue.missingTrackDuration);
+
+  final LxAudioCheckIssue issue;
+
   @override
-  String toString() => message;
+  String toString() => switch (issue) {
+    LxAudioCheckIssue.missingTrackDuration => '缺少原曲时长，无法核实候选音频。',
+    LxAudioCheckIssue.unknownDuration => '无法核实音频时长。',
+    LxAudioCheckIssue.unknownVbrDuration => '无法核实变码率音频时长。',
+    LxAudioCheckIssue.wrongDuration => '音频时长与原曲不符，可能是试听片段或其他版本。',
+    LxAudioCheckIssue.incompleteFlac => '无损音频的帧与声明的长度不符，可能已截断或损坏。',
+    LxAudioCheckIssue.wrongQuality => '实际音频与所选下载音质不符。',
+  };
 }

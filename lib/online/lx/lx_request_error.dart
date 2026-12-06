@@ -55,3 +55,27 @@ final class LxRequestException extends OnlineException {
     LxRequestFailure.scriptTimeout => '音源取址等待超时，请稍后重试。',
   };
 }
+
+/// Only a candidate failure permits advancing to another selected source.
+/// Authorization, network policy, cooldowns and cancellation are terminal.
+bool canTryNextSource(OnlineException error) {
+  if (error is LxRequestException &&
+      const {
+        LxRequestFailure.tls,
+        LxRequestFailure.apiAddress,
+        LxRequestFailure.mediaAddress,
+        LxRequestFailure.privateAddress,
+        LxRequestFailure.headers,
+      }.contains(error.reason)) {
+    return false;
+  }
+  return const {
+    OnlineErrorKind.unavailable,
+    OnlineErrorKind.unsupported,
+    OnlineErrorKind.unsupportedQuality,
+    OnlineErrorKind.unsupportedFormat,
+    OnlineErrorKind.unsupportedRequest,
+    OnlineErrorKind.scriptFailed,
+    OnlineErrorKind.transport,
+  }.contains(error.kind);
+}

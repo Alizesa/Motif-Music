@@ -9,6 +9,7 @@ import '../downloads/download_storage_error.dart';
 import '../library/domain/library_playback_error.dart';
 import '../online/domain/online_error.dart';
 import '../online/lx/fixture/lx_fixture_wave.dart';
+import '../online/lx/lx_audio_check.dart';
 import '../online/lx/lx_request_error.dart';
 import 'diagnostic_recorder.dart';
 
@@ -33,6 +34,7 @@ DiagnosticFacts diagnosticFailure(Object error) => {
   DiagnosticField.reason: switch (error) {
     DownloadStorageException(:final problem) => problem,
     LxRequestException(:final reason) => reason,
+    LxAudioCheckFailure(:final issue) => issue,
     OnlineException(:final kind) => kind,
     LibraryPlaybackException(:final kind) => kind,
     FixtureMediaException(:final kind) => kind,

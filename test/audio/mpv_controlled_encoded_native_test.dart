@@ -8,6 +8,7 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/audio/mpv_audio_engine.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
 
 import '../support/lx_encoded_fixture.dart';
@@ -32,6 +33,7 @@ void main() {
       final input = await openLxAudio(
         transport,
         PcmCancellation(),
+        check: const LxAudioCheck(12000),
       ) as ControlledEncodedInput;
       final owner = PcmCancellation();
       final errors = <String>[];
@@ -94,11 +96,14 @@ void main() {
         );
         final engine = MpvAudioEngine(player: player);
         final transport = EncodedFixtureTransport(
-          format == ControlledAudioFormat.mp3 ? mp3Fixture() : flacFixture(),
+          format == ControlledAudioFormat.mp3
+              ? mp3Fixture()
+              : flacFixture(withVerbatimFrames: true),
         );
         final input = await openLxAudio(
           transport,
           PcmCancellation(),
+          check: const LxAudioCheck(12000),
         ) as ControlledEncodedInput;
         final owner = PcmCancellation();
         final errors = <String>[];

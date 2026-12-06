@@ -32,12 +32,7 @@ void main() {
     () async {
       for (final depth in [16, 24]) {
         for (final quality in [OnlineQuality.lossless, OnlineQuality.hiRes]) {
-          final data = flacFixture();
-          final meta = ByteData.sublistView(data);
-          meta.setUint64(
-            18,
-            (44100 << 44) | (1 << 41) | ((depth - 1) << 36) | (44100 * 12),
-          );
+          final data = flacFixture(depth: depth);
           final t = EncodedFixtureTransport(data);
           final result = openLxAudio(
             t,
@@ -105,6 +100,30 @@ void main() {
       },
     );
   }
+  test(
+    'Xing may declare bytes without a frame count on a CBR stream',
+    () async {
+      final data = mp3Fixture(id3: false);
+      final fields = ByteData.sublistView(data);
+      data.setAll(36, 'Info'.codeUnits);
+      fields.setUint32(40, 2);
+      fields.setUint32(44, data.length);
+      (await openLxAudio(
+        EncodedFixtureTransport(data),
+        PcmCancellation(),
+        check: const LxAudioCheck(12000),
+      )).close();
+      fields.setUint32(44, data.length + 1);
+      await expectLater(
+        openLxAudio(
+          EncodedFixtureTransport(data),
+          PcmCancellation(),
+          check: const LxAudioCheck(12000),
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    },
+  );
   test(
     'mixed MPEG bitrates without duration metadata cannot be certified as CBR',
     () async {
