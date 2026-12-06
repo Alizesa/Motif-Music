@@ -1,6 +1,7 @@
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../../library/domain/audio_quality.dart';
+import '../lx/lx_preload_budget.dart';
 import '../qq/qq_track.dart';
 
 /// These are requested source tiers, not measurements of the returned audio.
@@ -44,10 +45,15 @@ final class ControlledOnlineStream extends OnlineStream {
     required super.requestedQuality,
     required this.input,
     required this.owner,
+    super.reportedQuality,
+    this.requireSeekable = false,
   });
 
   final ControlledAudioInput input;
   final PcmCancellation owner;
+
+  /// Some native-playable URLs must not lose seek support on a warm hit.
+  final bool requireSeekable;
 }
 
 abstract interface class PlaybackUrlResolver {
@@ -64,6 +70,18 @@ abstract interface class CancellablePlaybackSource
     QqTrack track,
     OnlineQuality quality,
     PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+  });
+}
+
+/// A provider that can prepare checked audio without opening a player, a
+/// verification page or another user interaction.
+abstract interface class PreloadPlaybackSource implements PlaybackUrlResolver {
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
     DiagnosticTrace? trace,
   });
 }

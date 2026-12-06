@@ -8,6 +8,25 @@ import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'playback_fakes.dart';
 
 void main() {
+  test('disk cache is opt-in, persists through other edits, and ignores invalid capacity', () {
+    const defaults = OnlinePlaybackPreferences();
+    expect(defaults.preloadNext, isTrue);
+    expect(defaults.preloadCacheBytes, 0);
+    final enabled = defaults
+        .copyWith(preloadCacheMiB: 16)
+        .copyWith(fallbackOrder: ['preferred-backup']);
+    final restored = OnlinePlaybackPreferences.fromJson(enabled.toJson());
+    expect(restored.preloadCacheBytes, 16 * 1024 * 1024);
+    expect(restored.copyWith(quality: OnlineQuality.high).preloadCacheMiB, 16);
+    expect(
+      OnlinePlaybackPreferences.fromJson({
+        ...enabled.toJson(),
+        'preloadCacheMiB': 4096,
+      }).preloadCacheBytes,
+      0,
+    );
+  });
+
   test('preload defaults on for new and old preferences; explicit off survives edits', () {
     expect(const OnlinePlaybackPreferences().preloadNext, isTrue);
     for (final version in [1, 2, 3]) {

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../online/application/preload_disk_cache.dart';
+import '../../settings/online_playback_preferences.dart';
 import '../../settings/playback_quality_repository.dart';
 import '../../settings/playback_quality_settings.dart';
 import '../../settings/online_playback_settings_controller.dart';
@@ -12,10 +14,14 @@ class PlaybackSettingsPage extends StatefulWidget {
     super.key,
     required this.repository,
     this.onlineSettings,
+    this.preloadCache,
+    this.onClearPreloadCache,
   });
 
   final PlaybackQualitySettingsRepository repository;
   final OnlinePlaybackSettingsController? onlineSettings;
+  final PreloadDiskCache? preloadCache;
+  final Future<void> Function()? onClearPreloadCache;
 
   @override
   State<PlaybackSettingsPage> createState() => _PlaybackSettingsPageState();
@@ -149,10 +155,23 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         ),
       );
 
+  Future<void> _clearCache() async {
+    var message = '已清理未使用的预加载缓存，正在播放的不受影响。';
+    try {
+      await widget.onClearPreloadCache?.call();
+    } catch (_) {
+      message = '暂时无法清理预加载缓存，请稍后重试。';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   Widget _preloadOption(
     OnlinePlaybackSettingsController settings,
   ) => AnimatedBuilder(
-    animation: settings,
+    animation: Listenable.merge([settings, widget.preloadCache]),
     builder: (context, _) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -163,7 +182,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             key: const ValueKey('preload-next-track'),
             title: const Text('预加载下一首'),
             subtitle: const Text(
-              '缓冲充足且接近曲尾时，按已选音源顺序预读下一首 LX 音频的开头。可能用到少量流量，不保存文件。',
+              '缓冲充足且接近曲尾时，按已选音源顺序提前准备下一首 QQ 或 LX 音频。可能增加流量。',
             ),
             value: settings.value.preloadNext,
             onChanged: settings.isReady && !settings.isSaving
@@ -173,6 +192,49 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 : null,
           ),
         ),
+        if (widget.preloadCache case final cache?) ...[
+          const SizedBox(height: 12),
+          const Text('下一首临时磁盘缓存'),
+          DropdownButton<int>(
+            key: const ValueKey('preload-cache-capacity'),
+            isExpanded: true,
+            value: settings.value.preloadCacheMiB,
+            items: [
+              for (final capacity
+                  in OnlinePlaybackPreferences.preloadCacheOptions)
+                DropdownMenuItem(
+                  value: capacity,
+                  child: Text(capacity == 0 ? '不使用磁盘（仅缓冲开头）' : '$capacity MiB'),
+                ),
+            ],
+            onChanged:
+                settings.isReady &&
+                    settings.value.preloadNext &&
+                    !settings.isSaving &&
+                    !cache.isClearing
+                ? (value) {
+                    if (value != null) {
+                      unawaited(
+                        settings.save(
+                          settings.value.copyWith(preloadCacheMiB: value),
+                        ),
+                      );
+                    }
+                  }
+                : null,
+          ),
+          Text(
+            '本次运行占用 ${(cache.bytes / 1048576).toStringAsFixed(1)} MiB。开启磁盘缓存会尝试读完整首 MP3 或 FLAC，不作为离线下载保存。',
+          ),
+          if (widget.onClearPreloadCache != null)
+            TextButton(
+              key: const ValueKey('clear-preload-cache'),
+              onPressed: cache.isClearing
+                  ? null
+                  : () => unawaited(_clearCache()),
+              child: Text(cache.isClearing ? '正在清理…' : '清理未使用的预加载缓存'),
+            ),
+        ],
         if (settings.isReady && settings.error != null) Text(settings.error!),
       ],
     ),

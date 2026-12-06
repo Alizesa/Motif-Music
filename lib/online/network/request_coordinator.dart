@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 
 /// One instance is shared by a source's search, detail and playback operations.
@@ -44,11 +45,16 @@ class RequestCoordinator {
     String key, {
     required Duration ttl,
     required Future<T> Function() request,
+    PcmCancellation? speculative,
   }) {
     if (_closed) {
       return Future.error(const OnlineException(OnlineErrorKind.closed));
     }
     if (ttl.isNegative) throw ArgumentError.value(ttl, 'ttl');
+    if (speculative?.cancelled == true) {
+      return Future.error(const PcmCancelled());
+    }
+    if (speculative != null && _isBlocked) return Future.error(_blockedError);
     final cached = _cache.remove(key);
     if (cached != null && _now().isBefore(cached.until)) {
       _cache[key] = cached;
@@ -56,13 +62,24 @@ class RequestCoordinator {
           ? Future.error(cached.error!)
           : Future.value(cached.value as T);
     }
-    final pending = _pending[key];
-    if (pending != null) return pending.done.future.then((value) => value as T);
+    if (speculative != null) {
+      // Background work doesn't displace an existing user request or join a
+      // transport with a different cancellation owner.
+      if (_pending.isNotEmpty) {
+        return Future.error(const OnlineException(OnlineErrorKind.queueFull));
+      }
+    } else {
+      _preemptSpeculation();
+      final pending = _pending[key];
+      if (pending != null) {
+        return pending.done.future.then((value) => value as T);
+      }
+    }
     if (_isBlocked) return Future.error(_blockedError);
     if (_pending.length >= maxPendingRequests) {
       return Future.error(const OnlineException(OnlineErrorKind.queueFull));
     }
-    final job = _Request(key, ttl, request, _generation);
+    final job = _Request(key, ttl, request, _generation, speculative);
     _pending[key] = job;
     _queue.add(job);
     final result = job.done.future.then((value) => value as T);
@@ -71,6 +88,17 @@ class RequestCoordinator {
       scheduleMicrotask(() => unawaited(_drain()));
     }
     return result;
+  }
+
+  void _preemptSpeculation() {
+    for (final job in _pending.values.toList()) {
+      final scope = job.speculative;
+      if (scope == null) continue;
+      _pending.remove(job.key);
+      _queue.remove(job);
+      scope.cancel();
+      if (!job.done.isCompleted) job.done.completeError(const PcmCancelled());
+    }
   }
 
   bool get _isBlocked =>
@@ -84,21 +112,31 @@ class RequestCoordinator {
         final job = _queue.removeFirst();
         if (job.generation != _generation) continue;
         try {
+          final scope = job.speculative;
+          scope?.check();
           if (_isBlocked) throw _blockedError;
           if (_lastStarted != null) {
             final delay = _lastStarted!.add(minimumInterval).difference(_now());
-            if (delay > Duration.zero) await _wait(delay);
+            if (delay > Duration.zero) {
+              final waiting = _wait(delay);
+              await (scope?.until(waiting) ?? waiting);
+            }
           }
           if (_closed) break;
           if (job.generation != _generation) continue;
           if (_isBlocked) throw _blockedError;
+          scope?.check();
           _lastStarted = _now();
-          final value = await job.request();
+          final pending = job.request();
+          final value = await (scope?.until(pending) ?? pending);
+          scope?.check();
           if (_closed) break;
           if (job.generation != _generation) continue;
           _rejections = 0;
           _remember(job.key, _Cached.value(value, _now().add(job.ttl)));
           job.done.complete(value);
+        } on PcmCancelled catch (error) {
+          if (!job.done.isCompleted) job.done.completeError(error);
         } on OnlineException catch (error) {
           if (_closed) break;
           final stale = job.generation != _generation;
@@ -126,14 +164,18 @@ class RequestCoordinator {
           if (reported.retryAt != null && reported.retryAt!.isAfter(until)) {
             until = reported.retryAt!;
           }
-          _remember(job.key, _Cached.error(reported, until));
-          job.done.completeError(reported);
+          if (job.speculative == null) {
+            _remember(job.key, _Cached.error(reported, until));
+          }
+          if (!job.done.isCompleted) job.done.completeError(reported);
         } catch (_) {
           if (_closed) break;
           if (job.generation != _generation) continue;
           const error = OnlineException(OnlineErrorKind.transport);
-          _remember(job.key, _Cached.error(error, _now().add(negativeTtl)));
-          job.done.completeError(error);
+          if (job.speculative == null) {
+            _remember(job.key, _Cached.error(error, _now().add(negativeTtl)));
+          }
+          if (!job.done.isCompleted) job.done.completeError(error);
         } finally {
           if (job.done.isCompleted && identical(_pending[job.key], job)) {
             _pending.remove(job.key);
@@ -159,6 +201,7 @@ class RequestCoordinator {
     _cache.clear();
     _queue.clear();
     for (final job in _pending.values) {
+      job.speculative?.cancel();
       if (!job.done.isCompleted) {
         job.done.completeError(const OnlineException(OnlineErrorKind.closed));
       }
@@ -173,6 +216,7 @@ class RequestCoordinator {
     _cache.clear();
     _queue.clear();
     for (final job in _pending.values) {
+      job.speculative?.cancel();
       if (!job.done.isCompleted) {
         job.done.completeError(OnlineException(reason));
       }
@@ -182,11 +226,12 @@ class RequestCoordinator {
 }
 
 class _Request {
-  _Request(this.key, this.ttl, this.request, this.generation);
+  _Request(this.key, this.ttl, this.request, this.generation, this.speculative);
   final String key;
   final Duration ttl;
   final Future<Object> Function() request;
   final int generation;
+  final PcmCancellation? speculative;
   final done = Completer<Object>();
 }
 

@@ -16,6 +16,7 @@ import '../../audio/mpv_audio_engine.dart';
 import '../../library/application/library_controller.dart';
 import '../../library/domain/local_playback_matcher.dart';
 import '../../online/application/online_playback_controller.dart';
+import '../../online/application/preload_disk_cache.dart';
 import '../../online/application/track_playback_resolver.dart';
 import '../../online/domain/music_source_registry.dart';
 import '../../online/lx/lx_native_worker.dart';
@@ -82,6 +83,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final DownloadController _downloads;
   LxSourceManager? _lxSources;
   late final OnlinePlaybackSettingsController _settings;
+  late final PreloadDiskCache _preloadCache;
   late final OnlinePlaybackController _playback;
   int _selectedIndex = 0;
   String? _shownError;
@@ -141,10 +143,16 @@ class _MotifHomePageState extends State<MotifHomePage>
       }),
       diagnostics: _diagnostics,
     );
+    _preloadCache = PreloadDiskCache(
+      () async => Directory.fromUri(
+        (await getTemporaryDirectory()).uri.resolve('motif-next-track-v1/'),
+      ),
+    );
     _playback = OnlinePlaybackController(
       engine: _engine,
       settings: _settings,
       diagnostics: _diagnostics,
+      preloadCache: _preloadCache,
       resolver: TrackPlaybackResolver(
         sources: _sources,
         matchLocal: (track, quality) => widget.library.resolveLocalPlayback(
@@ -202,9 +210,17 @@ class _MotifHomePageState extends State<MotifHomePage>
     _settings.dispose();
     _lxSources?.dispose();
     _sources.close();
-    unawaited(_engine.dispose());
+    unawaited(_disposeEngineAndCache());
     _diagnostics.dispose();
     super.dispose();
+  }
+
+  Future<void> _disposeEngineAndCache() async {
+    try {
+      await _engine.dispose();
+    } finally {
+      await _preloadCache.close();
+    }
   }
 
   void _homeChanged() {
@@ -437,6 +453,8 @@ class _MotifHomePageState extends State<MotifHomePage>
     PlaybackSettingsPage(
       repository: widget.library.playbackQualitySettings,
       onlineSettings: _settings,
+      preloadCache: _preloadCache,
+      onClearPreloadCache: _playback.clearPreloadCache,
     ),
   );
 

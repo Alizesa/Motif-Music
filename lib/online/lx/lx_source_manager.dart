@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../../audio/controlled_audio_lease.dart';
 import '../../audio/controlled_pcm.dart';
-import '../../audio/controlled_encoded.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/music_source_registry.dart';
@@ -540,12 +540,8 @@ final class _ManagedLxSource implements LxPreloadSource {
         input.close();
         work.check();
       }
-      final ControlledAudioInput owned;
-      if (input is ControlledPcmInput) {
-        owned = _OwnedInput(input, release);
-      } else if (input is ControlledEncodedInput) {
-        owned = _OwnedEncodedInput(input, release);
-      } else {
+      final owned = bindControlledAudioLease(input, release);
+      if (owned == null) {
         input.close();
         throw const OnlineException(OnlineErrorKind.unsupportedFormat);
       }
@@ -652,47 +648,4 @@ final class _DownloadAddressException extends OnlineException {
   String toString() => kind == OnlineErrorKind.unavailable
       ? '所选音源未提供这首歌在该档位的下载地址。可换音源或音质。'
       : '获取下载地址失败：所选音源未能完成取址，请稍后重试。';
-}
-
-/// Unregister the source lease when a consumer finishes or discards the input.
-final class _OwnedInput implements ControlledPcmInput {
-  _OwnedInput(this.input, this.release);
-  final ControlledPcmInput input;
-  final void Function() release;
-  @override
-  int get channels => input.channels;
-  @override
-  int get sampleRate => input.sampleRate;
-  @override
-  int get frames => input.frames;
-  @override
-  bool get seekable => input.seekable;
-  @override
-  Future<ControlledPcmRead> openAt(int frame, PcmCancellation cancellation) =>
-      input.openAt(frame, cancellation);
-  @override
-  void close() {
-    release();
-    input.close();
-  }
-}
-
-final class _OwnedEncodedInput implements ControlledEncodedInput {
-  _OwnedEncodedInput(this.input, this.release);
-  final ControlledEncodedInput input;
-  final void Function() release;
-  @override
-  ControlledAudioFormat get format => input.format;
-  @override
-  int get size => input.size;
-  @override
-  bool get seekable => input.seekable;
-  @override
-  Future<ControlledPcmRead> openAt(int offset, PcmCancellation cancellation) =>
-      input.openAt(offset, cancellation);
-  @override
-  void close() {
-    release();
-    input.close();
-  }
 }

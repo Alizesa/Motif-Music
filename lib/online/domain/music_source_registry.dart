@@ -225,7 +225,7 @@ class MusicSourceRegistry {
     ];
   }
 
-  Iterable<LxPreloadSource> _preloadCandidates(
+  Iterable<PreloadPlaybackSource> _preloadCandidates(
     String preferred,
     List<String>? fallbackOrder,
     List<String> scriptOrder,
@@ -235,8 +235,8 @@ class MusicSourceRegistry {
         ? preferred == lxOrderedSourceId
         : fallbackOrder.isNotEmpty;
     if (ordered) {
-      // A speculative attempt can use only a prefix of the real order. Never
-      // jump past QQ, an opaque provider, or a cross-platform catalog match.
+      // Only a prefix of the real order may be prepared. Do not jump over
+      // a provider without safe preload support or a cross-platform match.
       final selected = _orderedPlaybackSources(
         preferred,
         fallbackOrder,
@@ -246,7 +246,11 @@ class MusicSourceRegistry {
         selected,
         quality,
       )) {
-        if (source is! LxPreloadSource || platform != LxPlatform.tx) return;
+        if (source is! PreloadPlaybackSource) return;
+        if (!(source is LxPreloadSource && platform == LxPlatform.tx) &&
+            !(platform == null && identical(source, _builtIn.first.resolver))) {
+          return;
+        }
         yield source;
       }
       return;
@@ -254,13 +258,18 @@ class MusicSourceRegistry {
     // The legacy single-source dispatch tries other platforms inside the
     // primary before considering its one fallback; leave that to the foreground.
     final id = fallbackOrder == null ? effectivePrimary(preferred) : preferred;
-    final source = _managed[id]?.resolver;
-    if (source is LxPreloadSource && source.supports(LxPlatform.tx, quality)) {
+    final source = id == 'qq'
+        ? _builtIn.first.resolver
+        : _managed[id]?.resolver;
+    if (source is PreloadPlaybackSource &&
+        (id == 'qq' ||
+            (source is LxPreloadSource &&
+                source.supports(LxPlatform.tx, quality)))) {
       yield source;
     }
   }
 
-  /// Prepare at most a short prefix of the same-platform foreground order.
+  /// Prepare at most a short prefix of the foreground order.
   Future<ControlledOnlineStream?> preload(
     QqTrack track,
     OnlineQuality quality, {
@@ -296,7 +305,12 @@ class MusicSourceRegistry {
         break;
       }
       if (failure != null) {
-        _orderedFallback(trace, source.sourceId, quality, LxPlatform.tx);
+        _orderedFallback(
+          trace,
+          source.sourceId,
+          quality,
+          source is LxPreloadSource ? LxPlatform.tx : null,
+        );
       }
       trace?.record(
         DiagnosticEvent.sourceRequest,

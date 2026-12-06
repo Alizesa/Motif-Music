@@ -3,10 +3,12 @@ import '../online/lx/lx_ordered_source.dart' show lxOrderedSourceId;
 
 class OnlinePlaybackPreferences {
   static const _maxBackups = 32;
+  static const preloadCacheOptions = [0, 16, 32, 64];
 
   const OnlinePlaybackPreferences({
     this.quality = OnlineQuality.standard,
     this.preloadNext = true,
+    this.preloadCacheMiB = 0,
     this.preferredSourceId = 'qq',
     this.fallbackSourceId,
     this.scriptOrder = const [],
@@ -15,6 +17,8 @@ class OnlinePlaybackPreferences {
 
   final OnlineQuality quality;
   final bool preloadNext;
+  final int preloadCacheMiB;
+  int get preloadCacheBytes => preloadCacheMiB * 1024 * 1024;
   final String preferredSourceId;
   final String? fallbackSourceId;
   final List<String> scriptOrder;
@@ -46,6 +50,7 @@ class OnlinePlaybackPreferences {
   Map<String, Object?> toJson() => {
     'quality': quality.name,
     if (!preloadNext) 'preloadNext': false,
+    if (preloadCacheMiB > 0) 'preloadCacheMiB': preloadCacheMiB,
     'preferredSourceId': preferredSourceId,
     if (fallbackOrder case final order?) ...{
       'version': 3,
@@ -87,8 +92,12 @@ class OnlinePlaybackPreferences {
       (quality) => quality.name == json['quality'],
     );
     if (qualities.length != 1) throw const FormatException('Invalid quality');
+    final capacity = json['preloadCacheMiB'];
     return OnlinePlaybackPreferences(
       quality: qualities.single,
+      preloadCacheMiB: capacity is int && preloadCacheOptions.contains(capacity)
+          ? capacity
+          : 0,
       preloadNext: json['preloadNext'] != false,
       scriptOrder: unified
           ? const []
@@ -104,12 +113,17 @@ class OnlinePlaybackPreferences {
   OnlinePlaybackPreferences copyWith({
     OnlineQuality? quality,
     bool? preloadNext,
+    int? preloadCacheMiB,
     String? preferredSourceId,
     String? fallbackSourceId,
     bool clearFallback = false,
     List<String>? scriptOrder,
     List<String>? fallbackOrder,
   }) {
+    final capacity = preloadCacheMiB ?? this.preloadCacheMiB;
+    if (!preloadCacheOptions.contains(capacity)) {
+      throw ArgumentError.value(capacity);
+    }
     final backups = fallbackOrder ?? this.fallbackOrder;
     if (backups != null) {
       final primary = preferredSourceId ?? selectedPrimary;
@@ -131,6 +145,7 @@ class OnlinePlaybackPreferences {
       return OnlinePlaybackPreferences(
         quality: quality ?? this.quality,
         preloadNext: preloadNext ?? this.preloadNext,
+        preloadCacheMiB: capacity,
         preferredSourceId: primary,
         fallbackOrder: List.unmodifiable(order),
       );
@@ -142,6 +157,7 @@ class OnlinePlaybackPreferences {
     return OnlinePlaybackPreferences(
       quality: quality ?? this.quality,
       preloadNext: preloadNext ?? this.preloadNext,
+      preloadCacheMiB: capacity,
       scriptOrder: List.unmodifiable((scriptOrder ?? this.scriptOrder).toSet()),
       preferredSourceId: primary,
       fallbackSourceId: fallback == primary ? null : fallback,

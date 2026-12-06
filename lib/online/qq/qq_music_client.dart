@@ -1,9 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../audio/controlled_audio_lease.dart';
+import '../../audio/controlled_pcm.dart';
+import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
+import '../lx/fixture/lx_fixture_wave.dart';
+import '../lx/lx_audio_check.dart';
+import '../lx/lx_audio_media.dart';
+import '../lx/lx_network.dart';
+import '../lx/lx_preload_budget.dart';
+import '../lx/lx_request_error.dart';
 import '../network/qq_http_transport.dart';
 import '../network/request_coordinator.dart';
 import 'qq_public_search.dart';
@@ -16,13 +26,14 @@ import 'qq_request_protocol.dart';
 
 /// QQ catalog and playback, with signed operations delegated to the account
 /// API. The public transport never receives account cookies.
-class QqMusicClient implements PlaybackUrlResolver {
+class QqMusicClient implements PreloadPlaybackSource {
   QqMusicClient({
     QqHttpTransport? transport,
     RequestCoordinator? coordinator,
     DateTime Function()? now,
     String? guid,
     this.accountApi,
+    this.preloadMedia,
   }) : _transport = transport ?? IoQqHttpTransport(),
        _coordinator = coordinator ?? RequestCoordinator(now: now),
        _now = now ?? DateTime.now,
@@ -37,6 +48,9 @@ class QqMusicClient implements PlaybackUrlResolver {
   final DateTime Function() _now;
   final String _guid;
   final QqAccountApi? accountApi;
+  final LxMediaOpen? preloadMedia;
+  final _lifetime = PcmCancellation();
+  int _nextPreloadId = 0;
   bool _closed = false;
   @override
   String get sourceId => 'qq';
@@ -137,11 +151,7 @@ class QqMusicClient implements PlaybackUrlResolver {
 
   @override
   Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) {
-    if (!validQqMid(track.mid) ||
-        track.songType < 0 ||
-        (track.mediaMid != null && !validQqMid(track.mediaMid!))) {
-      throw ArgumentError('Invalid song identity');
-    }
+    _validatePlaybackTrack(track);
     if (accountApi?.sessions.snapshot.credential != null) {
       return accountApi!.resolve(track, quality);
     }
@@ -150,33 +160,153 @@ class QqMusicClient implements PlaybackUrlResolver {
         const OnlineException(OnlineErrorKind.sessionExpired),
       );
     }
-    return _coordinator.run(
-      jsonEncode([
-        'url',
-        track.mid,
-        track.mediaMid,
-        track.songType,
-        quality.name,
-      ]),
-      ttl: const Duration(seconds: 30),
-      request: () async {
-        final data = await _module(
-          'music.vkey.GetVkey',
-          'UrlGetVkey',
-          qqPlaybackParameters(track, quality, guid: _guid, accountId: '0'),
-          mobile: true,
+    return _publicPlayback(track, quality);
+  }
+
+  void _validatePlaybackTrack(QqTrack track) {
+    if (!validQqMid(track.mid) ||
+        track.songType < 0 ||
+        (track.mediaMid != null && !validQqMid(track.mediaMid!))) {
+      throw ArgumentError('Invalid song identity');
+    }
+  }
+
+  Future<OnlineStream> _publicPlayback(
+    QqTrack track,
+    OnlineQuality quality, {
+    PcmCancellation? speculative,
+  }) => _coordinator.run(
+    jsonEncode([
+      'url',
+      track.mid,
+      track.mediaMid,
+      track.songType,
+      quality.name,
+    ]),
+    ttl: const Duration(seconds: 30),
+    speculative: speculative,
+    request: () async {
+      final data = await _module(
+        'music.vkey.GetVkey',
+        'UrlGetVkey',
+        qqPlaybackParameters(track, quality, guid: _guid, accountId: '0'),
+        mobile: true,
+        cancellation: speculative,
+      );
+      final selected = qqPlaybackUri(data, track, quality);
+      if (selected == null) {
+        throw const OnlineException(OnlineErrorKind.unavailable);
+      }
+      return OnlineStream(
+        uri: selected,
+        sourceId: sourceId,
+        requestedQuality: quality,
+      );
+    },
+  );
+
+  @override
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
+    DiagnosticTrace? trace,
+  }) async {
+    _validatePlaybackTrack(track);
+    cancellation.check();
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    if ((track.durationMs ?? 0) <= 0 || !budget.reserveScriptRequest()) {
+      throw const OnlineException(OnlineErrorKind.operationRejected);
+    }
+    final account = accountApi;
+    final sessions = account?.sessions;
+    final snapshot = sessions?.snapshot;
+    if (sessions != null &&
+        sessions.status != QqSessionStatus.anonymous &&
+        sessions.status != QqSessionStatus.signedIn) {
+      throw const OnlineException(OnlineErrorKind.sessionChanged);
+    }
+    final owner = PcmCancellation();
+    final work = PcmCancellation();
+    final fromTask = cancellation.listen(work.cancel);
+    final fromOwner = owner.listen(work.cancel);
+    final removeLifetime = _lifetime.listen(owner.cancel);
+    final subscription = sessions?.changes.listen((_) {
+      if (!sessions.isCurrent(snapshot!)) owner.cancel();
+    });
+    void release() {
+      removeLifetime();
+      if (subscription != null) unawaited(subscription.cancel());
+    }
+
+    void check() {
+      work.check();
+      if (sessions != null && !sessions.isCurrent(snapshot!)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+    }
+
+    var accepted = false;
+    ControlledAudioInput? input;
+    try {
+      check();
+      final ticket = await (snapshot?.credential == null
+          ? _publicPlayback(track, quality, speculative: work)
+          : account!.preloadTicket(track, quality, work));
+      check();
+      // Reuse the existing checked, credential-free media transport. An
+      // inconclusive probe must not demote QQ in front of a selected backup.
+      try {
+        input = await work.until<ControlledAudioInput>(
+          openLxAudio(
+            LxMediaTransport(
+              ticket.uri,
+              owner,
+              open: preloadMedia,
+              trace: trace,
+            ),
+            work,
+            check: LxAudioCheck(track.durationMs),
+            preload: budget,
+          ),
+          discard: (late) => late.close(),
         );
-        final selected = qqPlaybackUri(data, track, quality);
-        if (selected == null) {
-          throw const OnlineException(OnlineErrorKind.unavailable);
+      } on FixtureMediaException catch (error) {
+        if (error.kind == FixtureMediaFailure.denied) {
+          throw const OnlineException(OnlineErrorKind.rejected);
         }
-        return OnlineStream(
-          uri: selected,
-          sourceId: sourceId,
-          requestedQuality: quality,
-        );
-      },
-    );
+        throw const OnlineException(OnlineErrorKind.operationRejected);
+      } on OnlineException catch (error) {
+        if (canTryNextSource(error)) {
+          throw const OnlineException(OnlineErrorKind.operationRejected);
+        }
+        rethrow;
+      }
+      check();
+      final owned = bindControlledAudioLease(input, release);
+      if (owned == null) {
+        throw const OnlineException(OnlineErrorKind.operationRejected);
+      }
+      accepted = true;
+      return ControlledOnlineStream(
+        uri: Uri(scheme: 'motif-controlled', path: 'qq/${++_nextPreloadId}'),
+        sourceId: sourceId,
+        requestedQuality: quality,
+        input: owned,
+        requireSeekable: true,
+        owner: owner,
+      );
+    } finally {
+      fromTask();
+      fromOwner();
+      if (!accepted) {
+        release();
+        work.cancel();
+        owner.cancel();
+        input?.close();
+      }
+    }
   }
 
   Future<Map<String, Object?>> _module(
@@ -184,10 +314,12 @@ class QqMusicClient implements PlaybackUrlResolver {
     String method,
     Map<String, Object?> params, {
     bool mobile = false,
+    PcmCancellation? cancellation,
   }) async {
     final root = await _json(
       QqHttpRequest(
         uri: _musicUri,
+        cancellation: cancellation,
         userAgent: mobile ? qqMusicUserAgent : qqWebUserAgent,
         origin: mobile ? null : 'https://y.qq.com',
         jsonBody: {
@@ -268,6 +400,7 @@ class QqMusicClient implements PlaybackUrlResolver {
   void close() {
     if (_closed) return;
     _closed = true;
+    _lifetime.cancel();
     _coordinator.close();
     _transport.close();
   }

@@ -1,0 +1,228 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_encoded.dart';
+import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/application/next_track_preloader.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/domain/playback_source.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
+import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/auth/qq_session_manager.dart';
+import 'package:motif/online/qq/qq_account_api.dart';
+import 'package:motif/online/qq/qq_music_client.dart';
+import 'package:motif/settings/online_playback_preferences.dart';
+
+import '../support/lx_catalog_fixture.dart';
+import '../support/lx_encoded_fixture.dart';
+import 'online_fakes.dart';
+import 'qq_auth_fakes.dart';
+import 'request_coordinator_test.dart' show kind;
+
+void main() {
+  final track = catalogTrack(duration: 12000);
+  Map<String, Object?> ticket() => {
+    'midurlinfo': [
+      {'result': 0, 'songmid': track.mid, 'purl': 'M500${track.mediaMid}.mp3'},
+    ],
+    'sip': ['https://audio.fixture.invalid/'],
+  };
+  late TestClock clock;
+  late FakeQqTransport public;
+  late FakeQqAccountTransport signed;
+  late EncodedFixtureTransport media;
+  late List<Map<String, String>> mediaHeaders;
+  QqSessionManager? sessions;
+  QqAccountApi? account;
+  QqMusicClient? client;
+
+  setUp(() {
+    clock = TestClock();
+    public = FakeQqTransport()..reply = (_) async => moduleResponse(ticket());
+    signed = FakeQqAccountTransport()
+      ..reply = (req) async => accountModuleResponse(req, ticket());
+    media = EncodedFixtureTransport(mp3Fixture());
+    mediaHeaders = [];
+  });
+  tearDown(() async {
+    client?.close();
+    account?.close();
+    await sessions?.close();
+    client = null;
+    account = null;
+    sessions = null;
+  });
+
+  Future<QqMusicClient> open({bool loggedIn = false}) async {
+    if (loggedIn) {
+      sessions = await signedSession(MemoryQqVault());
+      account = QqAccountApi(
+        sessions: sessions!,
+        transport: signed,
+        coordinator: clock.coordinator(),
+      );
+    }
+    return client = QqMusicClient(
+      transport: public,
+      coordinator: clock.coordinator(),
+      accountApi: account,
+      preloadMedia: (uri, headers, scope) {
+        expect(uri.host, 'audio.fixture.invalid');
+        mediaHeaders.add(headers);
+        return media.open(0, null, scope);
+      },
+    );
+  }
+
+  Future<ControlledOnlineStream> warm(
+    QqMusicClient source, {
+    PcmCancellation? cancellation,
+  }) => source.preload(
+    track,
+    OnlineQuality.standard,
+    cancellation ?? PcmCancellation(),
+    budget: LxPreloadBudget(),
+  );
+
+  test('QQ is a real checked candidate through the registry, with no cookies on the media request', () async {
+    final source = await open();
+    final registry = MusicSourceRegistry(qq: source);
+    addTearDown(registry.close);
+    final result = (await registry.preload(
+      track,
+      OnlineQuality.standard,
+      preferredSourceId: 'qq',
+      fallbackOrder: const [],
+      scriptOrder: const [],
+      cancellation: PcmCancellation(),
+      mayUseOnline: () async => true,
+    ))!;
+    expect(result.uri.scheme, 'motif-controlled');
+    expect(result.requireSeekable, isTrue);
+    expect(result.input, isA<ControlledEncodedInput>());
+    expect(public.requests.single.cancellation, isNotNull);
+    final rpc = public.requests.single.jsonBody!['req_1'] as Map;
+    expect((rpc['param'] as Map)['uin'], '0');
+    expect(mediaHeaders.single.keys, isNot(contains('cookie')));
+    expect(mediaHeaders.single.keys, isNot(contains('authorization')));
+    final reader = await (result.input as ControlledEncodedInput).openAt(
+      0,
+      PcmCancellation(),
+    );
+    expect(await reader.read(4096), mp3Fixture(id3: false).sublist(0, 4096));
+    expect(media.opens, hasLength(1));
+    reader.close();
+    result.input.close();
+  });
+
+  test('a signed prefetch does not send credentials to the CDN and revokes on logout', () async {
+    final source = await open(loggedIn: true);
+    final result = await warm(source);
+    expect(signed.requests.single.cookie, contains('musickey='));
+    expect(signed.requests.single.cancellation, isNotNull);
+    expect(public.requests, isEmpty);
+    expect(mediaHeaders.single.keys, isNot(contains('cookie')));
+    await sessions!.logout();
+    await Future<void>.delayed(Duration.zero);
+    expect(result.owner.cancelled, isTrue);
+    result.input.close();
+  });
+
+  test('a signed challenge is left for foreground verification, never opened by preload', () async {
+    final source = await open(loggedIn: true);
+    var prompts = 0;
+    account!.verify = (_) async {
+      prompts++;
+      return null;
+    };
+    signed.reply = (req) async => accountResponse({
+      'code': 0,
+      'req_1': {
+        'code': 20276,
+        'data': {},
+        'securityURL': 'https://ssl.captcha.qq.com/verify',
+      },
+    });
+    await expectLater(
+      warm(source),
+      throwsA(kind(OnlineErrorKind.operationRejected)),
+    );
+    expect(prompts, 0);
+    expect(media.opens, isEmpty);
+    await expectLater(
+      source.resolve(track, OnlineQuality.standard),
+      throwsA(kind(OnlineErrorKind.sessionChanged)),
+    );
+    expect(prompts, 1);
+    expect(signed.requests, hasLength(1));
+  });
+
+  test('a speculative 401 does not mutate the signed session or fall back anonymously', () async {
+    final source = await open(loggedIn: true);
+    signed.reply = (_) async => accountResponse({}, status: 401);
+    await expectLater(
+      warm(source),
+      throwsA(kind(OnlineErrorKind.sessionExpired)),
+    );
+    expect(sessions!.account, isNotNull);
+    expect(public.requests, isEmpty);
+    expect(media.opens, isEmpty);
+  });
+
+  test(
+    'ordinary QQ still resolves if media preparation was inconclusive',
+    () async {
+      final source = await open();
+      media = EncodedFixtureTransport(mp3Fixture().sublist(0, 417 * 250));
+      await expectLater(
+        warm(source),
+        throwsA(kind(OnlineErrorKind.operationRejected)),
+      );
+      final normal = await source.resolve(track, OnlineQuality.standard);
+      expect(normal.uri.host, 'audio.fixture.invalid');
+      expect(normal, isNot(isA<ControlledOnlineStream>()));
+      expect(public.requests, hasLength(1));
+      expect(media.readers.single.closed, isTrue);
+    },
+  );
+
+  test('QQ handoff does not downgrade foreground seeking when it lacks a strong validator', () async {
+    final source = await open();
+    media.tag = null;
+    media.ranges = false;
+    final slot = NextTrackPreloader(
+      prepare: (_, _, work, _) => warm(source, cancellation: work),
+    );
+    const prefs = OnlinePlaybackPreferences();
+    slot.start(track, prefs);
+    expect(await slot.take(track, prefs, PcmCancellation()), isNull);
+    expect(media.readers.single.closed, isTrue);
+    final oldPath = await source.resolve(track, OnlineQuality.standard);
+    expect(oldPath, isNot(isA<ControlledOnlineStream>()));
+    expect(public.requests, hasLength(1));
+    slot.reset();
+  });
+
+  test('foreground QQ preempts an in-flight speculative ticket with the real cancellation scope', () async {
+    final source = await open();
+    final entered = Completer<void>();
+    final delayed = Completer<QqHttpResponse>();
+    public.reply = (req) {
+      if (req.cancellation != null) {
+        entered.complete();
+        return delayed.future;
+      }
+      return Future.value(moduleResponse(ticket()));
+    };
+    final pending = expectLater(warm(source), throwsA(isA<PcmCancelled>()));
+    await entered.future;
+    final normal = await source.resolve(track, OnlineQuality.standard);
+    expect(normal, isNot(isA<ControlledOnlineStream>()));
+    expect(public.requests, hasLength(2));
+    expect(public.requests.first.cancellation!.cancelled, isTrue);
+    delayed.complete(moduleResponse(ticket()));
+    await pending;
+    expect(media.opens, isEmpty);
+  });
+}

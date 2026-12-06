@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../../audio/controlled_pcm.dart';
 import '../qq/auth/qq_auth_error.dart';
 import '../qq/auth/qq_credential.dart';
 import '../qq/auth/qq_login_protocol.dart' show qqMusicUserAgent;
@@ -23,8 +24,10 @@ class QqAccountRequest {
     this.origin,
     this.jsonBody,
     this.form,
+    this.cancellation,
   });
   final Uri uri;
+  final PcmCancellation? cancellation;
   final String cookie;
   final String referer;
   final String userAgent;
@@ -133,6 +136,17 @@ class IoQqAccountTransport implements QqAccountTransport {
     }
     HttpClientRequest? active;
     var abandoned = false;
+    request.cancellation?.check();
+    StreamIterator<List<int>>? body;
+    void abandon() {
+      abandoned = true;
+      active?.abort();
+      if (body case final reader?) {
+        unawaited(reader.cancel().catchError((Object _) {}));
+      }
+    }
+
+    final unlink = request.cancellation?.listen(abandon);
     try {
       return await (() async {
         final outgoing = active = await _client.openUrl(
@@ -172,7 +186,8 @@ class IoQqAccountTransport implements QqAccountTransport {
         final cookies =
             response.headers[HttpHeaders.setCookieHeader] ?? const <String>[];
         final location = response.headers.value(HttpHeaders.locationHeader);
-        if (response.statusCode >= 300 && response.statusCode < 400) {
+        if ((request.cancellation != null && response.statusCode != 200) ||
+            (response.statusCode >= 300 && response.statusCode < 400)) {
           outgoing.abort();
           return QqAccountResponse(
             status: response.statusCode,
@@ -185,11 +200,21 @@ class IoQqAccountTransport implements QqAccountTransport {
           throw const QqAuthException(QqAuthErrorKind.malformed);
         }
         final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response) {
-          if (bytes.length + chunk.length > maxBytes) {
-            throw const QqAuthException(QqAuthErrorKind.malformed);
+        final iterator = body = StreamIterator(response);
+        try {
+          request.cancellation?.check();
+          while (await iterator.moveNext()) {
+            request.cancellation?.check();
+            final chunk = iterator.current;
+            if (bytes.length + chunk.length > maxBytes) {
+              throw const QqAuthException(QqAuthErrorKind.malformed);
+            }
+            bytes.add(chunk);
           }
-          bytes.add(chunk);
+          request.cancellation?.check();
+        } finally {
+          body = null;
+          await iterator.cancel();
         }
         return QqAccountResponse(
           status: response.statusCode,
@@ -198,22 +223,27 @@ class IoQqAccountTransport implements QqAccountTransport {
           location: location,
         );
       })().timeout(timeout);
+    } on PcmCancelled {
+      abandon();
+      rethrow;
     } on QqAuthException {
-      abandoned = true;
-      active?.abort();
+      abandon();
+      request.cancellation?.check();
       rethrow;
     } on TimeoutException {
-      abandoned = true;
-      active?.abort();
+      abandon();
+      request.cancellation?.check();
       throw QqAuthException(
         _closed ? QqAuthErrorKind.cancelled : QqAuthErrorKind.timeout,
       );
     } catch (_) {
-      abandoned = true;
-      active?.abort();
+      abandon();
+      request.cancellation?.check();
       throw QqAuthException(
         _closed ? QqAuthErrorKind.cancelled : QqAuthErrorKind.transport,
       );
+    } finally {
+      unlink?.call();
     }
   }
 

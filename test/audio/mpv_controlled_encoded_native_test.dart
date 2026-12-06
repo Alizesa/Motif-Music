@@ -8,6 +8,8 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/audio/mpv_audio_engine.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/online/application/preload_disk_cache.dart';
+import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/lx_preload_budget.dart';
@@ -84,6 +86,77 @@ void main() {
         !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
     timeout: const Timeout(Duration(seconds: 25)),
   );
+  test(
+    'complete disk preload supplies a local seek for a sequential checked source',
+    () async {
+      MpvAudioKit.ensureInitialized();
+      final player = Player();
+      final engine = MpvAudioEngine(player: player);
+      final temp = await Directory.systemTemp.createTemp('motif-native-cache-');
+      final cache = PreloadDiskCache(() async => temp);
+      final transport = EncodedFixtureTransport(mp3Fixture())
+        ..tag = null
+        ..ranges = false;
+      final owner = PcmCancellation();
+      final input = await openLxAudio(
+        transport,
+        owner,
+        check: const LxAudioCheck(12000),
+        preload: LxPreloadBudget(),
+      ) as ControlledEncodedInput;
+      final cached =
+          cache
+                  .wrap(
+                    ControlledOnlineStream(
+                      uri: Uri.parse('motif-controlled:test/cache'),
+                      sourceId: 'fixture',
+                      requestedQuality: OnlineQuality.standard,
+                      owner: owner,
+                      input: input,
+                    ),
+                    input.size,
+                  )
+                  .input
+              as CachedPreloadInput;
+      try {
+        await player.setRawProperty('ao', 'null');
+        final clock = Stopwatch()..start();
+        while (!cached.complete && clock.elapsed < const Duration(seconds: 5)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(cached.complete, isTrue);
+        cached.claim();
+        await cache.clearUnused();
+        await engine.openControlledEncoded(
+          cached,
+          title: 'Cached',
+          identity: 'motif-controlled:test/cache',
+          cancellation: owner,
+        );
+        await engine.duration
+            .firstWhere((d) => d > const Duration(seconds: 10))
+            .timeout(const Duration(seconds: 8));
+        final sought = engine.position.firstWhere(
+          (p) => p >= const Duration(seconds: 6),
+        );
+        await engine.seek(const Duration(seconds: 7));
+        await sought.timeout(const Duration(seconds: 5));
+        expect(transport.opens, hasLength(1));
+      } finally {
+        await engine.dispose();
+        await cache.close();
+        await for (final file in temp.list(followLinks: false)) {
+          await file.delete();
+        }
+        await temp.delete();
+      }
+    },
+    skip:
+        !Platform.isWindows ||
+        !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
   for (final format in ControlledAudioFormat.values) {
     test(
       'the app decoder plays, seeks and revokes checked ${format.name} without the external URL',

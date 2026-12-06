@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 
 class QqHttpRequest {
@@ -10,8 +11,10 @@ class QqHttpRequest {
     this.jsonBody,
     this.userAgent,
     this.origin,
+    this.cancellation,
   });
   final Uri uri;
+  final PcmCancellation? cancellation;
   final String? userAgent;
   final String? origin;
   final Map<String, Object?>? jsonBody;
@@ -66,6 +69,17 @@ class IoQqHttpTransport implements QqHttpTransport {
     }
     HttpClientRequest? active;
     var cancelled = false;
+    request.cancellation?.check();
+    StreamIterator<List<int>>? body;
+    void abandon() {
+      cancelled = true;
+      active?.abort();
+      if (body case final reader?) {
+        unawaited(reader.cancel().catchError((Object _) {}));
+      }
+    }
+
+    final unlink = request.cancellation?.listen(abandon);
     try {
       return await (() async {
         final outgoing = active = await _client.openUrl(
@@ -107,11 +121,21 @@ class IoQqHttpTransport implements QqHttpTransport {
           throw const OnlineException(OnlineErrorKind.malformedResponse);
         }
         final bytes = <int>[];
-        await for (final chunk in response) {
-          if (bytes.length + chunk.length > maxResponseBytes) {
-            throw const OnlineException(OnlineErrorKind.malformedResponse);
+        final iterator = body = StreamIterator(response);
+        try {
+          request.cancellation?.check();
+          while (await iterator.moveNext()) {
+            request.cancellation?.check();
+            final chunk = iterator.current;
+            if (bytes.length + chunk.length > maxResponseBytes) {
+              throw const OnlineException(OnlineErrorKind.malformedResponse);
+            }
+            bytes.addAll(chunk);
           }
-          bytes.addAll(chunk);
+          request.cancellation?.check();
+        } finally {
+          body = null;
+          await iterator.cancel();
         }
         return QqHttpResponse(
           statusCode: response.statusCode,
@@ -119,14 +143,19 @@ class IoQqHttpTransport implements QqHttpTransport {
           retryAfter: retryAfter,
         );
       })().timeout(timeout);
+    } on PcmCancelled {
+      abandon();
+      rethrow;
     } on OnlineException {
-      cancelled = true;
-      active?.abort();
+      abandon();
+      request.cancellation?.check();
       rethrow;
     } catch (_) {
-      cancelled = true;
-      active?.abort();
+      abandon();
+      request.cancellation?.check();
       throw const OnlineException(OnlineErrorKind.transport);
+    } finally {
+      unlink?.call();
     }
   }
 

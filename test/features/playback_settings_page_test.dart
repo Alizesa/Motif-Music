@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/features/settings/playback_settings_page.dart';
 import 'package:motif/library/data/library_database.dart';
+import 'package:motif/online/application/preload_disk_cache.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'package:motif/settings/playback_quality_repository.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
@@ -46,6 +47,8 @@ void main() {
     WidgetTester tester, {
     double scale = 1,
     OnlinePlaybackSettingsController? online,
+    PreloadDiskCache? cache,
+    Future<void> Function()? clear,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -56,6 +59,8 @@ void main() {
         home: PlaybackSettingsPage(
           repository: repository,
           onlineSettings: online,
+          preloadCache: cache,
+          onClearPreloadCache: clear,
         ),
       ),
     );
@@ -90,6 +95,50 @@ void main() {
       await tester.scrollUntilVisible(toggle, 180);
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'choose optional disk capacity and clear from a narrow settings page',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final settings = OnlinePlaybackSettingsController(
+        MemoryPlaybackPreferencesStore(),
+      );
+      final cache = PreloadDiskCache(
+        () async => throw StateError('No disk during this UI test'),
+      );
+      var clears = 0;
+      await open(
+        tester,
+        scale: 1.5,
+        online: settings,
+        cache: cache,
+        clear: () async {
+          clears++;
+        },
+      );
+      final dropdown = find.byKey(const ValueKey('preload-cache-capacity'));
+      await tester.scrollUntilVisible(dropdown, 180);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButton<int>>(dropdown).value, 0);
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('32 MiB').last);
+      await tester.pumpAndSettle();
+      expect(settings.value.preloadCacheMiB, 32);
+      final clearButton = find.byKey(const ValueKey('clear-preload-cache'));
+      await tester.scrollUntilVisible(clearButton, 150);
+      await tester.tap(clearButton);
+      await tester.pumpAndSettle();
+      expect(clears, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await cache.close();
+      settings.dispose();
     },
   );
 

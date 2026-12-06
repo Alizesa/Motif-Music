@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../network/qq_account_transport.dart';
@@ -151,6 +152,7 @@ class QqAccountApi {
     _ResponseShape shape = _ResponseShape.standard,
     Duration ttl = const Duration(minutes: 5),
     QqSessionSnapshot? captured,
+    PcmCancellation? speculative,
   }) async {
     final snapshot = captured ?? await _prepare();
     _active(snapshot);
@@ -166,11 +168,26 @@ class QqAccountApi {
     final first = await _coordinator.run<_RpcOutcome>(
       cacheKey,
       ttl: ttl,
-      request: () =>
-          _post(snapshot, module, method, params, requestKey, comm, shape),
+      speculative: speculative,
+      request: () => _post(
+        snapshot,
+        module,
+        method,
+        params,
+        requestKey,
+        comm,
+        shape,
+        speculative: speculative,
+      ),
     );
     _active(snapshot);
+    speculative?.check();
     if (first.challenge == null) return first.data!;
+    // Keep the challenge available to actual playback, never open a dialog
+    // or change the account from an idle speculation.
+    if (speculative != null) {
+      throw const OnlineException(OnlineErrorKind.operationRejected);
+    }
     final verifier = verify;
     if (verifier == null) throw const OnlineException(OnlineErrorKind.rejected);
     final result = await verifier(first.challenge!);
@@ -214,6 +231,7 @@ class QqAccountApi {
     _Comm comm,
     _ResponseShape shape, {
     String? cookie,
+    PcmCancellation? speculative,
   }) async {
     _active(snapshot);
     final credential = snapshot.credential!;
@@ -246,6 +264,7 @@ class QqAccountApi {
               ? 'https://y.qq.com'
               : null,
           cookie: sentCookie,
+          cancellation: speculative,
           jsonBody: {
             'comm': header,
             requestKey: {'module': module, 'method': method, 'param': params},
@@ -259,6 +278,7 @@ class QqAccountApi {
             : OnlineErrorKind.transport,
       );
     }
+    speculative?.check();
     _active(snapshot);
     if (response.status == 429 || response.status == 503) {
       throw _QqRpcException(
@@ -267,7 +287,7 @@ class QqAccountApi {
       );
     }
     if (response.status == 401) {
-      await sessions.reject(snapshot);
+      if (speculative == null) await sessions.reject(snapshot);
       throw const OnlineException(OnlineErrorKind.sessionExpired);
     }
     if (response.status == 403 ||
@@ -296,6 +316,7 @@ class QqAccountApi {
       snapshot,
       merged,
       _RpcLevel.root,
+      speculative: speculative,
     );
     if (topFailure != null) return topFailure;
     final requested = root[requestKey];
@@ -309,6 +330,7 @@ class QqAccountApi {
       snapshot,
       merged,
       _RpcLevel.module,
+      speculative: speculative,
     );
     if (subFailure != null) return subFailure;
     final data = qqObject(sub['data']);
@@ -329,6 +351,7 @@ class QqAccountApi {
         snapshot,
         merged,
         _RpcLevel.payload,
+        speculative: speculative,
         field: field,
         optional: true,
       );
@@ -345,6 +368,7 @@ class QqAccountApi {
           snapshot,
           merged,
           _RpcLevel.item,
+          speculative: speculative,
           field: 'result',
           verificationFallback: data,
         );
@@ -362,6 +386,7 @@ class QqAccountApi {
     String field = 'code',
     bool optional = false,
     Map<String, Object?>? verificationFallback,
+    PcmCancellation? speculative,
   }) async {
     final code = qqInt(value[field]);
     if (code == null) {
@@ -380,7 +405,7 @@ class QqAccountApi {
               ));
     if (challenge != null) return _RpcOutcome.challenge(challenge);
     if (qqCredentialExpiredCodes.contains(code)) {
-      await sessions.reject(snapshot);
+      if (speculative == null) await sessions.reject(snapshot);
       throw const OnlineException(OnlineErrorKind.sessionExpired);
     }
     // This envelope represents a single operation. Only known throttling or
@@ -612,13 +637,36 @@ class QqAccountApi {
     return parseQqSongDetail(data, expectedMid: mid, expectedSongId: songId);
   }
 
-  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) async {
+  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) =>
+      _resolveTicket(track, quality);
+
+  Future<OnlineStream> preloadTicket(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation speculative,
+  ) => _resolveTicket(track, quality, speculative: speculative);
+
+  Future<OnlineStream> _resolveTicket(
+    QqTrack track,
+    OnlineQuality quality, {
+    PcmCancellation? speculative,
+  }) async {
     if (!validQqMid(track.mid) ||
         track.songType < 0 ||
         (track.mediaMid != null && !validQqMid(track.mediaMid!))) {
       throw ArgumentError('Invalid song identity');
     }
-    final snapshot = await _prepare();
+    final snapshot = speculative == null ? await _prepare() : sessions.snapshot;
+    if (speculative != null) {
+      _active(snapshot);
+      speculative.check();
+      final expires = snapshot.credential?.expiresAt;
+      if (snapshot.credential == null ||
+          (expires != null &&
+              !expires.isAfter(_now().add(const Duration(minutes: 5))))) {
+        throw const OnlineException(OnlineErrorKind.sessionExpired);
+      }
+    }
     final data = await _call(
       'url:${track.identity}:${quality.name}',
       'music.vkey.GetVkey',
@@ -632,6 +680,7 @@ class QqAccountApi {
       requestKey: 'req_1',
       ttl: const Duration(seconds: 30),
       captured: snapshot,
+      speculative: speculative,
     );
     final uri = qqPlaybackUri(data, track, quality);
     if (uri == null) {

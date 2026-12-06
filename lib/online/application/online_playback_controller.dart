@@ -15,6 +15,7 @@ import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
 import 'next_track_preloader.dart';
+import 'preload_disk_cache.dart';
 import 'recommendation_queue.dart';
 import 'track_playback_resolver.dart';
 
@@ -27,11 +28,13 @@ class OnlinePlaybackController extends ChangeNotifier {
     required this.settings,
     required this.confirmLocal,
     this.diagnostics,
+    this.preloadCache,
   }) {
     continuation = RecommendationContinuation(queue: queue, onChanged: _notify);
     _preloader = NextTrackPreloader(
       prepare: resolver.preload,
       diagnostics: diagnostics,
+      diskCache: preloadCache,
     );
     _preloadPreferences = settings.value;
     settings.addListener(_preloadSettingsChanged);
@@ -92,6 +95,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   final OnlinePlaybackSettingsController settings;
   final ConfirmLocalPlayback confirmLocal;
   final DiagnosticRecorder? diagnostics;
+  final PreloadDiskCache? preloadCache;
   DiagnosticTrace? _playingTrace;
   final RecommendationQueue queue = RecommendationQueue();
   late final RecommendationContinuation continuation;
@@ -193,6 +197,11 @@ class OnlinePlaybackController extends ChangeNotifier {
     });
   }
 
+  Future<void> clearPreloadCache() async {
+    _suspendPreload();
+    await preloadCache?.clearUnused();
+  }
+
   void _maybePreload() {
     final player = engine;
     if (_closed ||
@@ -203,6 +212,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _current == null ||
         !settings.isReady ||
         !settings.value.preloadNext ||
+        preloadCache?.isClearing == true ||
         player is! BufferedAudioEngine) {
       return;
     }

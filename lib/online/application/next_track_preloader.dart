@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../../settings/online_playback_preferences.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
+import 'preload_disk_cache.dart';
 
 typedef PrepareNextTrack = Future<ControlledOnlineStream?> Function(
   QqTrack,
@@ -17,10 +19,11 @@ typedef PrepareNextTrack = Future<ControlledOnlineStream?> Function(
 /// A single short-lived resource lease, not an address or disk cache. A
 /// matching foreground request can adopt it after a bounded grace period.
 final class NextTrackPreloader {
-  NextTrackPreloader({required this.prepare, this.diagnostics});
+  NextTrackPreloader({required this.prepare, this.diagnostics, this.diskCache});
 
   final PrepareNextTrack prepare;
   final DiagnosticRecorder? diagnostics;
+  final PreloadDiskCache? diskCache;
   static const _workTimeout = Duration(seconds: 10);
   static const _readyTimeout = Duration(seconds: 20);
   static const _handoffGrace = Duration(milliseconds: 500);
@@ -58,13 +61,15 @@ final class NextTrackPreloader {
         return;
       }
       task.timer?.cancel();
-      task.ready = result;
+      final ready =
+          diskCache?.wrap(result, task.preferences.preloadCacheBytes) ?? result;
+      task.ready = ready;
       task.age.start();
       task.timer = Timer(
         _readyTimeout,
         () => _discard(task, DiagnosticResult.skipped),
       );
-      task.unwatch = result.owner.listen(
+      task.unwatch = ready.owner.listen(
         () => _discard(task, DiagnosticResult.cancelled),
       );
       task.trace?.record(DiagnosticEvent.preloadReady);
@@ -114,10 +119,17 @@ final class NextTrackPreloader {
     final result = task.ready;
     if (result == null ||
         result.owner.cancelled ||
+        (result.requireSeekable &&
+            !switch (result.input) {
+              ControlledEncodedInput(:final seekable) => seekable,
+              ControlledPcmInput(:final seekable) => seekable,
+              _ => false,
+            }) ||
         task.age.elapsed >= _readyTimeout) {
       _discard(task, DiagnosticResult.skipped);
       return null;
     }
+    if (result.input case CachedPreloadInput cached) cached.claim();
     _slot = null;
     task.detach();
     task.trace?.record(DiagnosticEvent.preloadUsed);
@@ -126,8 +138,11 @@ final class NextTrackPreloader {
 
   void cancel({bool pendingOnly = false}) {
     final task = _slot;
-    if (task != null && (!pendingOnly || task.ready == null)) {
+    if (task == null) return;
+    if (!pendingOnly || task.ready == null) {
       _discard(task, DiagnosticResult.cancelled);
+    } else if (task.ready!.input case CachedPreloadInput cached) {
+      cached.stopFilling();
     }
   }
 

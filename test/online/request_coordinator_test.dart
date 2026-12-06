@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
 
 import 'online_fakes.dart';
@@ -9,6 +10,76 @@ Matcher kind(OnlineErrorKind value) =>
     isA<OnlineException>().having((error) => error.kind, 'kind', value);
 
 void main() {
+  test(
+    'speculative errors do not negative-cache ordinary transport misses',
+    () async {
+      final gate = TestClock().coordinator();
+      addTearDown(gate.close);
+      await expectLater(
+        gate.run<int>(
+          'one',
+          ttl: Duration.zero,
+          speculative: PcmCancellation(),
+          request: () async =>
+              throw const OnlineException(OnlineErrorKind.transport),
+        ),
+        throwsA(kind(OnlineErrorKind.transport)),
+      );
+      expect(
+        await gate.run('one', ttl: Duration.zero, request: () async => 1),
+        1,
+      );
+    },
+  );
+
+  test(
+    'a real rate limit from speculative work still blocks foreground work',
+    () async {
+      final gate = TestClock().coordinator();
+      addTearDown(gate.close);
+      await expectLater(
+        gate.run<int>(
+          'warm',
+          ttl: Duration.zero,
+          speculative: PcmCancellation(),
+          request: () async =>
+              throw const OnlineException(OnlineErrorKind.rateLimited),
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+      await expectLater(
+        gate.run<int>(
+          'play',
+          ttl: Duration.zero,
+          request: () async => fail('must not send while limited'),
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+    },
+  );
+
+  test('prefetch does not queue a network job behind an active foreground operation', () async {
+    final gate = TestClock().coordinator();
+    addTearDown(gate.close);
+    final body = Completer<int>();
+    final ordinary = gate.run(
+      'other',
+      ttl: Duration.zero,
+      request: () => body.future,
+    );
+    await expectLater(
+      gate.run<int>(
+        'warm',
+        ttl: Duration.zero,
+        speculative: PcmCancellation(),
+        request: () async => fail('must not queue speculative work'),
+      ),
+      throwsA(kind(OnlineErrorKind.queueFull)),
+    );
+    body.complete(3);
+    expect(await ordinary, 3);
+  });
+
   test(
     'coalesces repeated work and then serves cache without network',
     () async {
