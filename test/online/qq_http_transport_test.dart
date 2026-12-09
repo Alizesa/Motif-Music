@@ -198,6 +198,61 @@ void main() {
     expect(request.sends, 0);
   });
 
+  test(
+    'anonymous client reuses its pool only while the installed anchors match',
+    () async {
+      final contexts = <SecurityContext?>[];
+      final clients = <FakeClient>[];
+      SecurityContext? selected;
+      await HttpOverrides.runZoned(
+        () async {
+          final http = IoQqHttpTransport(loadTrust: () async => selected);
+          addTearDown(http.close);
+          Future<void> send() async {
+            await http.send(QqHttpRequest(uri: endpoint));
+          }
+
+          await send();
+          selected = SecurityContext();
+          await send();
+          await send();
+          expect(contexts, [null, selected]);
+          expect(clients.first.closed, isTrue);
+          expect(clients.last.opens, 2);
+          selected = null;
+          await send();
+          expect(contexts.last, isNull);
+          expect(clients[1].closed, isTrue);
+          expect(clients.last.maxConnectionsPerHost, 1);
+        },
+        createHttpClient: (context) {
+          contexts.add(context);
+          final client = FakeClient(() async => FakeRequest(FakeResponse([])));
+          clients.add(client);
+          return client;
+        },
+      );
+    },
+  );
+
+  test('timed-out CA lookup cannot open a late anonymous request', () async {
+    final pending = Completer<SecurityContext?>();
+    final client = FakeClient(() async => throw StateError('must not open'));
+    final http = IoQqHttpTransport(
+      client: client,
+      loadTrust: () => pending.future,
+      timeout: const Duration(milliseconds: 5),
+    );
+    addTearDown(http.close);
+    await expectLater(
+      http.send(QqHttpRequest(uri: endpoint)),
+      throwsA(kind(OnlineErrorKind.transport)),
+    );
+    pending.complete(SecurityContext());
+    await Future<void>.delayed(Duration.zero);
+    expect(client.opens, 0);
+  });
+
   test('closed client admits no more requests', () async {
     final client = FakeClient(() async => throw StateError('Must not open'));
     final http = IoQqHttpTransport(client: client);

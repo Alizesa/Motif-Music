@@ -10,6 +10,7 @@ enum LxRequestFailure {
   dns,
   connect,
   tls,
+  certificate,
   response,
   timeout,
   scriptTimeout,
@@ -23,6 +24,7 @@ final class LxRequestException extends OnlineException {
         reason == LxRequestFailure.dns ||
                 reason == LxRequestFailure.connect ||
                 reason == LxRequestFailure.tls ||
+                reason == LxRequestFailure.certificate ||
                 reason == LxRequestFailure.response ||
                 reason == LxRequestFailure.timeout ||
                 reason == LxRequestFailure.scriptTimeout
@@ -37,6 +39,8 @@ final class LxRequestException extends OnlineException {
       );
 
   final LxRequestFailure reason;
+  bool get isTlsFailure =>
+      reason == LxRequestFailure.tls || reason == LxRequestFailure.certificate;
 
   @override
   String toString() => switch (reason) {
@@ -48,7 +52,8 @@ final class LxRequestException extends OnlineException {
     LxRequestFailure.body => '音源使用了当前不支持的请求内容，请换一个音源。',
     LxRequestFailure.dns => '音源域名解析失败，请检查网络后重试。',
     LxRequestFailure.connect => '无法连接音源服务器，请稍后重试。',
-    LxRequestFailure.tls => '音源 HTTPS 连接或证书验证失败，请稍后重试。',
+    LxRequestFailure.tls => '未能与音源建立 HTTPS 连接，请检查网络后重试。',
+    LxRequestFailure.certificate => '音源证书验证失败，请检查设备时间及系统中安装的 CA 证书。',
     LxRequestFailure.response => '音源连接在返回数据时中断，请稍后重试。',
     LxRequestFailure.timeout => '音源服务器响应超时，请稍后重试。',
     LxRequestFailure.scriptCancelled => '音源已取消本次取址。',
@@ -60,13 +65,13 @@ final class LxRequestException extends OnlineException {
 /// Authorization, network policy, cooldowns and cancellation are terminal.
 bool canTryNextSource(OnlineException error) {
   if (error is LxRequestException &&
-      const {
-        LxRequestFailure.tls,
-        LxRequestFailure.apiAddress,
-        LxRequestFailure.mediaAddress,
-        LxRequestFailure.privateAddress,
-        LxRequestFailure.headers,
-      }.contains(error.reason)) {
+      (error.isTlsFailure ||
+          const {
+            LxRequestFailure.apiAddress,
+            LxRequestFailure.mediaAddress,
+            LxRequestFailure.privateAddress,
+            LxRequestFailure.headers,
+          }.contains(error.reason))) {
     return false;
   }
   return const {

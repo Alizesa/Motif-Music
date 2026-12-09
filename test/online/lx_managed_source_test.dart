@@ -816,12 +816,34 @@ void main() {
   });
 
   test(
+    'a verified certificate refusal stops later script candidates',
+    () async {
+      final id = await enable();
+      transportFailure = LxRequestFailure.certificate;
+      requestAttempts = 3;
+      await expectLater(
+        registry.resolve(track, OnlineQuality.standard, preferredSourceId: id),
+        throwsA(
+          isA<LxRequestException>().having(
+            (e) => e.reason,
+            'reason',
+            LxRequestFailure.certificate,
+          ),
+        ),
+      );
+      expect(fetched, hasLength(1));
+      expect(opened, isEmpty);
+    },
+  );
+
+  test(
     'the last DNS or TLS failure remains visible through managed playback',
     () async {
       final id = await enable();
       for (final reason in [
         LxRequestFailure.dns,
         LxRequestFailure.tls,
+        LxRequestFailure.certificate,
         LxRequestFailure.timeout,
       ]) {
         transportFailure = reason;

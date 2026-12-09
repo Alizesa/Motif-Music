@@ -86,6 +86,7 @@ void main() {
       LxRequestFailure.dns,
       LxRequestFailure.connect,
       LxRequestFailure.tls,
+      LxRequestFailure.certificate,
     ]) {
       final transport = LxHttpsTransport(
         open: (_, _, _, _, _) async => throw LxRequestException(reason),

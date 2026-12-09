@@ -36,6 +36,7 @@ Future<LxWireResponse> openLxHttps(
   Uint8List? payload,
   PcmCancellation cancellation, {
   Duration timeout = lxWireTimeout,
+  Future<SecurityContext?> Function()? trustContext,
 }) async {
   final stopping = PcmCancellation();
   final unlisten = cancellation.listen(stopping.cancel);
@@ -81,8 +82,12 @@ Future<LxWireResponse> openLxHttps(
       }
       final host = uri.host;
       phase = LxRequestFailure.tls;
+      final context = trustContext == null
+          ? null
+          : await stopping.until(trustContext());
+      stopping.check();
       final secure = await stopping.until(
-        RawSecureSocket.secure(raw, host: host),
+        secureLxSocket(raw, host, context),
         discard: (late) => unawaited(late.close()),
       );
       if (stopping.cancelled) {
@@ -133,6 +138,31 @@ Future<LxWireResponse> openLxHttps(
     throw LxRequestException(phase);
   } finally {
     budget.cancel();
+  }
+}
+
+/// Keep the original host for both SNI and chain/hostname verification even
+/// though the underlying TCP peer is a pre-approved numeric address.
+Future<RawSecureSocket> secureLxSocket(
+  RawSocket raw,
+  String host,
+  SecurityContext? context,
+) async {
+  var certificateRejected = false;
+  try {
+    return await RawSecureSocket.secure(
+      raw,
+      host: host,
+      context: context,
+      onBadCertificate: (_) {
+        certificateRejected = true;
+        return false;
+      },
+    );
+  } on HandshakeException {
+    throw LxRequestException(
+      certificateRejected ? LxRequestFailure.certificate : LxRequestFailure.tls,
+    );
   }
 }
 

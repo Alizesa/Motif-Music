@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
+import 'source_tls_context.dart';
 
 class QqHttpRequest {
   QqHttpRequest({
@@ -42,18 +43,30 @@ abstract interface class QqHttpTransport {
 class IoQqHttpTransport implements QqHttpTransport {
   IoQqHttpTransport({
     HttpClient? client,
+    Future<SecurityContext?> Function()? loadTrust,
     this.timeout = const Duration(seconds: 12),
     this.maxResponseBytes = 2 * 1024 * 1024,
-  }) : _client = client ?? HttpClient() {
+  }) : _client = client ?? HttpClient(),
+       _loadTrust =
+           loadTrust ??
+           (client == null && Platform.isAndroid
+               ? androidSourceTlsContext
+               : null) {
     if (timeout <= Duration.zero || maxResponseBytes < 1) {
       throw ArgumentError('Invalid HTTP limits');
     }
+    _configureClient();
+  }
+
+  void _configureClient() {
     _client.connectionTimeout = timeout;
     _client.maxConnectionsPerHost = 1;
     _client.userAgent = 'Motif/0.1';
   }
 
-  final HttpClient _client;
+  HttpClient _client;
+  final Future<SecurityContext?> Function()? _loadTrust;
+  SecurityContext? _context;
   final Duration timeout;
   final int maxResponseBytes;
   bool _closed = false;
@@ -84,6 +97,21 @@ class IoQqHttpTransport implements QqHttpTransport {
     final unlink = request.cancellation?.listen(abandon);
     try {
       return await (() async {
+        if (_loadTrust case final load?) {
+          final context = await load();
+          if (cancelled || _closed) {
+            throw const OnlineException(OnlineErrorKind.transport);
+          }
+          if (!identical(context, _context)) {
+            // Don't reuse a connection authenticated with a removed CA. This
+            // pool is anonymous, and the coordinator serializes its requests.
+            final next = HttpClient(context: context);
+            _client.close(force: true);
+            _client = next;
+            _context = context;
+            _configureClient();
+          }
+        }
         final outgoing = active = await _client.openUrl(
           request.jsonBody == null ? 'GET' : 'POST',
           uri,

@@ -31,7 +31,7 @@ typedef _Match = ({LxMatchReason reason, _Song? song});
 /// Cache only bounded public metadata (including misses), never audio URLs.
 final class LxPlatformCatalog {
   LxPlatformCatalog({LxWireOpen? open, DateTime Function()? now})
-    : _open = open ?? openLxHttps,
+    : _open = open ?? openManagedHttps,
       _now = now ?? DateTime.now;
   final LxWireOpen _open;
   final DateTime Function() _now;

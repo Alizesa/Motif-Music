@@ -696,7 +696,7 @@ void main() {
   }
   test('certificate refusal cannot rotate the playback source', () async {
     beforeMedia = (_) async =>
-        throw const LxRequestException(LxRequestFailure.tls);
+        throw const LxRequestException(LxRequestFailure.certificate);
     await expectLater(play(), throwsA(isA<LxRequestException>()));
     expect(opens, ['A']);
     expect(qq.calls, isEmpty);

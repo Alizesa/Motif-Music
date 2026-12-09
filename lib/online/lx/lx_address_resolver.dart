@@ -170,8 +170,7 @@ final class LxAddressResolver {
                 OnlineErrorKind.unsupportedRequest,
                 OnlineErrorKind.transport,
               }.contains(error.kind) ||
-              (error is LxRequestException &&
-                  error.reason == LxRequestFailure.tls)) {
+              (error is LxRequestException && error.isTlsFailure)) {
             rethrow;
           }
           firstFailure ??= error;
@@ -565,6 +564,9 @@ final class _LxRequestBroker {
             LxRequestFailure.body,
           }.contains(error.reason)) {
         denied = error;
+      } else if (error is LxRequestException &&
+          error.reason == LxRequestFailure.certificate) {
+        _stop(error, io);
       } else if (error.kind == OnlineErrorKind.transport) {
         _observe(candidate, error);
       } else {

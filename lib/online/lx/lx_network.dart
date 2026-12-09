@@ -11,6 +11,7 @@ import '../domain/online_error.dart';
 import 'fixture/lx_fixture_wave.dart';
 import 'lx_http_connection.dart';
 import 'lx_request_error.dart';
+import '../network/source_tls_context.dart';
 
 export 'lx_http_connection.dart' show isPublicLxAddress;
 
@@ -264,6 +265,26 @@ final class LxApiRequest {
   }
 }
 
+/// Only anonymous catalog, script API and managed media use the extra anchors.
+/// Windows Dart already loads the current-user and machine root stores.
+/// QQ account/login clients and the native direct player retain their own policy.
+Future<LxWireResponse> openManagedHttps(
+  Uri uri,
+  String method,
+  Map<String, String> headers,
+  Uint8List? payload,
+  PcmCancellation cancellation, {
+  Duration timeout = lxWireTimeout,
+}) => openLxHttps(
+  uri,
+  method,
+  headers,
+  payload,
+  cancellation,
+  timeout: timeout,
+  trustContext: Platform.isAndroid ? androidSourceTlsContext : null,
+);
+
 /// Runs one host-checked public HTTPS exchange with a total deadline.
 final class LxHttpsTransport {
   const LxHttpsTransport({this._open});
@@ -285,7 +306,7 @@ final class LxHttpsTransport {
       for (var redirects = 0; ; redirects++) {
         final open = _open;
         reply = open == null
-            ? await openLxHttps(
+            ? await openManagedHttps(
                 uri,
                 method,
                 headers,
@@ -460,7 +481,7 @@ Future<FixtureRangeResponse> _openMediaRange(
   Map<String, String> headers,
   PcmCancellation cancellation,
 ) async {
-  final reply = await openLxHttps(uri, 'GET', headers, null, cancellation);
+  final reply = await openManagedHttps(uri, 'GET', headers, null, cancellation);
   return FixtureRangeResponse(
     status: reply.status,
     headers: reply.headers,
