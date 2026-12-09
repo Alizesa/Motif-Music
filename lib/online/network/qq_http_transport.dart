@@ -11,12 +11,14 @@ class QqHttpRequest {
     this.jsonBody,
     this.userAgent,
     this.origin,
+    this.referer = 'https://y.qq.com/',
     this.cancellation,
   });
   final Uri uri;
   final PcmCancellation? cancellation;
   final String? userAgent;
   final String? origin;
+  final String referer;
   final Map<String, Object?>? jsonBody;
 }
 
@@ -98,7 +100,7 @@ class IoQqHttpTransport implements QqHttpTransport {
         if (request.userAgent != null) {
           outgoing.headers.set(HttpHeaders.userAgentHeader, request.userAgent!);
         }
-        outgoing.headers.set(HttpHeaders.refererHeader, 'https://y.qq.com/');
+        outgoing.headers.set(HttpHeaders.refererHeader, request.referer);
         if (request.origin != null) {
           outgoing.headers.set('origin', request.origin!);
         }

@@ -6,6 +6,8 @@ import 'dart:math';
 import '../../audio/controlled_audio_lease.dart';
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
+import '../../lyrics/timed_lyrics.dart';
+import 'qq_lyric_source.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
@@ -130,6 +132,35 @@ class QqMusicClient
       rethrow;
     }
   }
+
+  late final _lyrics = QqLyricSource(_readLyrics, _now);
+
+  Future<TimedLyrics> lyrics(QqTrack track, PcmCancellation cancellation) {
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    return _lyrics.load(track, cancellation);
+  }
+
+  Future<Map<String, Object?>> _readLyrics(
+    QqHttpRequest request,
+    String? module,
+  ) => _coordinator.runTransient(
+    cancellation: request.cancellation!,
+    request: () async {
+      final root = await _json(request);
+      final Map<String, Object?> data;
+      if (module == null) {
+        data = root;
+      } else {
+        final result = qqObject(root[module]);
+        _checkCode(result);
+        data = qqObject(result['data']);
+      }
+      for (final field in const ['code', 'retcode', 'subcode']) {
+        if (data.containsKey(field)) _checkCode(data, field: field);
+      }
+      return data;
+    },
+  );
 
   Future<QqTrack> detail(String mid, {int songType = 0}) {
     if (accountApi?.sessions.snapshot.credential != null) {
@@ -525,6 +556,7 @@ class QqMusicClient
     _closed = true;
     _lifetime.cancel();
     _rejected.clear();
+    _lyrics.clear();
     _coordinator.close();
     _transport.close();
   }

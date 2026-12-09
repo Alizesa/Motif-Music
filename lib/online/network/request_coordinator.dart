@@ -30,8 +30,8 @@ class RequestCoordinator {
   final int maxPendingRequests;
   final DateTime Function() _now;
   final Future<void> Function(Duration) _wait;
-  final _cache = <String, _Cached>{};
-  final _pending = <String, _Request>{};
+  final _cache = <Object, _Cached>{};
+  final _pending = <Object, _Request>{};
   final _queue = Queue<_Request>();
   bool _draining = false;
   bool _closed = false;
@@ -75,19 +75,49 @@ class RequestCoordinator {
         return pending.done.future.then((value) => value as T);
       }
     }
+    return _enqueue(key, ttl, request, speculative: speculative);
+  }
+
+  /// A visible page owns this read. Do not share another page's cancellation
+  /// token or cache the raw payload, but do share source-wide pacing/cooldowns.
+  Future<T> runTransient<T extends Object>({
+    required PcmCancellation cancellation,
+    required Future<T> Function() request,
+  }) {
+    if (_closed) {
+      return Future.error(const OnlineException(OnlineErrorKind.closed));
+    }
+    if (cancellation.cancelled) return Future.error(const PcmCancelled());
+    if (_isBlocked) return Future.error(_blockedError);
+    _preemptSpeculation();
+    return _enqueue(Object(), Duration.zero, request, owner: cancellation);
+  }
+
+  Future<T> _enqueue<T extends Object>(
+    Object key,
+    Duration ttl,
+    Future<T> Function() request, {
+    PcmCancellation? speculative,
+    PcmCancellation? owner,
+  }) {
     if (_isBlocked) return Future.error(_blockedError);
     if (_pending.length >= maxPendingRequests) {
       return Future.error(const OnlineException(OnlineErrorKind.queueFull));
     }
-    final job = _Request(key, ttl, request, _generation, speculative);
+    final job = _Request(key, ttl, request, _generation, speculative, owner);
     _pending[key] = job;
     _queue.add(job);
+    final detach = owner?.listen(() {
+      _queue.remove(job);
+      _pending.remove(job.key);
+      if (!job.done.isCompleted) job.done.completeError(const PcmCancelled());
+    });
     final result = job.done.future.then((value) => value as T);
     if (!_draining) {
       _draining = true;
       scheduleMicrotask(() => unawaited(_drain()));
     }
-    return result;
+    return detach == null ? result : result.whenComplete(detach);
   }
 
   void _preemptSpeculation() {
@@ -112,7 +142,7 @@ class RequestCoordinator {
         final job = _queue.removeFirst();
         if (job.generation != _generation) continue;
         try {
-          final scope = job.speculative;
+          final scope = job.speculative ?? job.owner;
           scope?.check();
           if (_isBlocked) throw _blockedError;
           if (_lastStarted != null) {
@@ -133,7 +163,9 @@ class RequestCoordinator {
           if (_closed) break;
           if (job.generation != _generation) continue;
           _rejections = 0;
-          _remember(job.key, _Cached.value(value, _now().add(job.ttl)));
+          if (job.owner == null) {
+            _remember(job.key, _Cached.value(value, _now().add(job.ttl)));
+          }
           job.done.complete(value);
         } on PcmCancelled catch (error) {
           if (!job.done.isCompleted) job.done.completeError(error);
@@ -164,7 +196,7 @@ class RequestCoordinator {
           if (reported.retryAt != null && reported.retryAt!.isAfter(until)) {
             until = reported.retryAt!;
           }
-          if (job.speculative == null) {
+          if (job.speculative == null && job.owner == null) {
             _remember(job.key, _Cached.error(reported, until));
           }
           if (!job.done.isCompleted) job.done.completeError(reported);
@@ -172,7 +204,7 @@ class RequestCoordinator {
           if (_closed) break;
           if (job.generation != _generation) continue;
           const error = OnlineException(OnlineErrorKind.transport);
-          if (job.speculative == null) {
+          if (job.speculative == null && job.owner == null) {
             _remember(job.key, _Cached.error(error, _now().add(negativeTtl)));
           }
           if (!job.done.isCompleted) job.done.completeError(error);
@@ -187,7 +219,7 @@ class RequestCoordinator {
     }
   }
 
-  void _remember(String key, _Cached value) {
+  void _remember(Object key, _Cached value) {
     _cache.remove(key);
     _cache[key] = value;
     while (_cache.length > maxCacheEntries) {
@@ -200,11 +232,12 @@ class RequestCoordinator {
     _closed = true;
     _cache.clear();
     _queue.clear();
-    for (final job in _pending.values) {
+    for (final job in _pending.values.toList()) {
       job.speculative?.cancel();
       if (!job.done.isCompleted) {
         job.done.completeError(const OnlineException(OnlineErrorKind.closed));
       }
+      job.owner?.cancel();
     }
     _pending.clear();
   }
@@ -215,23 +248,31 @@ class RequestCoordinator {
     _generation++;
     _cache.clear();
     _queue.clear();
-    for (final job in _pending.values) {
+    for (final job in _pending.values.toList()) {
       job.speculative?.cancel();
       if (!job.done.isCompleted) {
         job.done.completeError(OnlineException(reason));
       }
+      job.owner?.cancel();
     }
     _pending.clear();
   }
 }
 
 class _Request {
-  _Request(this.key, this.ttl, this.request, this.generation, this.speculative);
-  final String key;
+  _Request(
+    this.key,
+    this.ttl,
+    this.request,
+    this.generation,
+    this.speculative,
+    this.owner,
+  );
+  final Object key;
   final Duration ttl;
   final Future<Object> Function() request;
   final int generation;
-  final PcmCancellation? speculative;
+  final PcmCancellation? speculative, owner;
   final done = Completer<Object>();
 }
 
