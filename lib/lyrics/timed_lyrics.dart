@@ -1,7 +1,16 @@
 /// Original lyric text is kept in memory only; timestamps are milliseconds on
 /// the audio timeline, independent of the provider that supplied its bytes.
 final class TimedLyrics {
-  TimedLyrics(Iterable<LyricLine> lines) : lines = List.unmodifiable(lines);
+  TimedLyrics(Iterable<LyricLine> lines)
+    : lines = List.unmodifiable(lines),
+      notice = null;
+  TimedLyrics.instrumental()
+    : lines = const [],
+      notice = LyricNotice.instrumental;
+  TimedLyrics.noLyrics() : lines = const [], notice = LyricNotice.noLyrics;
+  final LyricNotice? notice;
+  bool get instrumental => notice == LyricNotice.instrumental;
+  late final bool hasWordTiming = lines.any((line) => line.words.isNotEmpty);
   final List<LyricLine> lines;
   late final bool hasTranslation = lines.any(
     (line) => line.translation != null,
@@ -31,6 +40,12 @@ final class LyricLine {
 final class LyricWord {
   const LyricWord(this.startMs, this.endMs, this.text);
   final int startMs, endMs;
+  double progressAt(double ms) {
+    if (ms < startMs) return 0;
+    if (ms >= endMs) return 1;
+    return (ms - startMs) / (endMs - startMs);
+  }
+
   final String text;
 }
 
@@ -46,3 +61,5 @@ int _lastStarted(int length, int ms, int Function(int) start) {
   }
   return lo - 1;
 }
+
+enum LyricNotice { instrumental, noLyrics }

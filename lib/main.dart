@@ -3,17 +3,19 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'audio/audio_engine.dart';
 import 'features/home/motif_home_page.dart';
-import 'online/qq/qq_music_client.dart';
-import 'settings/online_playback_preferences.dart';
 import 'library/application/library_controller.dart';
-import 'third_party_licenses.dart';
+import 'lyrics/lyric_disk_cache.dart';
 import 'online/qq/auth/qq_auth_client.dart';
 import 'online/qq/auth/qq_session_manager.dart';
 import 'online/qq/auth/secure_qq_credential_vault.dart';
 import 'online/qq/qq_account_api.dart';
+import 'online/qq/qq_music_client.dart';
+import 'settings/online_playback_preferences.dart';
+import 'third_party_licenses.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,7 +69,10 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
         QqAccountApi(sessions: _sessions, renewClient: _auth);
     _qqMusic =
         widget.qqMusicClientFactory?.call() ??
-        QqMusicClient(accountApi: _accountApi);
+        QqMusicClient(
+          accountApi: _accountApi,
+          lyricDiskCache: LyricDiskCache(getApplicationCacheDirectory),
+        );
     WidgetsBinding.instance.addObserver(this);
     unawaited(_library.initialize());
     unawaited(_sessions.initialize());

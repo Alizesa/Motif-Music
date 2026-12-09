@@ -7,6 +7,7 @@ import '../../audio/controlled_audio_lease.dart';
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
+import '../../lyrics/lyric_disk_cache.dart';
 import '../../lyrics/timed_lyrics.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
@@ -41,6 +42,7 @@ class QqMusicClient
     String? guid,
     this.accountApi,
     this.mediaOpen,
+    this.lyricDiskCache,
   }) : _transport = transport ?? IoQqHttpTransport(),
        _coordinator = coordinator ?? RequestCoordinator(now: now),
        _now = now ?? DateTime.now,
@@ -209,7 +211,8 @@ class QqMusicClient
     return result;
   }
 
-  late final _lyrics = QqLyricSource(_readLyrics, _now);
+  final LyricDiskCache? lyricDiskCache;
+  late final _lyrics = QqLyricSource(_readLyrics, _now, disk: lyricDiskCache);
 
   Future<TimedLyrics> lyrics(QqTrack track, PcmCancellation cancellation) {
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);

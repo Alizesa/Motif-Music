@@ -54,6 +54,65 @@ void main() {
     expect(doc.lines.last.translation, isNull);
     expect(doc.lines.last.romanization, isNull);
   });
+  test('public QRC packed field and packed auxiliary text decode with real word durations', () {
+    // Independently encoded synthetic UTF-8 + zlib QRC fixtures (no catalog lyrics).
+    final doc = parseQqLyrics({
+      'qrc': 1,
+      'lyric': 'd6a2be95d644737268cec1f0e28a566b502f145c3a273f9474ae53284c12eaeddc5364f7888b77e6f6409efec74ea2ac34c9f5c027fd285079fb8ddc602adf2b',
+      'trans': '32dabb4c5e9846fa08e07fcdb7a8990b012099de680ece3c',
+    });
+    expect(doc.lines.map((l) => l.text), ['风起', '走']);
+    expect(doc.hasWordTiming, isTrue);
+    final w = doc.lines.first.words.first;
+    expect([w.startMs, w.endMs, w.progressAt(1200)], [1000, 1400, .5]);
+    expect(doc.lines.first.translation, 'Wind');
+    expect(
+      parseQqLyrics({
+        'lyric':
+            '6335a7ee6200586db72dec74eba3e0d036b1974196768c2ca27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226a27b02aa779bf226'
+            'a27b02aa779bf226a27b02aa779bf226a27b02aa779bf2260b157eaa0bec72959a8990018a6ae7ad',
+      }).lines,
+      isEmpty,
+    );
+  });
+  test('word timing in either payload outranks LRC; literal XML quotes and nominal line-end drift keep the timing', () {
+    for (final field in ['qrc', 'lyric']) {
+      final doc = parseQqLyrics({
+        field: '<Lyric_1 LyricContent="[100,300]a"(100,100)b(200,220)" />',
+        field == 'qrc' ? 'lyric' : 'qrc': '[00:00.1]other',
+      });
+      expect(doc.lines.single.text, 'a"b');
+      expect(doc.lines.single.words.last.endMs, 420);
+    }
+    expect(parseQqLyrics({'lyric': '[00:00]LRC only'}).hasWordTiming, isFalse);
+  });
+  test('explicit instrumental and missing notices are states, not seekable lyric lines or title guesses', () {
+    for (final v in [
+      '纯音乐，无歌词',
+      '[99:00.00]纯音乐，请欣赏。',
+      base64Encode(utf8.encode('[00:00]此歌曲为没有填词的纯音乐，请您欣赏')),
+      '[00:00]Instrumental',
+    ]) {
+      final doc = parseQqLyrics({'lyric': v});
+      expect(doc.instrumental, isTrue);
+      expect(doc.lines, isEmpty);
+    }
+    expect(parseQqLyrics({'lyric': '[00:00]暂无歌词'}).lines, isEmpty);
+    expect(
+      parseQqLyrics({'lyric': '', 'songName': 'Instrumental'}).instrumental,
+      isFalse,
+    );
+    final song = parseQqLyrics({
+      'lyric': '[00:00]Instrumental\n[00:02]Then we sing',
+    });
+    expect(song.instrumental, isFalse);
+    expect(song.lines, hasLength(2));
+  });
   test('broken word times degrade to line text and opaque payloads do not become lyrics', () {
     final doc = parseQqLyrics({'lyric': '[5000,100]前(5100,30)后(5000,30)'});
     expect(doc.lines.single.text, '前后');
@@ -152,6 +211,12 @@ void main() {
       });
       clock.advance(const Duration(minutes: 2));
       http.reply = (_) async => primary({'lyric': '[00:01]Better'});
+      expect(
+        (await api.lyrics(track, PcmCancellation())).lines.single.text,
+        'Fallback',
+      );
+      expect(http.requests, hasLength(2));
+      clock.advance(const Duration(days: 7));
       expect(
         (await api.lyrics(track, PcmCancellation())).lines.single.text,
         'Better',
