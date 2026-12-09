@@ -8,6 +8,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_preload_budget.dart';
+import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
@@ -304,6 +305,43 @@ void main() {
     slot.reset();
   });
 
+  test(
+    'advertised ranges without a 206 do not qualify for a seekable QQ handoff',
+    () async {
+      media.ranges = false;
+      final source = client = QqMusicClient(
+        transport: public,
+        coordinator: clock.coordinator(),
+        mediaOpen: (uri, headers, scope) async {
+          final response = await media.open(0, null, scope);
+          return FixtureRangeResponse(
+            status: 200,
+            headers: {
+              ...response.headers,
+              'accept-ranges': ['bytes'],
+            },
+            body: response.body,
+          );
+        },
+      );
+      final slot = NextTrackPreloader(
+        prepare: (_, _, work, _) => warm(source, cancellation: work),
+      );
+      const prefs = OnlinePlaybackPreferences();
+      slot.start(track, prefs);
+      try {
+        final hit = await slot.take(track, prefs, PcmCancellation());
+        hit?.input.close();
+        expect(hit, isNull);
+        expect(media.readers.single.closed, isTrue);
+        final normal = await source.resolve(track, OnlineQuality.standard);
+        expect(normal.uri.host, 'audio.fixture.invalid');
+        expect(media.opens, hasLength(2));
+      } finally {
+        slot.reset();
+      }
+    },
+  );
   test('foreground QQ preempts an in-flight speculative ticket with the real cancellation scope', () async {
     final source = await open();
     final entered = Completer<void>();

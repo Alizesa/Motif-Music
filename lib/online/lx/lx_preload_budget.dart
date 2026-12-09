@@ -1,3 +1,5 @@
+import '../domain/online_error.dart';
+
 /// One speculative budget for the entire selected-source prefix. Foreground
 /// resolution has its own unchanged deadlines and request policy.
 final class LxPreloadBudget {
@@ -21,4 +23,10 @@ final class LxPreloadBudget {
     _mediaBytes -= bytes;
     return true;
   }
+}
+
+/// Speculation cannot establish whether this candidate would work with the
+/// foreground budget. Stop this prefix without demoting the user's choice.
+final class LxPreloadLimit extends OnlineException {
+  const LxPreloadLimit() : super(OnlineErrorKind.operationRejected);
 }

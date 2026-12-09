@@ -249,6 +249,41 @@ void main() {
     },
   );
 
+  test('a speculative byte limit does not promote the backup over a playable primary', () async {
+    const size = 192 * 1024;
+    final tag = Uint8List(size)
+      ..setAll(0, [84, 73, 84, 50, 0, 0, 0, 2, 0, 0, 3, 65]);
+    media['A'] = Uint8List.fromList([
+      73,
+      68,
+      51,
+      4,
+      0,
+      0,
+      0,
+      size >> 14 & 127,
+      size >> 7 & 127,
+      size & 127,
+      ...tag,
+      ...mp3Fixture(id3: false),
+    ]);
+    await expectLater(
+      preload(),
+      throwsA(
+        isA<OnlineException>().having(
+          (e) => e.kind,
+          'reason',
+          OnlineErrorKind.operationRejected,
+        ),
+      ),
+    );
+    expect(opens, ['A']);
+    expect(bodies.single.readers.single.closed, isTrue);
+    final result = await play();
+    expect(result.sourceId, ids['A']);
+    result.input.close();
+    expect(opens, ['A', 'A']);
+  });
   test('the warm script budget is shared by primary and backup', () async {
     requestsForSource = {'A': 3, 'B': 3};
     unavailable.add('tx/A');

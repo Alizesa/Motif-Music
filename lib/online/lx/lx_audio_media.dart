@@ -45,7 +45,7 @@ Future<ControlledAudioInput> openLxAudio(
       // already been read and charged by the probe above.
       if (preload?.reserveMedia(FixtureWave.headerBytes - magic.length) ==
           false) {
-        throw _formatError;
+        throw const LxPreloadLimit();
       }
       final wave = await FixtureWave.openManaged(
         _FirstResponse(
@@ -124,7 +124,9 @@ Future<ControlledAudioInput> openLxAudio(
           final tailBytes = flac.maxFrame + 128;
           // Reserve the tail even if the range later proves unusable. A warm
           // candidate cannot skip a check just because earlier sources failed.
-          if (preload?.reserveMedia(tailBytes) == false) throw _formatError;
+          if (preload?.reserveMedia(tailBytes) == false) {
+            throw const LxPreloadLimit();
+          }
           final tail = await _readFlacTail(
             transport,
             envelope.size,
@@ -477,7 +479,9 @@ Future<Uint8List> _checkMp3(
   return (
     size: size,
     tag: tag,
-    ranges: response.status == 206 || single('accept-ranges') == 'bytes',
+    // The initial request already asked for bytes=0-. A full response
+    // advertising ranges is not evidence that the CDN honored it.
+    ranges: response.status == 206,
   );
 }
 
@@ -631,10 +635,9 @@ final class _Probe {
     while (done < count) {
       final limit = (count - done).clamp(1, 32 * 1024);
       final chunk = await cancellation.until(body.read(limit));
-      if (chunk.isEmpty ||
-          chunk.length > limit ||
-          budget?.reserveMedia(chunk.length) == false) {
-        throw _formatError;
+      if (chunk.isEmpty || chunk.length > limit) throw _formatError;
+      if (budget?.reserveMedia(chunk.length) == false) {
+        throw const LxPreloadLimit();
       }
       result.setRange(done, done + chunk.length, chunk);
       done += chunk.length;
@@ -654,10 +657,10 @@ final class _Probe {
   }
 
   void _checkBudget(int count) {
-    if (count < 0 ||
-        (limit != null && count > limit! - offset) ||
+    if (count < 0) throw _formatError;
+    if ((limit != null && count > limit! - offset) ||
         (budget != null && count > budget!.mediaBytesLeft)) {
-      throw _formatError;
+      throw const LxPreloadLimit();
     }
   }
 }
