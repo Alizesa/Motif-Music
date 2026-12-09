@@ -186,13 +186,15 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   void _pausePreloadAfterCompletionSignal() {
     _preloadSincePosition = _preloadLastPosition = null;
-    if (_closed || !_preloader.hasPending) return;
+    if (_closed || !_preloader.hasUnclaimedTask) return;
     // The native engine can publish not-playing immediately before EOF on
     // another event stream. Keep the attempt for that transition, not a pause.
     _preloadPause = Timer(const Duration(milliseconds: 200), () {
       _preloadPause = null;
       if (!_closed && !_playing && !_loading) {
-        _suspendPreload(pendingOnly: true);
+        // A genuine native pause has the same meaning as the UI pause,
+        // including a ready lease still draining its response to disk.
+        _suspendPreload();
       }
     });
   }

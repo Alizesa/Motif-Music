@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
@@ -7,6 +9,9 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/online/application/next_track_preloader.dart';
+import 'package:motif/online/application/preload_disk_cache.dart';
+import 'package:motif/online/lx/lx_audio_media.dart';
+import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/download_source.dart';
@@ -21,10 +26,14 @@ import 'package:motif/settings/online_playback_preferences.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
 
 import '../support/library_fixtures.dart';
+import '../support/lx_encoded_fixture.dart';
 import 'playback_fakes.dart';
 
 void main() {
   late _WarmEngine engine;
+  late PreloadDiskCache cache;
+  Directory? cacheDir;
+  Future<void> Function(RandomAccessFile, Uint8List)? writeChunk;
   late OnlinePlaybackSettingsController settings;
   late MusicSourceRegistry registry;
   late OnlinePlaybackController playback;
@@ -36,6 +45,20 @@ void main() {
 
   setUp(() async {
     engine = _WarmEngine();
+    cacheDir = null;
+    writeChunk = null;
+    cache = PreloadDiskCache(
+      () async => cacheDir ??= await Directory.systemTemp.createTemp(
+        'motif-pause-cache-',
+      ),
+      writeChunk: (file, bytes) async {
+        if (writeChunk case final write?) {
+          await write(file, bytes);
+        } else {
+          await file.writeFrom(bytes);
+        }
+      },
+    );
     qq = FakePlaybackSource('qq');
     source = _WarmSource('lx-A');
     backup = _WarmSource('lx-B');
@@ -57,6 +80,7 @@ void main() {
     confirmations = 0;
     playback = OnlinePlaybackController(
       engine: engine,
+      preloadCache: cache,
       resolver: TrackPlaybackResolver(
         sources: registry,
         matchLocal: (track, _) async {
@@ -91,6 +115,10 @@ void main() {
     registry.close();
     settings.dispose();
     await engine.dispose();
+    await cache.close();
+    if (cacheDir case final dir?) {
+      await deleteTestDirectory(dir);
+    }
   });
 
   Future<void> start() async {
@@ -144,6 +172,62 @@ void main() {
     expect(source.played, tracks.take(2));
   });
 
+  for (final eof in [false, true]) {
+    test(
+      'ready disk fill after native not-playing ${eof ? "hands off at EOF" : "retires on a sustained pause"}',
+      () async {
+        await settings.save(settings.value.copyWith(preloadCacheMiB: 16));
+        final entered = Completer<void>();
+        final resume = Completer<void>();
+        var writes = 0;
+        writeChunk = (file, bytes) async {
+          if (++writes == 1) {
+            entered.complete();
+            await resume.future;
+          }
+          await file.writeFrom(bytes);
+        };
+        final wire = EncodedFixtureTransport(mp3Fixture())..ranges = false;
+        source.warm = (track, quality, work) async => ControlledOnlineStream(
+          uri: Uri.parse('motif-controlled:test/pause'),
+          sourceId: source.sourceId,
+          requestedQuality: quality,
+          owner: PcmCancellation(),
+          input: await openLxAudio(
+            wire,
+            work,
+            check: const LxAudioCheck(12000),
+            preload: LxPreloadBudget(),
+          ),
+        );
+        await start();
+        await endWindow();
+        try {
+          await entered.future.timeout(const Duration(seconds: 3));
+          if (eof) {
+            engine.completeTrack();
+          } else {
+            await engine.pause();
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 320));
+          if (eof) {
+            expect(playback.currentTrack, tracks[1]);
+            expect(engine.controlled, isA<CachedPreloadInput>());
+            expect(source.lastWarm!.owner.cancelled, isFalse);
+          } else {
+            expect(playback.isPlaying, isFalse);
+            expect(source.lastWarm!.owner.cancelled, isTrue);
+            expect(wire.readers.single.closed, isTrue);
+          }
+        } finally {
+          resume.complete();
+        }
+        await cache.clearUnused();
+        expect(writes, 1);
+        if (!eof) expect(cache.bytes, 0);
+      },
+    );
+  }
   test('failed primary warms the selected backup once, not on every progress event', () async {
     source.warm = (_, _, _) async =>
         throw const OnlineException(OnlineErrorKind.unavailable);

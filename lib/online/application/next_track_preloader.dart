@@ -29,7 +29,7 @@ final class NextTrackPreloader {
   static const _handoffGrace = Duration(milliseconds: 500);
   QqTrack? _attempted;
   _PreloadTask? _slot;
-  bool get hasPending => _slot != null && _slot!.ready == null;
+  bool get hasUnclaimedTask => _slot != null;
 
   void start(QqTrack track, OnlinePlaybackPreferences preferences) {
     if (identical(_attempted, track)) return;
