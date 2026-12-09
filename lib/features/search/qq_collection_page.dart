@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../audio/controlled_pcm.dart';
+import '../../diagnostics/diagnostic_failure.dart';
+import '../../diagnostics/diagnostic_recorder.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
@@ -20,8 +22,10 @@ class QqCollectionPage extends StatefulWidget {
     required this.playback,
     required this.item,
     this.onDownload,
+    this.diagnostics,
   });
   final QqMusicClient client;
+  final DiagnosticRecorder? diagnostics;
   final OnlinePlaybackController playback;
   final QqCatalogItem item;
   final ValueChanged<QqTrack>? onDownload;
@@ -65,6 +69,9 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
   Future<void> _load(int offset) async {
     if (_changed || _owner != null) return;
     final owner = PcmCancellation();
+    final trace = widget.item.kind == QqSearchKind.album
+        ? widget.diagnostics?.begin(DiagnosticOperation.catalog)
+        : null;
     setState(() {
       _owner = owner;
       _requested = offset;
@@ -88,8 +95,14 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
       });
     } catch (e) {
       if (mounted && !owner.cancelled) {
+        trace?.record(DiagnosticEvent.albumTracksFailure, {
+          DiagnosticField.offset: offset,
+          ...diagnosticFailure(e),
+        });
         setState(
-          () => _error = e is OnlineException ? e.toString() : '曲目获取失败，请重试。',
+          () => _error = e is OnlineException
+              ? '${widget.item.kind.label}曲目加载失败：$e'
+              : '曲目获取失败，请重试。',
         );
       }
     } finally {

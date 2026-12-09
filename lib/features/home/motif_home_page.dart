@@ -308,6 +308,7 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   Future<void> _openCollection(QqCatalogItem item) => _push(
     QqCollectionPage(
+      diagnostics: _diagnostics,
       client: widget.qqMusic,
       playback: _playback,
       item: item,
@@ -328,6 +329,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     String query = '',
   }) => _push(
     QqSearchPage(
+      diagnostics: _diagnostics,
       initialKind: kind,
       initialQuery: query,
       onOpenCollection: _openCollection,

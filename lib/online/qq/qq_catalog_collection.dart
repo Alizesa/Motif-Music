@@ -1,3 +1,4 @@
+import '../domain/online_error.dart';
 import 'qq_catalog_item.dart';
 import 'qq_home_models.dart';
 import 'qq_home_parser.dart';
@@ -69,19 +70,27 @@ QqPlaylistPage parseQqCollectionPage(
   Map<String, Object?> data,
   int offset,
   int size,
-) => parseQqPlaylistPage(
-  switch (kind) {
-    QqSearchKind.album => {
-      'songlist': data['songList'],
-      'total_song_num': data['totalNum'],
+) {
+  final meta = data['meta'];
+  if (kind == QqSearchKind.album &&
+      meta is Map &&
+      (qqInt(meta['is_filter']) ?? 0) < 0) {
+    throw const OnlineException(OnlineErrorKind.rejected);
+  }
+  return parseQqPlaylistPage(
+    switch (kind) {
+      QqSearchKind.album => {
+        'songlist': data['songList'],
+        'total_song_num': data['totalNum'],
+      },
+      QqSearchKind.singer => {
+        'songlist': data['songlist'],
+        'total_song_num': data['total_song'],
+      },
+      QqSearchKind.playlist => data,
+      QqSearchKind.song => throw ArgumentError('Expected a collection'),
     },
-    QqSearchKind.singer => {
-      'songlist': data['songlist'],
-      'total_song_num': data['total_song'],
-    },
-    QqSearchKind.playlist => data,
-    QqSearchKind.song => throw ArgumentError('Expected a collection'),
-  },
-  offset: offset,
-  size: size,
-);
+    offset: offset,
+    size: size,
+  );
+}

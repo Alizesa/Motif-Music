@@ -19,7 +19,7 @@ import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
 
-enum _Comm { playback, personalized, playlist, search, web, signedApp }
+enum _Comm { playback, personalized, album, playlist, search, web, signedApp }
 
 enum _ResponseShape { standard, feed, radio, recentPlaylists }
 
@@ -261,7 +261,7 @@ class QqAccountApi {
         ...qqPlaybackComm(credential),
         'uin': credential.accountId,
       },
-      _Comm.personalized => qqPersonalizedComm(credential),
+      _Comm.personalized || _Comm.album => qqPersonalizedComm(credential),
       _Comm.search => qqSearchComm(credential),
       _Comm.web => qqWebComm(credential),
       _Comm.playback || _Comm.playlist => qqPlaybackComm(credential),
@@ -269,6 +269,7 @@ class QqAccountApi {
     final userAgent = switch (comm) {
       _Comm.personalized || _Comm.web => qqWebUserAgent,
       _Comm.search => qqSearchUserAgent,
+      _Comm.album => qqBrowserUserAgent,
       _Comm.playlist => qqPlaylistUserAgent,
       _Comm.playback || _Comm.signedApp => qqMusicUserAgent,
     };
@@ -474,7 +475,8 @@ class QqAccountApi {
       'music.search.SearchCgiService',
       'DoSearchForQQMusicDesktop',
       qqSearchParameters(text, page, pageSize, kind: kind),
-      requestKey: 'SONG',
+      // The desktop search RPC labels its response slot by the requested tab.
+      requestKey: kind.name.toUpperCase(),
       comm: _Comm.search,
       ttl: const Duration(minutes: 10),
     );
@@ -709,14 +711,24 @@ class QqAccountApi {
     required PcmCancellation cancellation,
   }) async {
     final rpc = qqCollectionRpc(item, offset: offset, size: size);
-    final playlist = item.kind == QqSearchKind.playlist;
+    // Signed album listings have their own envelope and disc/track order.
+    // They are catalog reads, not playback tickets. Keep the same account if
+    // QQ rejects them; do not reissue a denied request through the guest client.
+    final (slot, profile) = switch (item.kind) {
+      QqSearchKind.album => ('album', _Comm.album),
+      QqSearchKind.playlist => ('playlist', _Comm.playlist),
+      QqSearchKind.singer => ('req_0', _Comm.signedApp),
+      QqSearchKind.song => throw ArgumentError('A song is not a collection'),
+    };
     final data = await _call(
       'collection:${item.kind.name}:${item.id}:$offset',
       rpc.module,
       rpc.method,
-      rpc.params,
-      requestKey: playlist ? 'playlist' : 'req_0',
-      comm: playlist ? _Comm.playlist : _Comm.signedApp,
+      item.kind == QqSearchKind.album
+          ? {...rpc.params, 'order': 2}
+          : rpc.params,
+      requestKey: slot,
+      comm: profile,
       cancellation: cancellation,
     );
     return parseQqCollectionPage(item.kind, data, offset, size);
@@ -818,7 +830,7 @@ class _RpcOutcome {
   final QqSecurityChallenge? challenge;
 }
 
-class _QqRpcException extends OnlineException {
+class _QqRpcException extends OnlineException implements OnlineResponseCodes {
   const _QqRpcException(
     super.kind, {
     this.httpStatus = 200,
@@ -827,8 +839,10 @@ class _QqRpcException extends OnlineException {
     super.retryAt,
   });
 
+  @override
   final int httpStatus;
   final _RpcLevel? level;
+  @override
   final int? apiCode;
 
   @override

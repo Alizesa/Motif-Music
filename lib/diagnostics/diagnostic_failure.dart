@@ -58,7 +58,10 @@ DiagnosticFacts diagnosticFailure(Object error) => {
   ))
     DiagnosticField.certificateHint:
         certificateHint ?? LxCertificateHint.unknown,
+  if (error case OnlineResponseCodes(:final httpStatus))
+    DiagnosticField.status: httpStatus,
   DiagnosticField.code: switch (error) {
+    OnlineResponseCodes(:final apiCode) => apiCode,
     DownloadStorageException(:final osCode) => osCode,
     MpvCommandException(:final code) => code,
     FileSystemException(:final osError) => osError?.errorCode,

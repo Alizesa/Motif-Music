@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../diagnostics/diagnostic_failure.dart';
+import '../../diagnostics/diagnostic_recorder.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_music_client.dart';
@@ -16,6 +18,7 @@ class QqSearchPage extends StatefulWidget {
     required this.client,
     required this.playback,
     this.onDownload,
+    this.diagnostics,
     this.onLogin,
     required this.onOpenCollection,
     this.initialKind = QqSearchKind.song,
@@ -26,6 +29,7 @@ class QqSearchPage extends StatefulWidget {
   final String initialQuery;
   final ValueChanged<QqCatalogItem> onOpenCollection;
   final QqMusicClient client;
+  final DiagnosticRecorder? diagnostics;
   final OnlinePlaybackController playback;
   final void Function(QqTrack)? onDownload;
   final Future<void> Function()? onLogin;
@@ -117,6 +121,9 @@ class _QqSearchPageState extends State<QqSearchPage> {
       nextPage = false;
     }
     final page = nextPage ? _page + 1 : 1;
+    final trace = _kind == QqSearchKind.album
+        ? widget.diagnostics?.begin(DiagnosticOperation.catalog)
+        : null;
     final generation = nextPage ? _generation : ++_generation;
     setState(() {
       _loading = true;
@@ -151,6 +158,10 @@ class _QqSearchPageState extends State<QqSearchPage> {
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      trace?.record(
+        DiagnosticEvent.albumSearchFailure,
+        diagnosticFailure(error),
+      );
       setState(() {
         _error = error is OnlineException ? error : '搜索失败，请检查关键词后重试。';
       });
@@ -176,6 +187,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
     OnlineException(kind: OnlineErrorKind.sessionExpired) =>
       'QQ 音乐登录已失效。可重新登录，也可重试公开搜索。',
     QqAnonymousSearchRejected() => error.toString(),
+    OnlineException() when _kind == QqSearchKind.album => 'QQ 专辑搜索失败：$error',
     OnlineException(kind: OnlineErrorKind.rejected) => 'QQ 音乐搜索：$error',
     _ => error.toString(),
   };

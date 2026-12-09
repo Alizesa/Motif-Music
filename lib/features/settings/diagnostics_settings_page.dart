@@ -99,7 +99,7 @@ class _DiagnosticsSettingsPageState extends State<DiagnosticsSettingsPage> {
                 ),
               ),
               const Text(
-                '随时可以导出已有事件和导出时的状态快照；没有事件时也可导出。报告不含歌曲名、链接、证书内容、账号凭据或本地路径，不会自动上传。清空不会删除已导出的文件。',
+                '随时可以导出已有事件和导出时的状态快照；没有事件时也可导出。播放或专辑请求失败时只记录诊断分类和状态码等信息，不含搜索词、歌曲名、链接、证书内容、账号凭据或本地路径，不会自动上传。清空不会删除已导出的文件。',
               ),
               const SizedBox(height: 16),
               FilledButton.icon(

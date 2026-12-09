@@ -369,7 +369,7 @@ void main() {
     (t) async {
       await withSearchAccount(t, (sessions, auth, catalog) async {
         catalog.reply = (r) async {
-          if (r.jsonBody!.containsKey('SONG')) {
+          if (r.jsonBody!.containsKey('PLAYLIST')) {
             return accountModuleResponse(r, {
               'body': {
                 'songlist': {
@@ -462,6 +462,116 @@ void main() {
     },
     _ => throw StateError('Unexpected home module: $module'),
   };
+  testWidgets(
+    'a signed name-only album credit distinguishes search and track-list refusals in the UI and the redacted report',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        var searches = 0, lists = 0;
+        catalog.reply = (r) async {
+          if (r.jsonBody!.containsKey('ALBUM')) {
+            searches++;
+            if (searches == 1) {
+              return accountModuleResponse(r, {}, code: 104403);
+            }
+            return accountModuleResponse(r, {
+              'body': {
+                'album': {
+                  'list': [
+                    {'albumMID': 'onlyMID123', 'albumName': '唯一专辑'},
+                  ],
+                },
+              },
+              'meta': {'sum': 1},
+            });
+          }
+          if (r.jsonBody!.containsKey('album')) {
+            final params = (r.jsonBody!['album'] as Map)['param'] as Map;
+            expect(params['albumMid'], 'onlyMID123');
+            lists++;
+            if (lists == 1) return accountModuleResponse(r, {}, code: 104403);
+            return accountModuleResponse(r, {
+              'songList': [
+                {'songInfo': songJson()..['name'] = '专辑曲目一'},
+              ],
+              'totalNum': 1,
+            });
+          }
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('my-settings')));
+        await t.pumpAndSettle();
+        final debug = find.byKey(const Key('settings-diagnostics'));
+        await t.ensureVisible(debug);
+        await t.tap(debug);
+        await t.pumpAndSettle();
+        final recorder = t
+            .widget<DiagnosticsSettingsPage>(
+              find.byType(DiagnosticsSettingsPage),
+            )
+            .recorder;
+        await t.tap(find.text('记录诊断信息'));
+        await t.pumpAndSettle();
+        for (var i = 0; i < 2; i++) {
+          await t.pageBack();
+          await t.pumpAndSettle();
+        }
+        await engine.openQueue([
+          const AudioTrack(
+            uri: 'file:///album-test.mp3',
+            title: 'Local Song',
+            artist: 'Singer',
+            album: '专辑入口样本',
+          ),
+        ]);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('mini-open-player')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('player-pane-0')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('credit-album-专辑入口样本')));
+        await t.pumpAndSettle();
+        expect(find.textContaining('专辑搜索失败'), findsOneWidget);
+        expect(find.textContaining('104403'), findsOneWidget);
+        clock.advance(const Duration(minutes: 1));
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('唯一专辑'));
+        await t.pumpAndSettle();
+        expect(find.textContaining('专辑曲目加载失败'), findsOneWidget);
+        expect(find.textContaining('104403'), findsOneWidget);
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
+        expect(find.text('专辑曲目一'), findsOneWidget);
+        recorder.setEnabled(false);
+        final text = utf8.decode(recorder.export({}).bytes);
+        final rows = (jsonDecode(text)['events'] as List).where(
+          (e) => e['operation'] == 'catalog',
+        );
+        expect(rows.map((e) => e['event']), [
+          'albumSearchFailure',
+          'albumTracksFailure',
+        ]);
+        expect(
+          rows.every((e) => e['status'] == 200 && e['code'] == 104403),
+          isTrue,
+        );
+        for (final private in ['专辑入口样本', '唯一专辑', 'onlyMID123', 'fixture-key']) {
+          expect(text, isNot(contains(private)));
+        }
+        expect([searches, lists], [2, 2]);
+        expect(transport.requests, isEmpty);
+        expect(engine.openCount, 1);
+        expect(sessions.account, isNotNull);
+      }, signedIn: true);
+    },
+  );
   testWidgets(
     'signed-in pull refresh updates cached homepage sections; guest shelves stay hidden after logout',
     (t) async {

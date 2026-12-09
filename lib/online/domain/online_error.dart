@@ -17,6 +17,12 @@ enum OnlineErrorKind {
   sessionExpired,
 }
 
+/// Numeric response evidence safe to export without serializing the server message.
+abstract interface class OnlineResponseCodes {
+  int get httpStatus;
+  int? get apiCode;
+}
+
 /// Deliberately excludes raw server bodies, URLs and credentials from errors.
 class OnlineException implements Exception {
   const OnlineException(this.kind, {this.retryAt});

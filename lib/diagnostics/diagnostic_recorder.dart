@@ -29,6 +29,8 @@ enum DiagnosticEvent {
   lxMediaResponse,
   lxMediaFailure,
   qqMediaFailure,
+  albumSearchFailure,
+  albumTracksFailure,
   lxMediaReady,
   engineOpening,
   playbackReady,
@@ -120,7 +122,7 @@ enum DiagnosticField {
   probeBytes,
 }
 
-enum DiagnosticOperation { playback, download, preload }
+enum DiagnosticOperation { playback, download, preload, catalog }
 
 enum DiagnosticSource { qq, lx, other }
 
