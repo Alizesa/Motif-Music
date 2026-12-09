@@ -11,7 +11,7 @@ import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_track.dart';
 import '../player/catalog_player_widgets.dart';
 
-enum QqTrackListKind { daily, radio, playlist, redHeart }
+enum QqTrackListKind { daily, radio, playlist, heartRadar }
 
 class QqTrackListPage extends StatefulWidget {
   const QqTrackListPage({
@@ -41,7 +41,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   bool _hasMore = false;
   int _offset = 0;
   int _generation = 0;
-  PcmCancellation? _radioRequest;
+  PcmCancellation? _recommendationRequest;
   String? _error;
   @override
   void initState() {
@@ -50,7 +50,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     _subscription = widget.api.sessions.changes.listen((_) {
       if (!widget.api.sessions.isCurrent(_session) && mounted) {
         _generation++;
-        _radioRequest?.cancel();
+        _recommendationRequest?.cancel();
         setState(() {
           _tracks = const [];
           _loading = false;
@@ -65,7 +65,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   @override
   void dispose() {
     _generation++;
-    _radioRequest?.cancel();
+    _recommendationRequest?.cancel();
     unawaited(_subscription.cancel());
     super.dispose();
   }
@@ -73,7 +73,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   Future<void> _load({int? requestedOffset}) async {
     if (!widget.api.sessions.isCurrent(_session)) return;
     final generation = ++_generation;
-    _radioRequest?.cancel();
+    _recommendationRequest?.cancel();
     setState(() {
       _loading = true;
       _error = null;
@@ -88,16 +88,20 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         case QqTrackListKind.radio:
           tracks = await widget.api.radioBatch(
             session: _session,
-            cancellation: _radioRequest = PcmCancellation(),
+            cancellation: _recommendationRequest = PcmCancellation(),
+          );
+        case QqTrackListKind.heartRadar:
+          tracks = await widget.api.heartRadar(
+            session: _session,
+            cancellation: _recommendationRequest = PcmCancellation(),
           );
         case QqTrackListKind.playlist:
-        case QqTrackListKind.redHeart:
           final page = await widget.api.playlistPage(
             widget.playlist!,
             offset: offset,
           );
           tracks = page.tracks;
-          hasMore = widget.kind == QqTrackListKind.playlist && page.hasMore;
+          hasMore = page.hasMore;
       }
       if (!mounted ||
           generation != _generation ||
@@ -119,7 +123,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       }
     } finally {
       if (mounted && generation == _generation) {
-        _radioRequest = null;
+        _recommendationRequest = null;
         setState(() => _loading = false);
       }
     }
@@ -145,6 +149,14 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     );
   }
 
+  Widget _emptyState() {
+    if (_error != null) return const SizedBox.shrink();
+    if (_loading) return const Center(child: Text('正在获取曲目…'));
+    return Center(
+      child: Text(widget.kind == QqTrackListKind.heartRadar ? '暂无推荐' : '暂无曲目'),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(widget.title)),
@@ -152,37 +164,39 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       child: Column(
         children: [
           if (_loading) const LinearProgressIndicator(),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 10,
-              children: [
-                FilledButton.icon(
-                  onPressed: _loading || _tracks.isEmpty
-                      ? null
-                      : () => _play(0),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(
-                    widget.kind == QqTrackListKind.playlist ? '播放本页' : '播放全部',
+          if (widget.kind != QqTrackListKind.heartRadar || _tracks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _loading || _tracks.isEmpty
+                        ? null
+                        : () => _play(0),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(
+                      widget.kind == QqTrackListKind.playlist ? '播放本页' : '播放全部',
+                    ),
                   ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: _loading || _tracks.isEmpty
-                      ? null
-                      : () {
-                          final count = widget.playback.append(_tracks);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('已加入 $count 首')),
-                          );
-                        },
-                  icon: const Icon(Icons.queue_music_rounded),
-                  label: const Text('加入队列'),
-                ),
-              ],
+                  OutlinedButton.icon(
+                    onPressed: _loading || _tracks.isEmpty
+                        ? null
+                        : () {
+                            final count = widget.playback.append(_tracks);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('已加入 $count 首')),
+                            );
+                          },
+                    icon: const Icon(Icons.queue_music_rounded),
+                    label: const Text('加入队列'),
+                  ),
+                ],
+              ),
             ),
-          ),
-          if (widget.kind == QqTrackListKind.radio &&
+          if ((widget.kind == QqTrackListKind.radio ||
+                  widget.kind == QqTrackListKind.heartRadar) &&
               !_loading &&
               _error == null &&
               _tracks.isNotEmpty)
@@ -205,7 +219,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
             ),
           Expanded(
             child: _tracks.isEmpty
-                ? Center(child: Text(_loading ? '正在获取曲目…' : '暂无曲目'))
+                ? _emptyState()
                 : ListView.separated(
                     itemCount: _tracks.length,
                     separatorBuilder: (_, _) => const Divider(height: 1),

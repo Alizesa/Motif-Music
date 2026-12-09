@@ -565,23 +565,6 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
         api.close();
         await session.close();
       },
-  'recent playlist mapping never fabricates favorites or played-songs IDs':
-      () async {
-        final values = parseQqRecentPlaylists({
-          'data': {
-            'geDanList': [
-              {'id': 123, 'name': '红心歌单', 'index': 1, 'num': 50},
-              {'id': 456, 'name': 'Other', 'index': 0},
-            ],
-          },
-        });
-        _check(
-          values.length == 2 &&
-              values[1].id == '123' &&
-              values.first.id == '456',
-          'Recent playlist identity/order changed',
-        );
-      },
   'compact feed song ID is hydrated and never used as a playback MID':
       () async {
         final reference = parseQqRecommendedSong({
@@ -1102,7 +1085,9 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
       );
       try {
         final first = await _throws<OnlineException>(api.daily);
-        final second = await _throws<OnlineException>(api.recentPlaylists);
+        final second = await _throws<OnlineException>(
+          api.personalizedPlaylists,
+        );
         _check(
           first.kind == OnlineErrorKind.rateLimited &&
               first.toString().contains('顶层业务码 $code') &&
@@ -1569,87 +1554,15 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           await session.close();
         }
       },
-  'recent playlists request type four with the current mobile account':
+  'a failed recommendation payload leaves other queued recommendations runnable':
       () async {
         final session = await signedSession(MemoryQqVault());
         final transport = FakeQqAccountTransport()
-          ..reply = (request) async => accountModuleResponse(request, {
-            'data': {
-              'geDanList': [
-                {'id': 123, 'name': '红心歌单'},
-              ],
-            },
-          });
-        final api = QqAccountApi(
-          sessions: session,
-          transport: transport,
-          coordinator: TestClock().coordinator(),
-        );
-        try {
-          final result = await api.recentPlaylists();
-          final request = transport.requests.single.jsonBody!;
-          final comm = request['comm'] as Map;
-          final module = request['req_1'] as Map;
-          final params = module['param'] as Map;
-          _check(
-            result.single.id == '123' &&
-                module['method'] == 'GetPlayRecentlyInfo' &&
-                params['type'] == 4 &&
-                params['requestCnt'] == 500 &&
-                comm['ct'] == 11 &&
-                comm['qq'] == '42' &&
-                transport.requests.single.userAgent == qqMusicUserAgent,
-            'Recent playlists drifted to played songs or another account',
-          );
-        } finally {
-          api.close();
-          await session.close();
-        }
-      },
-  'recent playlists return empty for code -300 with an explicit empty list':
-      () async {
-        final session = await signedSession(MemoryQqVault());
-        final transport = FakeQqAccountTransport()
-          ..reply = (request) async => request.jsonBody!.containsKey('req_1')
+          ..reply = (request) async =>
+              (request.jsonBody!['req_0'] as Map)['method'] ==
+                  'GetRecommendFeed'
               ? accountModuleResponse(request, {
                   'code': -300,
-                  'data': {'geDanList': <Object?>[]},
-                })
-              : accountModuleResponse(request, {
-                  'songlist': [songJson(mid: 'dailyMid1')],
-                });
-        final api = QqAccountApi(
-          sessions: session,
-          transport: transport,
-          coordinator: TestClock().coordinator(),
-        );
-        try {
-          final recent = await api.recentPlaylists();
-          final daily = await api.daily();
-          _check(
-            recent.isEmpty &&
-                daily.single.mid == 'dailyMid1' &&
-                session.account?.id == '42' &&
-                transport.requests.length == 2,
-            'Empty recent history stopped another signed recommendation',
-          );
-        } finally {
-          api.close();
-          await session.close();
-        }
-      },
-  'a failed recent payload leaves other queued recommendations runnable':
-      () async {
-        final session = await signedSession(MemoryQqVault());
-        final transport = FakeQqAccountTransport()
-          ..reply = (request) async => request.jsonBody!.containsKey('req_1')
-              ? accountModuleResponse(request, {
-                  'code': -300,
-                  'data': {
-                    'geDanList': [
-                      {'id': 1, 'name': 'Not an empty list'},
-                    ],
-                  },
                   'msg': 'fixture-server-body',
                 })
               : accountModuleResponse(request, {
@@ -1662,7 +1575,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
         );
         try {
           final results = await Future.wait<Object>([
-            _throws<OnlineException>(api.recentPlaylists),
+            _throws<OnlineException>(api.personalizedPlaylists),
             api.daily(),
           ]);
           final error = results[0] as OnlineException;

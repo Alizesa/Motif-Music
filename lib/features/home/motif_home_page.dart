@@ -258,7 +258,7 @@ class _MotifHomePageState extends State<MotifHomePage>
         title: switch (kind) {
           QqTrackListKind.daily => '每日推荐',
           QqTrackListKind.radio => '猜你喜欢',
-          QqTrackListKind.redHeart => '红心歌单',
+          QqTrackListKind.heartRadar => '红心雷达',
           QqTrackListKind.playlist => playlist!.title,
         },
         kind: kind,
@@ -268,49 +268,6 @@ class _MotifHomePageState extends State<MotifHomePage>
         onDownload: _download,
       ),
     );
-  }
-
-  Future<void> _openRedHeart() async {
-    final home = _home;
-    if (home == null) return;
-    if (home.sessions.account == null) {
-      await _openLogin();
-      return;
-    }
-    if (home.recent.isEmpty) await home.retry('recent');
-    if (!mounted) return;
-    final matches = home.recent
-        .where((playlist) => playlist.title.trim() == '红心歌单')
-        .toList();
-    QqPlaylist? playlist = matches.length == 1 ? matches.single : null;
-    playlist ??= await showModalBottomSheet<QqPlaylist>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Text('从最近播放的歌单中选择红心歌单'),
-            ),
-            if (home.recent.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(home.error('recent') ?? '暂无最近播放歌单。'),
-              ),
-            for (final item in home.recent)
-              ListTile(
-                title: Text(item.title),
-                onTap: () => Navigator.of(context).pop(item),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (playlist != null && mounted) {
-      await _openList(QqTrackListKind.redHeart, playlist: playlist);
-    }
   }
 
   Future<void> _playRecommended(QqRecommendedSong song) async {
@@ -540,7 +497,7 @@ class _MotifHomePageState extends State<MotifHomePage>
         controller: _home,
         onDaily: () => _openList(QqTrackListKind.daily),
         onRadio: () => _openList(QqTrackListKind.radio),
-        onRedHeart: _openRedHeart,
+        onHeartRadar: () => _openList(QqTrackListKind.heartRadar),
         onPlaylist: (playlist) =>
             _openList(QqTrackListKind.playlist, playlist: playlist),
         onSong: _playRecommended,

@@ -166,43 +166,36 @@ List<QqPlaylist> parseQqPersonalizedPlaylists(Map<String, Object?> data) {
   return List.unmodifiable(playlists.values);
 }
 
-List<Object?>? qqRecentPlaylistEntries(Map<String, Object?> responseData) =>
-    _array(_object(responseData['data'])?['geDanList']);
+const qqHeartRadarLimit = 50;
 
-List<QqPlaylist> parseQqRecentPlaylists(Map<String, Object?> responseData) {
-  final values = qqRecentPlaylistEntries(responseData);
-  if (values == null) {
+({List<QqTrack> tracks, bool hasMore}) parseQqHeartRadarPage(
+  Map<String, Object?> data,
+) {
+  final flag = data['HasMore'];
+  final hasMore = switch (flag) {
+    false || 0 || '0' => false,
+    true || 1 || '1' || null => true,
+    _ => throw const OnlineException(OnlineErrorKind.malformedResponse),
+  };
+  // A successful empty protobuf result may omit the repeated field. Never
+  // treat a declared next page with a missing list, or invalid rows, as empty.
+  if (data['VecSongs'] == null && (flag == null || !hasMore)) {
+    return (tracks: const [], hasMore: false);
+  }
+  final rows = _array(data['VecSongs']);
+  if (rows == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
-  final playlists = <(int, int, QqPlaylist)>[];
-  final seen = <String>{};
-  for (final raw in values.take(500)) {
-    final item = _object(raw);
-    if (item == null) continue;
-    final id = '${item['id'] ?? ''}';
-    final title = qqText(item['name']);
-    if (!RegExp(r'^\d{1,20}$').hasMatch(id) ||
-        (int.tryParse(id) ?? 0) <= 0 ||
-        title == null ||
-        !seen.add(id)) {
-      continue;
-    }
-    playlists.add((
-      qqInt(item['index']) ?? 99999,
-      qqInt(item['lastTime']) ?? 0,
-      QqPlaylist(
-        id: id,
-        title: title,
-        count: qqInt(item['num']),
-        artwork: qqAvatar(item['pic'] ?? item['albumPicUrl']),
-      ),
-    ));
+  final songs = <Object?>[];
+  for (final row in rows.take(qqHeartRadarLimit)) {
+    final item = _object(row);
+    final track = _object(item?['Track']) ?? item;
+    songs.add(track?['track_info'] ?? track?['songinfo'] ?? track);
   }
-  playlists.sort((a, b) {
-    final order = a.$1.compareTo(b.$1);
-    return order != 0 ? order : b.$2.compareTo(a.$2);
-  });
-  return List.unmodifiable(playlists.map((value) => value.$3));
+  return (
+    tracks: parseQqTrackList(songs, limit: qqHeartRadarLimit),
+    hasMore: hasMore,
+  );
 }
 
 QqHomeFeed parseQqHomeFeed(Map<String, Object?> data, {required int page}) {

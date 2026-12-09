@@ -249,7 +249,7 @@ void main() {
         },
       ],
     },
-    _ => {'geDanList': <Object?>[]},
+    _ => throw StateError('Unexpected home module: $module'),
   };
   testWidgets(
     'signed-in pull refresh updates cached homepage sections; guest shelves stay hidden after logout',
@@ -266,7 +266,14 @@ void main() {
           return accountModuleResponse(r, homeData(module, n));
         };
         await pumpHome(t, sessions: sessions, auth: auth);
-        expect(counts.length, 4);
+        expect(
+          counts.keys,
+          unorderedEquals([
+            'music.srfDissInfo.DissInfo',
+            'music.recommend.RecommendFeed',
+            'music.playlist.PlaylistSquare',
+          ]),
+        );
         expect(counts.values, everyElement(1));
         expect(find.byTooltip('刷新推荐'), findsNothing);
         expect(find.text('歌曲推荐'), findsOneWidget);
@@ -291,6 +298,89 @@ void main() {
       }, signedIn: true);
     },
   );
+  Future<void> openRadar(WidgetTester t) async {
+    await t.tap(find.byKey(const ValueKey('home-featured-dot-2')));
+    await t.pumpAndSettle();
+    expect(find.text('红心雷达'), findsOneWidget);
+    expect(find.text('50 首'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('home-featured-2')));
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+    'new account opens radar directly; successful empty response needs no playlist picker or retry',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        final calls = <String>[];
+        catalog.reply = (r) async {
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          calls.add(rpc['method'] as String);
+          if (rpc['method'] == 'GetRadarSong') {
+            return accountModuleResponse(r, {'VecSongs': [], 'HasMore': true});
+          }
+          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        expect(calls, isNot(contains('GetPlayRecentlyInfo')));
+        expect(calls, isNot(contains('GetRadarSong')));
+        calls.clear();
+        await openRadar(t);
+        expect(calls, ['GetRadarSong']);
+        expect(find.text('红心雷达'), findsOneWidget);
+        expect(find.text('暂无推荐'), findsOneWidget);
+        for (final label in ['重试', '暂无曲目', '播放全部', '加入队列']) {
+          expect(find.text(label), findsNothing);
+        }
+        expect(engine.openCount, 0);
+      }, signedIn: true);
+    },
+  );
+
+  testWidgets(
+    'radar errors are retryable; successful retry shows only the radar songs',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        final calls = <String>[];
+        catalog.reply = (r) async {
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          calls.add(rpc['method'] as String);
+          if (rpc['method'] == 'GetRadarSong') {
+            if (calls.length == 1) {
+              return accountModuleResponse(r, {}, code: -300);
+            }
+            return accountModuleResponse(r, {
+              'VecSongs': [
+                {'Track': songJson(mid: 'radar1')..['name'] = '雷达推荐曲'},
+              ],
+              'HasMore': 0,
+            });
+          }
+          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        calls.clear();
+        await openRadar(t);
+        expect(find.textContaining('-300'), findsOneWidget);
+        expect(find.text('暂无推荐'), findsNothing);
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
+        expect(calls, ['GetRadarSong', 'GetRadarSong']);
+        expect(find.text('雷达推荐曲'), findsOneWidget);
+        expect(find.text('已加载 1 首'), findsOneWidget);
+        await t.tap(find.text('加入队列'));
+        await t.pumpAndSettle();
+        expect(find.text('已加入 1 首'), findsOneWidget);
+        expect(engine.openCount, 0);
+      }, signedIn: true);
+    },
+  );
+
   testWidgets(
     'guess card opens the collected MusicOne radio list, not just the first five rows',
     (t) async {

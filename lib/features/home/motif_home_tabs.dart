@@ -15,7 +15,7 @@ class MotifHomeTab extends StatelessWidget {
     this.controller,
     this.onDaily,
     this.onRadio,
-    this.onRedHeart,
+    this.onHeartRadar,
     this.onPlaylist,
     this.onSong,
   });
@@ -23,7 +23,7 @@ class MotifHomeTab extends StatelessWidget {
   final QqHomeController? controller;
   final VoidCallback? onDaily;
   final VoidCallback? onRadio;
-  final VoidCallback? onRedHeart;
+  final VoidCallback? onHeartRadar;
   final void Function(QqPlaylist)? onPlaylist;
   final void Function(QqRecommendedSong)? onSong;
 
@@ -47,7 +47,7 @@ class MotifHomeTab extends StatelessWidget {
           controller: home,
           onDaily: onDaily,
           onRadio: onRadio,
-          onRedHeart: onRedHeart,
+          onHeartRadar: onHeartRadar,
         ),
         if (signedIn) ...[
           const SizedBox(height: 24),
@@ -97,12 +97,12 @@ class _FeaturedCarousel extends StatefulWidget {
     this.controller,
     this.onDaily,
     this.onRadio,
-    this.onRedHeart,
+    this.onHeartRadar,
   });
   final QqHomeController? controller;
   final VoidCallback? onDaily;
   final VoidCallback? onRadio;
-  final VoidCallback? onRedHeart;
+  final VoidCallback? onHeartRadar;
   @override
   State<_FeaturedCarousel> createState() => _FeaturedCarouselState();
 }
@@ -113,7 +113,7 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
   static const _cards = [
     ('每日推荐', '30 首', Icons.today_rounded, '每天为你精选'),
     ('猜你喜欢', null, Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
-    ('红心歌单', '50 首', Icons.favorite_rounded, '收藏此刻的心动'),
+    ('红心雷达', null, Icons.favorite_rounded, '根据你的喜好推荐歌曲'),
   ];
   @override
   void dispose() {
@@ -126,7 +126,7 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
     final theme = Theme.of(context);
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
     final loggedIn = widget.controller?.sessions.account != null;
-    final actions = [widget.onDaily, widget.onRadio, widget.onRedHeart];
+    final actions = [widget.onDaily, widget.onRadio, widget.onHeartRadar];
     return Column(
       children: [
         SizedBox(

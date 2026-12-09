@@ -48,7 +48,10 @@ bool validQqMid(String value) => RegExp(r'^[a-zA-Z0-9]{1,64}$').hasMatch(value);
 
 QqTrack parseQqTrack(Object? value) {
   final item = qqObject(value);
-  final mid = qqText(item['songmid']) ?? qqText(item['mid']);
+  final mid =
+      qqText(item['songmid']) ??
+      qqText(item['mid']) ??
+      qqText(item['song_mid']);
   var title =
       qqText(item['songname']) ?? qqText(item['name']) ?? qqText(item['title']);
   if (mid == null || !validQqMid(mid) || title == null) {

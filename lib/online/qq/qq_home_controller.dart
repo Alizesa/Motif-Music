@@ -19,7 +19,6 @@ class QqHomeController extends ChangeNotifier {
         _daily = const [];
         _feed = null;
         _playlists = const [];
-        _recent = const [];
         _loading.clear();
         _errors.clear();
       }
@@ -37,14 +36,12 @@ class QqHomeController extends ChangeNotifier {
   List<QqTrack> _daily = const [];
   QqHomeFeed? _feed;
   List<QqPlaylist> _playlists = const [];
-  List<QqPlaylist> _recent = const [];
   final _loading = <String>{};
   final _errors = <String, String>{};
 
   List<QqTrack> get daily => _daily;
   QqHomeFeed? get feed => _feed;
   List<QqPlaylist> get playlists => _playlists;
-  List<QqPlaylist> get recent => _recent;
   bool loading(String section) => _loading.contains(section);
   String? error(String section) => _errors[section];
 
@@ -85,12 +82,6 @@ class QqHomeController extends ChangeNotifier {
         () => api.personalizedPlaylists(refresh: force),
         (value) => _playlists = value,
       ),
-      _load(
-        'recent',
-        generation,
-        () => api.recentPlaylists(refresh: force),
-        (value) => _recent = value,
-      ),
     ]);
     if (generation == _generation) _refreshing = null;
   }
@@ -116,13 +107,6 @@ class QqHomeController extends ChangeNotifier {
           generation,
           api.personalizedPlaylists,
           (value) => _playlists = value,
-        );
-      case 'recent':
-        await _load(
-          section,
-          generation,
-          api.recentPlaylists,
-          (value) => _recent = value,
         );
     }
   }

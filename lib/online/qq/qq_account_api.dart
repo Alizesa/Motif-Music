@@ -17,9 +17,9 @@ import 'qq_response_parser.dart';
 import 'qq_track.dart';
 import 'qq_request_protocol.dart';
 
-enum _Comm { playback, personalized, playlist, search, web }
+enum _Comm { playback, personalized, playlist, search, web, heartRadar }
 
-enum _ResponseShape { standard, feed, recentPlaylists, radio }
+enum _ResponseShape { standard, feed, radio }
 
 enum _RpcLevel {
   root('顶层'),
@@ -255,6 +255,10 @@ class QqAccountApi {
     _active(snapshot);
     final credential = snapshot.credential!;
     final header = switch (comm) {
+      _Comm.heartRadar => {
+        ...qqPlaybackComm(credential),
+        'uin': credential.accountId,
+      },
       _Comm.personalized => qqPersonalizedComm(credential),
       _Comm.search => qqSearchComm(credential),
       _Comm.web => qqWebComm(credential),
@@ -264,7 +268,7 @@ class QqAccountApi {
       _Comm.personalized || _Comm.web => qqWebUserAgent,
       _Comm.search => qqSearchUserAgent,
       _Comm.playlist => qqPlaylistUserAgent,
-      _Comm.playback => qqMusicUserAgent,
+      _Comm.playback || _Comm.heartRadar => qqMusicUserAgent,
     };
     if (comm == _Comm.playlist) {
       header['ct'] = 19;
@@ -279,9 +283,12 @@ class QqAccountApi {
         QqAccountRequest(
           uri: Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'),
           userAgent: userAgent,
-          origin: comm == _Comm.web || comm == _Comm.personalized
-              ? 'https://y.qq.com'
-              : null,
+          origin: switch (comm) {
+            _Comm.web ||
+            _Comm.personalized ||
+            _Comm.heartRadar => 'https://y.qq.com',
+            _ => null,
+          },
           cookie: sentCookie,
           cancellation: cancellation ?? speculative,
           jsonBody: {
@@ -366,19 +373,16 @@ class QqAccountApi {
         if (other != null) return other;
       }
     }
-    final data = qqObject(sub['data']);
+    // A successful radar RPC may omit the entire empty protobuf payload.
+    // The named module and both its and the top-level result code must exist.
+    final data = comm == _Comm.heartRadar && sub['data'] == null
+        ? const <String, Object?>{}
+        : qqObject(sub['data']);
     for (final field in [
       'code',
       'subcode',
       if (shape == _ResponseShape.feed) 'retcode',
     ]) {
-      // QQ can return -300 for recent playlists with an explicit empty list.
-      if (shape == _ResponseShape.recentPlaylists &&
-          field == 'code' &&
-          qqInt(data[field]) == -300 &&
-          qqRecentPlaylistEntries(data)?.isEmpty == true) {
-        continue;
-      }
       final failure = await _businessFailure(
         data,
         snapshot,
@@ -573,17 +577,43 @@ class QqAccountApi {
     return parseQqPersonalizedPlaylists(data).take(8).toList();
   }
 
-  Future<List<QqPlaylist>> recentPlaylists({bool refresh = false}) async {
-    final data = await _call(
-      'recent-folders',
-      'music.musicasset.PlayRecentlyRead',
-      'GetPlayRecentlyInfo',
-      {'type': 4, 'updateTime': 0, 'requestCnt': 500},
-      requestKey: 'req_1',
-      shape: _ResponseShape.recentPlaylists,
-      refresh: refresh,
-    );
-    return parseQqRecentPlaylists(data);
+  /// Radar belongs to the signed-in account. Its pages overlap; never fill
+  /// missing rows from listening history, favorites or the radio endpoint.
+  Future<List<QqTrack>> heartRadar({
+    required QqSessionSnapshot session,
+    required PcmCancellation cancellation,
+  }) async {
+    final tracks = <String, QqTrack>{};
+    for (var page = 1; page <= 5; page++) {
+      final data = await _call(
+        'heart-radar:$page',
+        'music.recommend.TrackRelationServer',
+        'GetRadarSong',
+        {
+          'Page': page,
+          'ReqType': 0,
+          'FavSongs': <int>[],
+          'EntranceSongs': <int>[],
+        },
+        comm: _Comm.heartRadar,
+        captured: session,
+        cancellation: cancellation,
+      );
+      cancellation.check();
+      _active(session);
+      final result = parseQqHeartRadarPage(data);
+      final before = tracks.length;
+      for (final track in result.tracks) {
+        tracks.putIfAbsent(track.mid, () => track);
+        if (tracks.length == qqHeartRadarLimit) break;
+      }
+      if (!result.hasMore ||
+          tracks.length == before ||
+          tracks.length == qqHeartRadarLimit) {
+        break;
+      }
+    }
+    return List.unmodifiable(tracks.values);
   }
 
   Future<QqHomeFeed> homeFeed({
