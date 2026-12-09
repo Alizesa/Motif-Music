@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../../audio/controlled_pcm.dart';
+import '../lx_media_type.dart';
 
 // This is the only asset authorised by the in-app fixture. General script
 // grants, redirects and other media formats belong to later integration.
@@ -207,11 +208,9 @@ final class FixtureWave implements ControlledPcmInput {
     throw const FixtureMediaException(FixtureMediaFailure.range);
   }
   final type = single('content-type')?.split(';').first.trim().toLowerCase();
-  if (!const {
-    'audio/wav',
-    'audio/x-wav',
-    'application/octet-stream',
-  }.contains(type)) {
+  final declared = lxDeclaredMediaType(type);
+  if (declared != LxDeclaredMediaType.wave &&
+      declared != LxDeclaredMediaType.binary) {
     throw const FixtureMediaException(FixtureMediaFailure.format);
   }
   return (size: size, tag: sequential ? null : tag);

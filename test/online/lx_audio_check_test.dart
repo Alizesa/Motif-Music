@@ -68,6 +68,45 @@ void main() {
       throwsA(isA<LxAudioCheckFailure>()),
     );
   });
+  test(
+    'supported MIME aliases still require actual compatible MP3/FLAC/PCM bytes',
+    () async {
+      for (final (type, bytes, codec, ms) in [
+        ('audio/x-mpeg', mp3Fixture(), 'mp3', 12000),
+        ('audio/x-mp3', mp3Fixture(), 'mp3', 12000),
+        ('audio/x-flac', flacFixture(), 'flac', 12000),
+        (
+          'audio/vnd.wave',
+          WaveFixtureTransport().bytes,
+          'wav',
+          (WaveFixtureTransport().bytes.length - 44) * 1000 ~/ 32000,
+        ),
+      ]) {
+        final wire = _WithType(EncodedFixtureTransport(bytes), type);
+        (await openLxAudio(
+          wire,
+          PcmCancellation(),
+          check: LxAudioCheck(ms, expectedCodec: codec),
+        )).close();
+      }
+      await expectLater(
+        openLxAudio(
+          _WithType(EncodedFixtureTransport(Uint8List(512)), 'audio/x-mpeg'),
+          PcmCancellation(),
+          check: const LxAudioCheck(12000),
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      await expectLater(
+        openLxAudio(
+          _WithType(EncodedFixtureTransport(mp3Fixture()), 'text/html'),
+          PcmCancellation(),
+          check: const LxAudioCheck(12000),
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    },
+  );
   for (final marker in ['Xing', 'Info', 'VBRI']) {
     test(
       '$marker frame count controls duration and impossible byte claims are rejected',
@@ -146,4 +185,26 @@ void main() {
       expect(transport.readers.single.closed, isTrue);
     },
   );
+}
+
+class _WithType implements FixtureRangeTransport {
+  _WithType(this.transport, this.type);
+  final EncodedFixtureTransport transport;
+  final String type;
+  @override
+  Future<FixtureRangeResponse> open(
+    int offset,
+    String? validator,
+    PcmCancellation cancellation,
+  ) async {
+    final r = await transport.open(offset, validator, cancellation);
+    return FixtureRangeResponse(
+      status: r.status,
+      headers: {
+        ...r.headers,
+        'content-type': [type],
+      },
+      body: r.body,
+    );
+  }
 }

@@ -120,6 +120,11 @@ enum DiagnosticField {
   rangeEnd,
   rangeTotal,
   probeBytes,
+  audioOffset,
+  timingHeader,
+  timingIssue,
+  declaredFrames,
+  declaredBytes,
 }
 
 enum DiagnosticOperation { playback, download, preload, catalog }

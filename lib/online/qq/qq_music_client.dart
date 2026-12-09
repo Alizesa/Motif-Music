@@ -451,6 +451,11 @@ class QqMusicClient
           DiagnosticField.rangeTotal: inspection.rangeTotal,
           DiagnosticField.signature: inspection.signature,
           DiagnosticField.probeBytes: inspection.probeBytes,
+          DiagnosticField.audioOffset: inspection.audioOffset,
+          DiagnosticField.timingHeader: inspection.timingHeader,
+          DiagnosticField.timingIssue: inspection.timingIssue,
+          DiagnosticField.declaredFrames: inspection.declaredFrames,
+          DiagnosticField.declaredBytes: inspection.declaredBytes,
           DiagnosticField.readError: inspection.readIssue,
           ...diagnosticFailure(error),
         });

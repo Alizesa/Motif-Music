@@ -8,6 +8,7 @@ import '../domain/online_error.dart';
 import 'lx_audio_check.dart';
 import 'lx_flac_integrity.dart';
 import 'lx_media_inspection.dart';
+import 'lx_media_type.dart';
 import 'lx_preload_budget.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
@@ -45,6 +46,7 @@ Future<ControlledAudioInput> openLxAudio(
     );
     final magic = await _audioMagic(probe);
     inspection?.observeSignature(magic);
+    inspection?.audioOffset = probe.offset - magic.length;
     Sink<Uint8List> Function()? completion;
     if (_text(magic) == 'RIFF') {
       inspection?.stage = LxMediaProbeStage.waveHeader;
@@ -411,67 +413,109 @@ Future<Uint8List> _checkMp3(
   final side = first.version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
   int? frames;
   int? declaredBytes;
-  var hasXing = false;
+  Mp3TimingHeader? tag;
+  Never invalid(Mp3TimingIssue why) {
+    probe.inspection?.timingIssue = why;
+    throw _formatError;
+  }
+
   for (final at in {4 + side, if (prefix[1] & 1 == 0) 6 + side}) {
-    if (at + 8 > data.lengthInBytes ||
-        !const {0x58696e67, 0x496e666f}.contains(data.getUint32(at))) {
-      continue;
-    }
-    hasXing = true;
+    if (at + 8 > data.lengthInBytes) continue;
+    tag = switch (data.getUint32(at)) {
+      0x58696e67 => Mp3TimingHeader.xing,
+      0x496e666f => Mp3TimingHeader.info,
+      _ => null,
+    };
+    if (tag == null) continue;
+    probe.inspection?.timingHeader = tag;
     final flags = data.getUint32(at + 4);
     var field = at + 8;
     if (flags & 1 != 0) {
-      if (field + 4 > data.lengthInBytes) throw _formatError;
+      if (field + 4 > data.lengthInBytes) invalid(Mp3TimingIssue.headerFields);
       frames = data.getUint32(field);
       field += 4;
     }
     if (flags & 2 != 0) {
-      if (field + 4 > data.lengthInBytes) throw _formatError;
+      if (field + 4 > data.lengthInBytes) invalid(Mp3TimingIssue.headerFields);
       declaredBytes = data.getUint32(field);
     }
     break;
   }
-  if (!hasXing && first.size >= 54 && data.getUint32(36) == 0x56425249) {
+  if (tag == null && first.size >= 54 && data.getUint32(36) == 0x56425249) {
+    tag = Mp3TimingHeader.vbri;
+    probe.inspection?.timingHeader = tag;
     frames = data.getUint32(50);
     declaredBytes = data.getUint32(46);
   }
-  if ((frames != null && frames < 4) ||
-      (declaredBytes != null &&
-          (declaredBytes <= 0 || declaredBytes > audioBytes))) {
-    throw _formatError;
+  probe.inspection
+    ?..declaredFrames = frames
+    ..declaredBytes = declaredBytes;
+  final unsetSize = declaredBytes == 0;
+  if (frames == 0) frames = null;
+  if (declaredBytes == 0) declaredBytes = null;
+  if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
+  // Some timing headers count the whole file rather than just MPEG frames.
+  // Only consider the EXACT prefix the reader has already verified as ID3.
+  final id3Bytes = probe.offset - prefix.length;
+  final includesId3 = id3Bytes > 0 && declaredBytes == audioBytes + id3Bytes;
+  if (declaredBytes != null && declaredBytes > audioBytes && !includesId3) {
+    invalid(Mp3TimingIssue.byteCount);
   }
   final parts = BytesBuilder()..add(prefix);
-  var constant = first.kbps == next.kbps;
+  // The Info/Xing carrier can use a different bitrate from the audio frames.
+  final audioFrame = tag == null ? first : next;
+  var constant = audioFrame.kbps == next.kbps;
   var sampled = 2;
   for (var n = 2; n < 8 && parts.length + next.size <= audioBytes; n++) {
     final bytes = await probe.read(next.size);
-    next = _Mp3Frame.parse(bytes.sublist(bytes.length - 4));
-    if (next.rate != first.rate || next.version != first.version) {
-      throw _formatError;
+    try {
+      next = _Mp3Frame.parse(bytes.sublist(bytes.length - 4));
+    } on FixtureMediaException {
+      invalid(Mp3TimingIssue.frameHeader);
     }
-    constant = constant && next.kbps == first.kbps;
+    if (next.rate != first.rate || next.version != first.version) {
+      invalid(Mp3TimingIssue.frameSequence);
+    }
+    constant = constant && next.kbps == audioFrame.kbps;
     parts.add(bytes);
     sampled++;
   }
   if (sampled < 4 || parts.length + next.size - 4 > audioBytes) {
-    throw _formatError;
+    invalid(Mp3TimingIssue.payloadBounds);
+  }
+  if (includesId3 || (unsetSize && frames != null)) {
+    // Don't turn a contradictory size into acceptance of a truncated VBR.
+    // Require corroborating CBR frames and a payload compatible with their
+    // count at that bitrate, allowing exactly one padding byte per frame.
+    if (!constant ||
+        frames == null ||
+        !_fitsCbrCount(audioBytes - first.size, frames, audioFrame)) {
+      invalid(Mp3TimingIssue.countSizeMismatch);
+    }
   }
   if (frames == null && !constant) {
     throw const LxAudioCheckFailure(LxAudioCheckIssue.unknownVbrDuration);
   }
-  final payload = declaredBytes ?? audioBytes;
-  if (payload < parts.length + next.size - 4) throw _formatError;
+  final payload = includesId3 ? audioBytes : (declaredBytes ?? audioBytes);
+  if (payload < parts.length + next.size - 4) {
+    invalid(Mp3TimingIssue.payloadBounds);
+  }
   final ms = frames == null
-      ? payload * 8 / first.kbps
+      ? (payload - (tag == null ? 0 : first.size)) * 8 / audioFrame.kbps
       : frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
-  final bps = frames == null ? first.kbps * 1000.0 : payload * 8000 / ms;
-  // An advertised VBR frame count cannot describe more audio than the
-  // payload could encode even at the lowest supported MPEG bitrate.
-  if (frames != null && bps < (first.version == 3 ? 32000 : 8000) * 0.98) {
-    throw _formatError;
+  final bps = frames == null ? audioFrame.kbps * 1000.0 : payload * 8000 / ms;
+  if (frames != null && bps < (first.version == 3 ? 32000 : 8000) * .98) {
+    invalid(Mp3TimingIssue.frameDensity);
   }
   check.verify('mp3', ms, bitRate: bps);
   return parts.takeBytes();
+}
+
+bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
+  final base = (frame.version == 3 ? 144000 : 72000) * frame.kbps ~/ frame.rate;
+  // Encoders may include or exclude the timing header in the frame count.
+  bool fits(int count) => bytes >= count * base && bytes <= count * (base + 1);
+  return fits(frames) || fits(frames - 1);
 }
 
 ({int size, String? tag, bool ranges}) _envelope(
@@ -489,25 +533,21 @@ Future<Uint8List> _checkMp3(
 
   final encoding = single('content-encoding');
   final type = single('content-type')?.split(';').first.trim().toLowerCase();
-  inspection?.observeType(type);
+  final declaredType = lxDeclaredMediaType(type);
+  inspection?.contentType = declaredType;
   inspection?.stage = LxMediaProbeStage.encoding;
   if ((encoding != null && encoding != 'identity') ||
       single('transfer-encoding') != null) {
     throw _formatError;
   }
   inspection?.stage = LxMediaProbeStage.contentType;
-  if (type != null &&
-      !const {
-        'audio/mpeg',
-        'audio/mp3',
-        'audio/flac',
-        'audio/x-flac',
-        'audio/wav',
-        'audio/wave',
-        'audio/x-wav',
-        'application/octet-stream',
-        'binary/octet-stream',
-      }.contains(type)) {
+  if (!const {
+    LxDeclaredMediaType.missing,
+    LxDeclaredMediaType.mpeg,
+    LxDeclaredMediaType.flac,
+    LxDeclaredMediaType.wave,
+    LxDeclaredMediaType.binary,
+  }.contains(declaredType)) {
     throw _formatError;
   }
   inspection?.stage = LxMediaProbeStage.contentLength;
