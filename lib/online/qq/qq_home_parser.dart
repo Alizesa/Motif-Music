@@ -118,13 +118,14 @@ List<QqTrack> _parseTrackList(
     final item = _object(raw);
     if (item == null) continue;
     try {
+      final row = _object(item['track']) ?? _object(item['Track']) ?? item;
       final track = parseQqTrack(
-        _object(item['track']) ??
-            _object(item['Track']) ??
-            _object(item['songInfo']) ??
-            _object(item['song']) ??
-            _object(item['data']) ??
-            item,
+        _object(row['songInfo']) ??
+            _object(row['track_info']) ??
+            _object(row['songinfo']) ??
+            _object(row['song']) ??
+            _object(row['data']) ??
+            row,
       );
       tracks.putIfAbsent(radio ? track.mid : track.identity, () => track);
       if (tracks.length == limit) break;
@@ -139,34 +140,85 @@ List<QqTrack> _parseTrackList(
 }
 
 const qqHeartRadarLimit = 50;
+const qqRecentPlaylistLimit = 500;
 
-({List<QqTrack> tracks, bool hasMore}) parseQqHeartRadarPage(
-  Map<String, Object?> data,
-) {
-  final flag = data['HasMore'];
-  final hasMore = switch (flag) {
-    false || 0 || '0' => false,
-    true || 1 || '1' || null => true,
-    _ => throw const OnlineException(OnlineErrorKind.malformedResponse),
-  };
-  // A successful empty protobuf result may omit the repeated field. Never
-  // treat a declared next page with a missing list, or invalid rows, as empty.
-  if (data['VecSongs'] == null && (flag == null || !hasMore)) {
-    return (tracks: const [], hasMore: false);
+List<Object?>? qqRecentPlaylistEntries(Map<String, Object?> data) =>
+    _array(_object(data['data'])?['geDanList'] ?? data['geDanList']);
+
+/// Only retain the locator for the fixed radar playlist, never publish the history.
+({int dissId, int dirId})? findQqHeartRadarPlaylist(Map<String, Object?> data) {
+  final entries = qqRecentPlaylistEntries(data);
+  if (entries == null) {
+    throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
-  final rows = _array(data['VecSongs']);
+  ({int dissId, int dirId})? best;
+  var bestExact = false, invalidMatch = false;
+  var bestIndex = 0, bestTime = 0;
+  for (final raw in entries.take(qqRecentPlaylistLimit)) {
+    final item = _object(raw);
+    if (item == null) continue;
+    final name = (_feedText(item['name']) ?? '')
+        .replaceAll(_spaces, '')
+        .replaceAll('紅', '红')
+        .replaceAll('達', '达');
+    if (!name.contains('红心雷达')) continue;
+    final id = _positivePlaylistId(item['id']);
+    final dir = _positivePlaylistId(item['dirid'] ?? item['dirId']);
+    if (dir == 201 || dir == 202) continue; // Favorites or Daily, never Radar.
+    if (id == 0 && dir == 0) {
+      invalidMatch = true;
+      continue;
+    }
+    // Prefer the canonical title over decorated copies. Within each group
+    // use LX's history order: lowest index, then most recent play time.
+    final exact = name == '红心雷达';
+    final index = qqInt(item['index']) ?? 0x1fffffffffffff;
+    final time = qqInt(item['lastTime'] ?? item['last_time']) ?? 0;
+    if (best == null ||
+        exact && !bestExact ||
+        exact == bestExact &&
+            (index < bestIndex || index == bestIndex && time > bestTime)) {
+      best = dir > 0 ? (dissId: 0, dirId: dir) : (dissId: id, dirId: 0);
+      bestExact = exact;
+      bestIndex = index;
+      bestTime = time;
+    }
+  }
+  if (best == null && invalidMatch) {
+    throw const OnlineException(OnlineErrorKind.malformedResponse);
+  }
+  return best;
+}
+
+QqPlaylistPage parseQqPlaylistPage(
+  Map<String, Object?> data, {
+  required int offset,
+  required int size,
+}) {
+  final rows = _array(data['songlist']);
   if (rows == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
-  final songs = <Object?>[];
-  for (final row in rows.take(qqHeartRadarLimit)) {
-    final item = _object(row);
-    final track = _object(item?['Track']) ?? item;
-    songs.add(track?['track_info'] ?? track?['songinfo'] ?? track);
-  }
-  return (
-    tracks: parseQqTrackList(songs, limit: qqHeartRadarLimit),
-    hasMore: hasMore,
+  final tracks = parseQqTrackList(rows, limit: size);
+  final nextOffset = offset + rows.length.clamp(0, size);
+  final total = qqInt(data['total_song_num']);
+  final explicit = switch (data['hasmore']) {
+    true => 1,
+    false => 0,
+    final value => qqInt(value),
+  };
+  return QqPlaylistPage(
+    tracks: tracks,
+    offset: offset,
+    nextOffset: nextOffset,
+    total: total,
+    hasMore:
+        rows.isNotEmpty &&
+        (explicit != null
+            ? explicit != 0
+            : total != null
+            ? nextOffset < total
+            : rows.length >= size),
   );
 }
 

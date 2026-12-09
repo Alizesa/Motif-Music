@@ -76,11 +76,15 @@ class QqPlaylistPage {
   QqPlaylistPage({
     required List<QqTrack> tracks,
     required this.offset,
+    required this.nextOffset,
     required this.hasMore,
     this.total,
   }) : tracks = List.unmodifiable(tracks);
   final List<QqTrack> tracks;
   final int offset;
+
+  /// Cursor after consumed server rows, including duplicates or unusable rows.
+  final int nextOffset;
   final bool hasMore;
   final int? total;
 }

@@ -17,9 +17,9 @@ import 'qq_response_parser.dart';
 import 'qq_track.dart';
 import 'qq_request_protocol.dart';
 
-enum _Comm { playback, personalized, playlist, search, web, heartRadar }
+enum _Comm { playback, personalized, playlist, search, web, signedApp }
 
-enum _ResponseShape { standard, feed, radio }
+enum _ResponseShape { standard, feed, radio, recentPlaylists }
 
 enum _RpcLevel {
   root('顶层'),
@@ -255,7 +255,7 @@ class QqAccountApi {
     _active(snapshot);
     final credential = snapshot.credential!;
     final header = switch (comm) {
-      _Comm.heartRadar => {
+      _Comm.signedApp => {
         ...qqPlaybackComm(credential),
         'uin': credential.accountId,
       },
@@ -268,7 +268,7 @@ class QqAccountApi {
       _Comm.personalized || _Comm.web => qqWebUserAgent,
       _Comm.search => qqSearchUserAgent,
       _Comm.playlist => qqPlaylistUserAgent,
-      _Comm.playback || _Comm.heartRadar => qqMusicUserAgent,
+      _Comm.playback || _Comm.signedApp => qqMusicUserAgent,
     };
     if (comm == _Comm.playlist) {
       header['ct'] = 19;
@@ -286,7 +286,7 @@ class QqAccountApi {
           origin: switch (comm) {
             _Comm.web ||
             _Comm.personalized ||
-            _Comm.heartRadar => 'https://y.qq.com',
+            _Comm.signedApp => 'https://y.qq.com',
             _ => null,
           },
           cookie: sentCookie,
@@ -373,16 +373,20 @@ class QqAccountApi {
         if (other != null) return other;
       }
     }
-    // A successful radar RPC may omit the entire empty protobuf payload.
-    // The named module and both its and the top-level result code must exist.
-    final data = comm == _Comm.heartRadar && sub['data'] == null
-        ? const <String, Object?>{}
-        : qqObject(sub['data']);
+    final data = qqObject(sub['data']);
     for (final field in [
       'code',
       'subcode',
       if (shape == _ResponseShape.feed) 'retcode',
     ]) {
+      // For accounts with no history QQ can return payload -300 *and* an
+      // explicit empty list. Never swallow a module failure or an unknown shape.
+      if (shape == _ResponseShape.recentPlaylists &&
+          field == 'code' &&
+          qqInt(data[field]) == -300 &&
+          qqRecentPlaylistEntries(data)?.isEmpty == true) {
+        continue;
+      }
       final failure = await _businessFailure(
         data,
         snapshot,
@@ -560,41 +564,45 @@ class QqAccountApi {
     return List.unmodifiable(tracks.values);
   }
 
-  /// Radar belongs to the signed-in account. Its pages overlap; never fill
-  /// missing rows from listening history, favorites or the radio endpoint.
+  /// Heart Radar is a fixed playlist in the account's recent playlists, not
+  /// the changing TrackRelation radio stream. Never substitute a different list.
   Future<List<QqTrack>> heartRadar({
     required QqSessionSnapshot session,
     required PcmCancellation cancellation,
   }) async {
+    final recent = await _call(
+      'recent-radar',
+      'music.musicasset.PlayRecentlyRead',
+      'GetPlayRecentlyInfo',
+      {'type': 4, 'updateTime': 0, 'requestCnt': qqRecentPlaylistLimit},
+      comm: _Comm.signedApp,
+      shape: _ResponseShape.recentPlaylists,
+      captured: session,
+      cancellation: cancellation,
+    );
+    cancellation.check();
+    _active(session);
+    final target = findQqHeartRadarPlaylist(recent);
+    if (target == null) return const [];
     final tracks = <String, QqTrack>{};
-    for (var page = 1; page <= 5; page++) {
-      final data = await _call(
-        'heart-radar:$page',
-        'music.recommend.TrackRelationServer',
-        'GetRadarSong',
-        {
-          'Page': page,
-          'ReqType': 0,
-          'FavSongs': <int>[],
-          'EntranceSongs': <int>[],
-        },
-        comm: _Comm.heartRadar,
-        captured: session,
+    for (var offset = 0; offset < qqHeartRadarLimit;) {
+      final page = await _playlistPage(
+        dissId: target.dissId,
+        dirId: target.dirId,
+        offset: offset,
+        size: qqHeartRadarLimit - offset,
+        comm: _Comm.signedApp,
+        session: session,
         cancellation: cancellation,
       );
       cancellation.check();
       _active(session);
-      final result = parseQqHeartRadarPage(data);
       final before = tracks.length;
-      for (final track in result.tracks) {
+      for (final track in page.tracks) {
         tracks.putIfAbsent(track.mid, () => track);
-        if (tracks.length == qqHeartRadarLimit) break;
       }
-      if (!result.hasMore ||
-          tracks.length == before ||
-          tracks.length == qqHeartRadarLimit) {
-        break;
-      }
+      if (!page.hasMore || tracks.length == before) break;
+      offset = page.nextOffset;
     }
     return List.unmodifiable(tracks.values);
   }
@@ -655,20 +663,35 @@ class QqAccountApi {
     int offset = 0,
     int size = 50,
   }) async {
-    if (offset < 0 ||
-        offset > 10000 ||
-        size < 1 ||
-        size > 100 ||
-        (int.tryParse(playlist.id) ?? 0) <= 0) {
+    final id = int.tryParse(playlist.id) ?? 0;
+    if (id <= 0 || offset < 0 || offset > 10000 || size < 1 || size > 100) {
       throw ArgumentError('Invalid playlist page');
     }
+    return _playlistPage(
+      dissId: id,
+      dirId: 0,
+      offset: offset,
+      size: size,
+      comm: _Comm.playlist,
+    );
+  }
+
+  Future<QqPlaylistPage> _playlistPage({
+    required int dissId,
+    required int dirId,
+    required int offset,
+    required int size,
+    required _Comm comm,
+    QqSessionSnapshot? session,
+    PcmCancellation? cancellation,
+  }) async {
     final data = await _call(
-      'playlist:${playlist.id}:$offset:$size',
+      'playlist:$dissId:$dirId:$offset:$size',
       'music.srfDissInfo.DissInfo',
       'CgiGetDiss',
       {
-        'disstid': int.parse(playlist.id),
-        'dirid': 0,
+        'disstid': dissId,
+        'dirid': dirId,
         'song_begin': offset,
         'song_num': size,
         'tag': true,
@@ -677,25 +700,11 @@ class QqAccountApi {
         'onlysonglist': false,
       },
       requestKey: 'playlist',
-      comm: _Comm.playlist,
+      comm: comm,
+      captured: session,
+      cancellation: cancellation,
     );
-    final raw = data['songlist'];
-    final tracks = parseQqTrackList(raw, limit: size);
-    final total = qqInt(data['total_song_num']);
-    final explicit = qqInt(data['hasmore']);
-    return QqPlaylistPage(
-      tracks: tracks,
-      offset: offset,
-      total: total,
-      hasMore:
-          raw is List &&
-          raw.isNotEmpty &&
-          (explicit != null
-              ? explicit != 0
-              : total != null
-              ? offset + raw.length < total
-              : raw.length >= size),
-    );
+    return parseQqPlaylistPage(data, offset: offset, size: size);
   }
 
   Future<QqTrack> songDetail(QqRecommendedSong reference) async {

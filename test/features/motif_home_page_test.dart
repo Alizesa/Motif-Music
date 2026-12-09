@@ -551,8 +551,11 @@ void main() {
               r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
                   as Map;
           calls.add(rpc['method'] as String);
-          if (rpc['method'] == 'GetRadarSong') {
-            return accountModuleResponse(r, {'VecSongs': [], 'HasMore': true});
+          if (rpc['method'] == 'GetPlayRecentlyInfo') {
+            return accountModuleResponse(r, {
+              'code': -300,
+              'data': {'geDanList': []},
+            });
           }
           return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
         };
@@ -561,7 +564,7 @@ void main() {
         expect(calls, isNot(contains('GetRadarSong')));
         calls.clear();
         await openRadar(t);
-        expect(calls, ['GetRadarSong']);
+        expect(calls, ['GetPlayRecentlyInfo']);
         expect(find.text('红心雷达'), findsOneWidget);
         expect(find.text('暂无推荐'), findsOneWidget);
         for (final label in ['重试', '暂无曲目', '播放全部', '加入队列']) {
@@ -583,15 +586,19 @@ void main() {
               r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
                   as Map;
           calls.add(rpc['method'] as String);
-          if (rpc['method'] == 'GetRadarSong') {
+          if (rpc['method'] == 'GetPlayRecentlyInfo') {
             if (calls.length == 1) {
               return accountModuleResponse(r, {}, code: -300);
             }
             return accountModuleResponse(r, {
-              'VecSongs': [
-                {'Track': songJson(mid: 'radar1')..['name'] = '雷达推荐曲'},
+              'geDanList': [
+                {'id': 737, 'name': '红心雷达'},
               ],
-              'HasMore': 0,
+            });
+          }
+          if ((rpc['param'] as Map)['disstid'] == 737) {
+            return accountModuleResponse(r, {
+              'songlist': [songJson(mid: 'radar1')..['name'] = '雷达推荐曲'],
             });
           }
           return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
@@ -603,7 +610,11 @@ void main() {
         expect(find.text('暂无推荐'), findsNothing);
         await t.tap(find.text('重试'));
         await t.pumpAndSettle();
-        expect(calls, ['GetRadarSong', 'GetRadarSong']);
+        expect(calls, [
+          'GetPlayRecentlyInfo',
+          'GetPlayRecentlyInfo',
+          'CgiGetDiss',
+        ]);
         expect(find.text('雷达推荐曲'), findsOneWidget);
         expect(find.text('已加载 1 首'), findsOneWidget);
         await t.tap(find.text('加入队列'));
