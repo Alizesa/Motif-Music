@@ -143,6 +143,39 @@ void main() {
     ]);
     expect(home.feed!.shelves.first.pages.first.first.title, 'First song');
   });
+  test('CDN playlist covers use HTTPS without losing the path or query; invalid covers remain absent', () {
+    for (final (wire, expected) in <(Object?, String?)>[
+      (
+        ' HTTP://qpic.y.qq.com:80/music_cover/a%2Fb/300?n=1 ',
+        'https://qpic.y.qq.com/music_cover/a%2Fb/300?n=1',
+      ),
+      ('  //y.gtimg.cn/cover.jpg ', 'https://y.gtimg.cn/cover.jpg'),
+      (
+        'https://music-file.y.qq.com/a?n=2&size=300',
+        'https://music-file.y.qq.com/a?n=2&size=300',
+      ),
+      ('file:///cover.jpg', null),
+      ('data:image/png;base64,00', null),
+      ('http://user:pwd@qpic.y.qq.com/cover', null),
+      ('http://qpic.y.qq.com/a#fragment', null),
+      ('/relative.jpg', null),
+      ('', null),
+      (null, null),
+    ]) {
+      final feed = parseQqHomeFeed({
+        'v_shelf': [
+          shelf('folder', [
+            {...folder(1), 'cover': wire},
+          ]),
+        ],
+      }, page: 1);
+      expect(
+        feed.playlists.single.artwork?.toString(),
+        expected,
+        reason: '$wire',
+      );
+    }
+  });
   test('only real feed playlist targets survive, even if a playlist includes song previews', () {
     final parsed = parseQqHomeFeed({
       'v_shelf': [
@@ -205,7 +238,7 @@ void main() {
       expect(home.feed!.hasMore, isFalse);
     },
   );
-  test('three sparse pages are enough; explicit more continues the cursor, refresh resets it', () async {
+  test('three sparse pages end the home feed; retry is not a load-more action and refresh starts over', () async {
     feedResponse = (r) async => accountModuleResponse(r, {
       'v_shelf': [
         shelf('p${pageOf(r)}', [folder(pageOf(r))]),
@@ -213,10 +246,11 @@ void main() {
     });
     await home.initialize();
     expect(feedCalls().map(pageOf), [1, 2, 3]);
-    await home.moreFeed();
-    expect(home.playlists.map((p) => p.id), ['1', '2', '3', '4']);
+    await home.retry('feed');
+    expect(home.feed!.hasMore, isFalse);
+    expect(home.playlists.map((p) => p.id), ['1', '2', '3']);
     await home.refresh(force: true);
-    expect(feedCalls().map(pageOf), [1, 2, 3, 4, 1, 2, 3]);
+    expect(feedCalls().map(pageOf), [1, 2, 3, 1, 2, 3]);
     expect(home.playlists.map((p) => p.id), ['1', '2', '3']);
   });
   test('a refused later page preserves the last successful cursor and partial results for retry', () async {
@@ -274,12 +308,15 @@ void main() {
     expect(home.error('feed'), isNotNull);
     expect(home.playlists, isEmpty);
   });
-  test('refresh cancels an older manual append and never publishes its stale playlist', () async {
+  test('refresh cancels a retry from the old feed and never publishes its stale playlist', () async {
     final started = Completer<void>(), pending = Completer<QqAccountResponse>();
     var version = 1;
     feedResponse = (r) async {
       final page = pageOf(r);
-      if (page == 4) {
+      if (version == 1 && page == 2) {
+        if (feedCalls().length == 2) {
+          return accountModuleResponse(r, {'retcode': -300});
+        }
         started.complete();
         return pending.future;
       }
@@ -290,12 +327,12 @@ void main() {
       });
     };
     await home.initialize();
-    final append = home.moreFeed();
+    final retry = home.retry('feed');
     await started.future;
     final old = feedCalls().last;
     version = 2;
     final refresh = home.refresh(force: true);
-    await append;
+    await retry;
     expect(old.cancellation!.cancelled, isTrue);
     pending.complete(
       accountModuleResponse(old, {
@@ -305,7 +342,7 @@ void main() {
       }),
     );
     await refresh;
-    expect(feedCalls().map(pageOf), [1, 2, 3, 4, 1, 2, 3]);
+    expect(feedCalls().map(pageOf), [1, 2, 2, 1, 2, 3]);
     expect(home.playlists.map((p) => p.id), ['21', '22', '23']);
   });
   test(

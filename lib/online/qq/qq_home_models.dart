@@ -49,7 +49,7 @@ class QqSongShelf {
 
 class QqHomeFeed {
   static const playlistLimit = 8;
-  static const maxPages = 10;
+  static const maxPages = 3;
 
   QqHomeFeed({
     required List<QqSongShelf> shelves,

@@ -297,6 +297,7 @@ void main() {
         await t.dragFrom(const Offset(90, 475), const Offset(0, -520));
         await t.pumpAndSettle();
         expect(find.text('推荐清单 2'), findsOneWidget);
+        expect(find.text('更多推荐'), findsNothing);
         await sessions.logout();
         await t.pumpAndSettle();
         expect(find.text('歌曲推荐'), findsNothing);
@@ -311,6 +312,24 @@ void main() {
     (t) async {
       setPhoneView(t, const Size(390, 844));
       await withSearchAccount(t, (sessions, auth, catalog) async {
+        // Seed only the normalized CDN image. A dropped or unnormalized URI
+        // must paint the placeholder rather than the fixture's decoded pixels.
+        const cover = 'https://qpic.y.qq.com/music_cover/card/300?n=1';
+        final coverKey = await const ResizeImage(
+          NetworkImage(cover),
+          width: 256,
+        ).obtainKey(ImageConfiguration.empty);
+        final pixels = (await t.runAsync(
+          () => createTestImage(width: 12, height: 12, cache: false),
+        ))!;
+        final cache = PaintingBinding.instance.imageCache;
+        cache.putIfAbsent(
+          coverKey,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: pixels)),
+          ),
+        );
+        addTearDown(() => cache.evict(coverKey));
         final calls = <String>[];
         int? openedId;
         catalog.reply = (r) async {
@@ -355,6 +374,8 @@ void main() {
                           'jumptype': 10014,
                           'id': '776',
                           'title': '专属的歌单',
+                          'cover':
+                              'http://qpic.y.qq.com/music_cover/card/300?n=1',
                           'miscellany': {'rcmd_reason': '因为你常听'},
                         },
                       ],
@@ -375,6 +396,14 @@ void main() {
         );
         await t.pumpAndSettle();
         expect(find.text('因为你常听'), findsOneWidget);
+        final card = find.ancestor(
+          of: find.text('专属的歌单'),
+          matching: find.byType(Card),
+        );
+        final painted = t.widget<RawImage>(
+          find.descendant(of: card, matching: find.byType(RawImage)),
+        );
+        expect(painted.image?.width, 12);
         await t.tap(find.text('专属的歌单'));
         await t.pumpAndSettle();
         expect(openedId, 776);
@@ -414,6 +443,90 @@ void main() {
         expect(find.text('重试'), findsNothing);
         expect(find.text('暂无推荐歌单'), findsOneWidget);
         expect(pages, 2);
+      }, signedIn: true);
+    },
+  );
+
+  testWidgets(
+    'vertical round trips preserve the selected featured card and indicator',
+    (t) async {
+      setPhoneView(t, const Size(390, 800));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        catalog.reply = (r) async {
+          final module = (r.jsonBody!['req_0'] as Map)['module'] as String;
+          final data = homeData(module, 1);
+          if (data['v_shelf'] case final List shelves) {
+            for (var i = 0; i < 8; i++) {
+              shelves.add({
+                'id': 'songs$i',
+                'title': 'Shelf $i',
+                'v_niche': [
+                  {
+                    'v_card': [
+                      {'id': i + 1, 'type': 200, 'title': 'Song $i'},
+                    ],
+                  },
+                ],
+              });
+            }
+          }
+          return accountModuleResponse(r, data);
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        final carousel = find.byKey(const Key('home-featured-carousel'));
+        final page = t
+            .state<ScrollableState>(
+              find.descendant(
+                of: find.byKey(const PageStorageKey('home-scroll')),
+                matching: find.byWidgetPredicate(
+                  (w) =>
+                      w is Scrollable && w.axisDirection == AxisDirection.down,
+                ),
+              ),
+            )
+            .position;
+        final calls = catalog.requests.length;
+        final featuredController = t.widget<PageView>(carousel).controller;
+        for (final index in [0, 1, 2]) {
+          if (index != 0) {
+            await t.drag(carousel, const Offset(-300, 0));
+            await t.pumpAndSettle();
+          }
+          expect(
+            t.widget<PageView>(carousel).controller!.page,
+            closeTo(index, .01),
+          );
+          for (var i = 0; i < 12 && page.extentAfter > 0; i++) {
+            await t.dragFrom(const Offset(160, 420), const Offset(0, -480));
+            await t.pumpAndSettle();
+          }
+          expect(page.extentAfter, closeTo(0, 1));
+          expect(carousel.hitTestable(), findsNothing);
+          final strip = find.descendant(
+            of: find
+                .ancestor(of: find.text('个性化歌单'), matching: find.byType(Column))
+                .first,
+            matching: find.byType(ListView),
+          );
+          await t.drag(strip, const Offset(-240, 0));
+          await t.pumpAndSettle();
+          for (var i = 0; i < 12 && page.extentBefore > 0; i++) {
+            await t.dragFrom(const Offset(160, 330), const Offset(0, 480));
+            await t.pumpAndSettle();
+          }
+          expect(page.pixels, closeTo(0, 1));
+          expect(
+            t.widget<PageView>(carousel).controller,
+            same(featuredController),
+          );
+          expect(
+            t.widget<PageView>(carousel).controller!.page,
+            closeTo(index, .01),
+          );
+          final dot = find.byKey(ValueKey('home-featured-dot-$index'));
+          expect(t.widget<Semantics>(dot).properties.selected, isTrue);
+        }
+        expect(catalog.requests.length, calls);
       }, signedIn: true);
     },
   );

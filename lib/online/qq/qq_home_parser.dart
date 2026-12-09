@@ -32,6 +32,18 @@ List<Object?>? _array(Object? value) {
   return null;
 }
 
+// The feed still advertises some QQ CDN covers as http. Upgrade the URI,
+// never the transport policy, and apply the same checks as other QQ images.
+Uri? _feedArtwork(Object? raw) {
+  if (raw is! String || raw.length > 2048) return null;
+  final text = raw.trim();
+  if (!text.toLowerCase().startsWith('http://')) return qqAvatar(text);
+  final http = Uri.tryParse(text);
+  return http == null
+      ? null
+      : qqAvatar(http.replace(scheme: 'https').toString());
+}
+
 QqRecommendedSong? parseQqRecommendedSong(
   Object? value, {
   String? fallbackTitle,
@@ -61,7 +73,7 @@ QqRecommendedSong? parseQqRecommendedSong(
       album: track.album,
       track: track,
       songId: track.songId,
-      artwork: qqAvatar(item['Cover']) ?? artwork,
+      artwork: _feedArtwork(item['Cover']) ?? artwork,
     );
   } on OnlineException {
     final id = qqInt(item['ID']) ?? qqInt(item['id']) ?? qqInt(item['songid']);
@@ -77,7 +89,7 @@ QqRecommendedSong? parseQqRecommendedSong(
       artists: artist == null ? [] : [artist],
       songId: id,
       album: qqText(item['AlbumName']) ?? '',
-      artwork: qqAvatar(item['Cover']) ?? artwork,
+      artwork: _feedArtwork(item['Cover']) ?? artwork,
     );
   }
 }
@@ -187,8 +199,14 @@ String? _feedCaption(Object? raw) {
       : text;
 }
 
+int _positivePlaylistId(Object? value) => switch (value) {
+  int id when id > 0 => id,
+  String id when _playlistId.hasMatch(id) => int.tryParse(id) ?? 0,
+  _ => 0,
+};
+
 QqPlaylist? _feedPlaylist(Map<String, Object?> card, String id, String title) {
-  if (!_playlistId.hasMatch(id) || (int.tryParse(id) ?? 0) <= 0) {
+  if (_positivePlaylistId(id) == 0) {
     return null;
   }
   final misc = _object(card['miscellany']);
@@ -210,7 +228,7 @@ QqPlaylist? _feedPlaylist(Map<String, Object?> card, String id, String title) {
   return QqPlaylist(
     id: id,
     title: title.isEmpty ? '推荐歌单' : title,
-    artwork: qqAvatar(card['cover']),
+    artwork: _feedArtwork(card['cover']),
     count: qqInt(card['cnt']),
     subtitle: subtitle ?? 'QQ 音乐推荐',
   );
@@ -306,7 +324,7 @@ QqHomeFeed parseQqHomeFeed(
                 : _object(card['Track']) != null
                 ? [card['Track']]
                 : []);
-        final cover = qqAvatar(card['cover']);
+        final cover = _feedArtwork(card['cover']);
         final tracks = <QqRecommendedSong>[];
         for (final value in values.take(3)) {
           final track = parseQqRecommendedSong(value, artwork: cover);

@@ -59,13 +59,6 @@ class MotifHomeTab extends StatelessWidget {
             _RetryMessage(
               message: error,
               onRetry: () => unawaited(home.retry('feed')),
-            )
-          else if (home.feed?.hasMore == true)
-            TextButton(
-              onPressed: home.loading('feed')
-                  ? null
-                  : () => unawaited(home.moreFeed()),
-              child: const Text('更多推荐'),
             ),
         ],
       ],
@@ -120,14 +113,21 @@ class _FeaturedCarousel extends StatefulWidget {
   State<_FeaturedCarousel> createState() => _FeaturedCarouselState();
 }
 
-class _FeaturedCarouselState extends State<_FeaturedCarousel> {
-  final _controller = PageController(viewportFraction: 0.94);
+class _FeaturedCarouselState extends State<_FeaturedCarousel>
+    with AutomaticKeepAliveClientMixin<_FeaturedCarousel> {
+  // Keep this small header and its indicator together offscreen. Its page
+  // number must never be saved to the vertical list's pixel-offset slot.
+  final _controller = PageController(viewportFraction: 0.94, keepPage: false);
   int _page = 0;
   static const _cards = [
     ('每日推荐', '30 首', Icons.today_rounded, '每天为你精选'),
     ('猜你喜欢', null, Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
     ('红心雷达', null, Icons.favorite_rounded, '根据你的喜好推荐歌曲'),
   ];
+
+  @override
+  bool get wantKeepAlive => true;
+
   @override
   void dispose() {
     _controller.dispose();
@@ -136,6 +136,7 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
     final loggedIn = widget.controller?.sessions.account != null;
@@ -256,6 +257,12 @@ class _SongRecommendations extends StatelessWidget {
             height: 228 * scale,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
+              key: PageStorageKey((
+                'home-songs',
+                controller.sessions.epoch,
+                shelf.id,
+                shelf.title,
+              )),
               itemCount: shelf.pages.length,
               itemBuilder: (context, index) => SizedBox(
                 width: 340,
@@ -316,6 +323,10 @@ class _PlaylistRecommendations extends StatelessWidget {
             height: 220 * scale,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
+              key: PageStorageKey((
+                'home-playlists',
+                controller.sessions.epoch,
+              )),
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final playlist = items[index];

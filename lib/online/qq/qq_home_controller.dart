@@ -79,11 +79,7 @@ class QqHomeController extends ChangeNotifier {
 
   /// One signed cursor for both home sections. Publish each successful page
   /// before probing again so an empty or failed later page can't erase it.
-  Future<void> _loadFeed(
-    int generation, {
-    bool restart = false,
-    bool probe = true,
-  }) async {
+  Future<void> _loadFeed(int generation, {bool restart = false}) async {
     _feedRequest?.cancel();
     final owner = _feedRequest = PcmCancellation();
     if (restart) _feed = null;
@@ -94,9 +90,7 @@ class QqHomeController extends ChangeNotifier {
           if (!_current(generation) || owner.cancelled) return;
           _feed = next;
           _notify();
-          if (!probe ||
-              !next.hasMore ||
-              next.page >= 3 ||
+          if (!next.hasMore ||
               next.playlists.length >= QqHomeFeed.playlistLimit) {
             return;
           }
@@ -108,7 +102,10 @@ class QqHomeController extends ChangeNotifier {
   }
 
   Future<void> retry(String section) async {
-    if (_closed || sessions.account == null || _loading.contains(section)) {
+    if (_closed ||
+        sessions.account == null ||
+        _loading.contains(section) ||
+        !_errors.containsKey(section)) {
       return;
     }
     switch (section) {
@@ -117,11 +114,6 @@ class QqHomeController extends ChangeNotifier {
       case 'feed':
         await _loadFeed(_generation);
     }
-  }
-
-  Future<void> moreFeed() async {
-    if (_closed || _feed?.hasMore != true || _loading.contains('feed')) return;
-    await _loadFeed(_generation, probe: false);
   }
 
   bool _current(int generation) =>
