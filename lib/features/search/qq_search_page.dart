@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_music_client.dart';
+import '../../online/qq/auth/qq_session_manager.dart';
+import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
 
@@ -15,8 +17,14 @@ class QqSearchPage extends StatefulWidget {
     required this.playback,
     this.onDownload,
     this.onLogin,
+    required this.onOpenCollection,
+    this.initialKind = QqSearchKind.song,
+    this.initialQuery = '',
   });
 
+  final QqSearchKind initialKind;
+  final String initialQuery;
+  final ValueChanged<QqCatalogItem> onOpenCollection;
   final QqMusicClient client;
   final OnlinePlaybackController playback;
   final void Function(QqTrack)? onDownload;
@@ -27,7 +35,58 @@ class QqSearchPage extends StatefulWidget {
 }
 
 class _QqSearchPageState extends State<QqSearchPage> {
-  final _query = TextEditingController();
+  late final _query = TextEditingController(text: widget.initialQuery);
+  late QqSearchKind _kind = widget.initialKind;
+  List<QqCatalogItem> _items = const [];
+  StreamSubscription<QqSessionStatus>? _sessionChanges;
+  int? _resultEpoch;
+  @override
+  void initState() {
+    super.initState();
+    final sessions = widget.client.accountApi?.sessions;
+    var epoch = sessions?.epoch;
+    _sessionChanges = sessions?.changes.listen((status) {
+      if (!mounted || sessions.epoch == epoch) return;
+      epoch = sessions.epoch;
+      // Cancelling an anonymous login attempt can publish its final epoch
+      // after the route has returned. No results exist to invalidate then.
+      if (!_loading && _page == 0) return;
+      // The explicit login action decides whether to re-submit the keyword.
+      // A rejected signed request still owns its useful session-expired error.
+      setState(() {
+        _tracks = const [];
+        _items = const [];
+        _page = 0;
+        _hasMore = false;
+        if (!_openingLogin &&
+            !(_loading && status == QqSessionStatus.expired)) {
+          _generation++;
+          _loading = false;
+          _error = _activeQuery == null
+              ? null
+              : const OnlineException(OnlineErrorKind.sessionChanged);
+        }
+      });
+    });
+    if (widget.initialQuery.isNotEmpty) unawaited(_search());
+  }
+
+  void _changeKind(QqSearchKind kind) {
+    if (kind == _kind || _openingLogin) return;
+    setState(() {
+      _generation++;
+      _kind = kind;
+      _activeQuery = null;
+      _page = 0;
+      _loading = false;
+      _hasMore = false;
+      _error = null;
+      _tracks = const [];
+      _items = const [];
+    });
+    if (_query.text.trim().isNotEmpty) unawaited(_search());
+  }
+
   List<QqTrack> _tracks = const [];
   String? _activeQuery;
   Object? _error;
@@ -40,6 +99,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
   @override
   void dispose() {
     _generation++;
+    unawaited(_sessionChanges?.cancel());
     _query.dispose();
     super.dispose();
   }
@@ -53,6 +113,9 @@ class _QqSearchPageState extends State<QqSearchPage> {
         (!nextPage && _loading && query == _activeQuery)) {
       return;
     }
+    if (nextPage && _resultEpoch != widget.client.accountApi?.sessions.epoch) {
+      nextPage = false;
+    }
     final page = nextPage ? _page + 1 : 1;
     final generation = nextPage ? _generation : ++_generation;
     setState(() {
@@ -60,18 +123,29 @@ class _QqSearchPageState extends State<QqSearchPage> {
       _error = null;
       if (!nextPage) {
         _tracks = const [];
+        _items = const [];
         _page = 0;
         _hasMore = false;
         _activeQuery = query;
       }
     });
     try {
-      final result = await widget.client.search(query, page: page);
+      final result = await widget.client.search(query, page: page, kind: _kind);
       if (!mounted || generation != _generation) return;
       setState(() {
         _tracks = nextPage
             ? _appendUnique(_tracks, result.tracks)
             : result.tracks;
+        final seen = {
+          if (nextPage)
+            for (final item in _items) item.id,
+        };
+        _items = [
+          if (nextPage) ..._items,
+          for (final item in result.items)
+            if (seen.add(item.id)) item,
+        ];
+        _resultEpoch = widget.client.accountApi?.sessions.epoch;
         _page = result.page;
         _hasMore = result.hasMore && result.page < 100;
       });
@@ -139,6 +213,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
         _error = null;
         _activeQuery = null;
         _tracks = const [];
+        _items = const [];
         _page = 0;
         _hasMore = false;
       });
@@ -180,7 +255,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                   onSubmitted: (_) => unawaited(_search()),
                   onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    hintText: '搜索歌曲、歌手或专辑',
+                    hintText: '搜索单曲、歌手、专辑或歌单',
                     prefixIcon: const Icon(Icons.search_rounded),
                     suffixIcon: IconButton(
                       key: const Key('qq-search-submit'),
@@ -196,6 +271,26 @@ class _QqSearchPageState extends State<QqSearchPage> {
                       borderRadius: BorderRadius.circular(18),
                     ),
                   ),
+                ),
+              ),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final kind in QqSearchKind.values)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        child: ChoiceChip(
+                          key: ValueKey('search-kind-${kind.name}'),
+                          label: Text(kind.label),
+                          showCheckmark: false,
+                          selected: _kind == kind,
+                          onSelected: _openingLogin
+                              ? null
+                              : (_) => _changeKind(kind),
+                        ),
+                      ),
+                  ],
                 ),
               ),
               if (_loading) const LinearProgressIndicator(),
@@ -228,17 +323,20 @@ class _QqSearchPageState extends State<QqSearchPage> {
                   ],
                 ),
               Expanded(
-                child: _tracks.isEmpty
+                child: _tracks.isEmpty && _items.isEmpty
                     ? _emptyState(context)
                     : AnimatedBuilder(
                         animation: widget.playback,
                         builder: (context, _) => ListView.separated(
                           key: const Key('qq-search-results'),
                           padding: const EdgeInsets.fromLTRB(8, 4, 8, 20),
-                          itemCount: _tracks.length + (_hasMore ? 1 : 0),
+                          itemCount:
+                              _tracks.length +
+                              _items.length +
+                              (_hasMore ? 1 : 0),
                           separatorBuilder: (_, _) => const Divider(height: 1),
                           itemBuilder: (context, index) {
-                            if (index == _tracks.length) {
+                            if (index == _tracks.length + _items.length) {
                               return Padding(
                                 padding: const EdgeInsets.all(12),
                                 child: OutlinedButton.icon(
@@ -250,6 +348,32 @@ class _QqSearchPageState extends State<QqSearchPage> {
                                   icon: const Icon(Icons.expand_more_rounded),
                                   label: const Text('加载更多'),
                                 ),
+                              );
+                            }
+                            if (_kind != QqSearchKind.song) {
+                              final item = _items[index];
+                              return ListTile(
+                                key: ValueKey(
+                                  'qq-${item.kind.name}-${item.id}',
+                                ),
+                                leading: CatalogArtwork(item: item),
+                                title: Text(
+                                  item.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: item.subtitle.isEmpty
+                                    ? null
+                                    : Text(
+                                        item.subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 20,
+                                ),
+                                onTap: () => widget.onOpenCollection(item),
                               );
                             }
                             final track = _tracks[index];
@@ -353,7 +477,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
               failed
                   ? '暂时无法完成搜索'
                   : hasSearched
-                  ? '没有找到相关歌曲'
+                  ? '没有找到相关${_kind == QqSearchKind.song ? '歌曲' : _kind.label}'
                   : '搜索喜欢的音乐',
             ),
             const SizedBox(height: 6),
@@ -362,7 +486,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                   ? '请稍后重试。'
                   : hasSearched
                   ? '试试更换关键词。'
-                  : '输入歌名、歌手或专辑。',
+                  : '输入关键词后搜索。',
               style: Theme.of(context).textTheme.bodyMedium,
             ),
           ],

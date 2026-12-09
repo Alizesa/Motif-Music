@@ -169,7 +169,7 @@ void main() {
   }
 
   Future<void> tab(WidgetTester t, String name) async {
-    await t.tap(find.widgetWithText(Tab, name));
+    await t.tap(find.byTooltip('$name页'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     await t.pump();
@@ -180,10 +180,41 @@ void main() {
       .properties
       .selected!;
   testWidgets(
+    'detail transport is mode, previous, play, next, queue with no text tabs or dividers',
+    (t) async {
+      await mount(t);
+      expect(find.byType(TabBar), findsNothing);
+      expect(find.byType(Divider), findsNothing);
+      for (final label in ['歌手', '封面', '歌词']) {
+        expect(find.text(label), findsNothing);
+      }
+      final controls = [
+        find.byKey(const Key('catalog-mode')),
+        find.byTooltip('上一首'),
+        find.byKey(const Key('catalog-toggle-play')),
+        find.byTooltip('下一首'),
+        find.byKey(const Key('catalog-open-queue')),
+      ];
+      final xs = controls.map((f) => t.getCenter(f).dx).toList();
+      expect(xs, orderedEquals(xs.toList()..sort()));
+      for (final next in ['单曲循环', '随机播放', '列表循环']) {
+        await t.tap(controls.first);
+        await t.pumpAndSettle();
+        expect(find.byTooltip('播放模式：$next'), findsOneWidget);
+      }
+      await t.tap(controls.last);
+      await t.pumpAndSettle();
+      expect(find.text('播放队列 · ${tracks.length}'), findsOneWidget);
+    },
+  );
+  testWidgets(
     'opens at the cover, swipes right to singers and left to lazily loaded lyrics',
     (t) async {
       await mount(t);
-      expect(t.widget<TabBar>(find.byType(TabBar)).controller!.index, 1);
+      expect(
+        t.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+        1,
+      );
       expect(ids, isEmpty);
       await t.drag(
         find.byKey(const Key('play-detail-pages')),
@@ -227,12 +258,12 @@ void main() {
       expect(find.text('Reading 0'), findsNothing);
       await t.tap(find.byKey(const Key('lyric-layers')));
       await t.pumpAndSettle();
-      await t.tap(find.text('译文'));
+      await t.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '译文'));
       await t.pumpAndSettle();
       expect(find.text('Translation 0'), findsNothing);
       await t.tap(find.byKey(const Key('lyric-layers')));
       await t.pumpAndSettle();
-      await t.tap(find.text('音译'));
+      await t.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '音译'));
       await t.pumpAndSettle();
       expect(find.text('Reading 0'), findsOneWidget);
       expect(ids, hasLength(1));

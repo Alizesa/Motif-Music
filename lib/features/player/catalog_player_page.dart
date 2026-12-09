@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../online/application/online_playback_controller.dart';
 import '../../online/qq/qq_track.dart';
+import '../../online/qq/qq_catalog_item.dart';
+import '../../settings/online_playback_preferences.dart';
 import 'catalog_player_widgets.dart';
 import 'track_lyrics_pane.dart';
 
@@ -15,10 +17,13 @@ class CatalogPlayerPage extends StatefulWidget {
     required this.loadLyrics,
     required this.onOpenSettings,
     this.onDownload,
+    this.onBrowseCredit,
   });
   final OnlinePlaybackController playback;
   final LoadTrackLyrics loadLyrics;
   final VoidCallback onOpenSettings;
+  final void Function(QqSearchKind kind, String name, String? mid)?
+  onBrowseCredit;
   final void Function(QqTrack)? onDownload;
   @override
   State<CatalogPlayerPage> createState() => _CatalogPlayerPageState();
@@ -30,6 +35,7 @@ typedef _Details = ({
   QqTrack? track,
   String? title,
   String artist,
+  String? album,
   bool canRetry,
   String? error,
 });
@@ -45,6 +51,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
       track: p.currentTrack,
       title: p.currentTitle,
       artist: p.currentArtist,
+      album: p.currentAlbum,
       canRetry: p.canRetry,
       error: p.error,
     );
@@ -95,11 +102,6 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
       appBar: AppBar(
         title: const Text('正在播放', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
-          IconButton(
-            tooltip: '播放队列',
-            onPressed: () => unawaited(showCatalogQueue(context, playback)),
-            icon: const Icon(Icons.queue_music_rounded),
-          ),
           if (narrowToolbar)
             PopupMenuButton<_PlayerAction>(
               tooltip: '更多操作',
@@ -140,19 +142,8 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
             ),
           ],
         ],
-        bottom: TabBar(
-          controller: _tabs,
-          isScrollable: width >= 760,
-          tabAlignment: width >= 760 ? TabAlignment.center : null,
-          labelPadding: width >= 760
-              ? const EdgeInsets.symmetric(horizontal: 36)
-              : null,
-          tabs: const [
-            Tab(text: '歌手'),
-            Tab(text: '封面'),
-            Tab(text: '歌词'),
-          ],
-        ),
+        elevation: 0,
+        scrolledUnderElevation: 0,
       ),
       body: SafeArea(
         top: false,
@@ -164,7 +155,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
                   key: const Key('play-detail-pages'),
                   controller: _tabs,
                   children: [
-                    _SingerPane(info: info),
+                    _SingerPane(info: info, onBrowse: widget.onBrowseCredit),
                     _CoverPane(info: info, onRetry: playback.retry),
                     TrackLyricsPane(
                       playback: playback,
@@ -177,10 +168,44 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
                   ],
                 ),
               ),
-              const Divider(height: 1),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (final (i, label) in ['歌手', '封面', '歌词'].indexed)
+                    Semantics(
+                      selected: _index == i,
+                      child: Tooltip(
+                        message: '$label页',
+                        child: InkWell(
+                          key: ValueKey('player-pane-$i'),
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => _tabs.animateTo(i),
+                          child: SizedBox(
+                            width: 40,
+                            height: 28,
+                            child: Center(
+                              child: Container(
+                                width: _index == i ? 16 : 5,
+                                height: 5,
+                                decoration: BoxDecoration(
+                                  color: _index == i
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Theme.of(context)
+                                            .colorScheme
+                                            .outlineVariant,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               _Transport(
                 playback: playback,
-                compact: area.maxHeight < 270 && area.maxWidth >= 480,
+                compact: area.maxHeight < 270 && area.maxWidth >= 600,
               ),
             ],
           ),
@@ -241,42 +266,56 @@ class _CoverPane extends StatelessWidget {
   }
 }
 
-/// Only existing track credits; switching here does not search other songs or artists.
+/// Browsing is explicit. Merely swiping here must not query every artist.
 class _SingerPane extends StatelessWidget {
-  const _SingerPane({required this.info});
+  const _SingerPane({required this.info, this.onBrowse});
   final _Details info;
+  final void Function(QqSearchKind, String, String?)? onBrowse;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final artists =
         info.track?.artists ?? [if (info.artist.isNotEmpty) info.artist];
-    if (artists.isEmpty) return const Center(child: Text('暂无歌手信息'));
+    final album = info.album;
+    if (artists.isEmpty && (album == null || album.isEmpty)) {
+      return const Center(child: Text('暂无歌手信息'));
+    }
+    Widget credit(QqSearchKind kind, String name, String? mid) => ListTile(
+      key: ValueKey('credit-${kind.name}-$name'),
+      contentPadding: EdgeInsets.zero,
+      leading: mid != null
+          ? CatalogArtwork(item: QqCatalogItem(kind, mid, name))
+          : CircleAvatar(
+              child: Icon(
+                kind == QqSearchKind.singer
+                    ? Icons.person_outline_rounded
+                    : Icons.album_outlined,
+              ),
+            ),
+      title: Text(name),
+      trailing: onBrowse == null
+          ? null
+          : const Icon(Icons.chevron_right_rounded, size: 20),
+      onTap: onBrowse == null ? null : () => onBrowse!(kind, name, mid),
+    );
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 620),
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
           children: [
-            Text(
-              '本曲歌手',
-              style: theme.textTheme.titleMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 12),
+            if (artists.isNotEmpty)
+              Text('本曲歌手', style: theme.textTheme.titleMedium),
             for (final artist in artists)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const CircleAvatar(
-                  child: Icon(Icons.person_outline_rounded),
-                ),
-                title: Text(artist, style: theme.textTheme.titleLarge),
+              credit(
+                QqSearchKind.singer,
+                artist,
+                info.track?.artistMids[artist],
               ),
-            if (info.track?.album.isNotEmpty == true) ...[
-              const Divider(height: 32),
-              Text('收录专辑', style: theme.textTheme.labelLarge),
-              const SizedBox(height: 6),
-              Text(info.track!.album, style: theme.textTheme.titleMedium),
+            if (album != null && album.isNotEmpty && album != '空') ...[
+              const SizedBox(height: 24),
+              Text('收录专辑', style: theme.textTheme.titleMedium),
+              credit(QqSearchKind.album, album, info.track?.albumMid),
             ],
           ],
         ),
@@ -321,45 +360,74 @@ class _Transport extends StatelessWidget {
         ],
       );
       final buttons = Row(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
+          IconButton(
+            key: const Key('catalog-mode'),
+            tooltip: '播放模式：${playback.mode.label}',
+            onPressed: !playback.canChangeMode
+                ? null
+                : () async {
+                    final ok = await playback.cycleMode();
+                    if (!ok && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('未能保存播放模式，请重试。')),
+                      );
+                    }
+                  },
+            iconSize: 22,
+            icon: Icon(switch (playback.mode) {
+              PlaybackMode.listLoop => Icons.repeat_rounded,
+              PlaybackMode.repeatOne => Icons.repeat_one_rounded,
+              PlaybackMode.shuffle => Icons.shuffle_rounded,
+            }),
+          ),
           IconButton(
             tooltip: '上一首',
             onPressed: !playback.isLoading && playback.canPrevious
                 ? () => unawaited(playback.previous())
                 : null,
-            iconSize: 28,
+            iconSize: 30,
             icon: const Icon(Icons.skip_previous_rounded),
           ),
-          const SizedBox(width: 12),
-          if (playback.isLoading)
-            const SizedBox.square(
-              dimension: 52,
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else
-            IconButton.filled(
-              key: const Key('catalog-toggle-play'),
-              tooltip: playback.isPlaying ? '暂停' : '播放',
-              iconSize: 32,
-              onPressed: playback.hasMedia
-                  ? () => unawaited(playback.togglePlay())
-                  : null,
-              icon: Icon(
-                playback.isPlaying
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded,
-              ),
-            ),
-          const SizedBox(width: 12),
+          SizedBox.square(
+            dimension: 56,
+            child: playback.isLoading
+                ? const Center(
+                    child: SizedBox.square(
+                      dimension: 28,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    ),
+                  )
+                : IconButton.filled(
+                    key: const Key('catalog-toggle-play'),
+                    tooltip: playback.isPlaying ? '暂停' : '播放',
+                    iconSize: 34,
+                    onPressed: playback.hasMedia
+                        ? () => unawaited(playback.togglePlay())
+                        : null,
+                    icon: Icon(
+                      playback.isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                  ),
+          ),
           IconButton(
             tooltip: '下一首',
             onPressed: !playback.isLoading && playback.canNext
                 ? () => unawaited(playback.next())
                 : null,
-            iconSize: 28,
+            iconSize: 30,
             icon: const Icon(Icons.skip_next_rounded),
+          ),
+          IconButton(
+            key: const Key('catalog-open-queue'),
+            tooltip: '播放队列',
+            onPressed: () => unawaited(showCatalogQueue(context, playback)),
+            iconSize: 22,
+            icon: const Icon(Icons.queue_music_rounded),
           ),
         ],
       );
@@ -371,7 +439,7 @@ class _Transport extends StatelessWidget {
               24,
               compact ? 0 : 4,
               24,
-              compact ? 0 : 10,
+              compact ? 4 : 18,
             ),
             child: compact
                 ? Row(
@@ -383,7 +451,13 @@ class _Transport extends StatelessWidget {
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
-                    children: [timing, buttons],
+                    children: [
+                      timing,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 380),
+                        child: buttons,
+                      ),
+                    ],
                   ),
           ),
         ),

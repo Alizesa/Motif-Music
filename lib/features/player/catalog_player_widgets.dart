@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../online/application/online_playback_controller.dart';
+import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart';
 
 class SongArtwork extends StatelessWidget {
@@ -29,6 +30,39 @@ class SongArtwork extends StatelessWidget {
                 cacheWidth: (size * 2).round().clamp(48, 600),
                 errorBuilder: (_, _, _) => placeholder,
               ),
+      ),
+    );
+  }
+}
+
+class CatalogArtwork extends StatelessWidget {
+  const CatalogArtwork({super.key, required this.item});
+  final QqCatalogItem item;
+  @override
+  Widget build(BuildContext context) {
+    final icon = Icon(switch (item.kind) {
+      QqSearchKind.singer => Icons.person_outline_rounded,
+      QqSearchKind.album => Icons.album_outlined,
+      _ => Icons.queue_music_rounded,
+    });
+    final uri = item.artwork;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(
+        item.kind == QqSearchKind.singer ? 24 : 8,
+      ),
+      child: SizedBox.square(
+        dimension: 48,
+        child: ColoredBox(
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: uri == null
+              ? icon
+              : Image.network(
+                  uri.toString(),
+                  fit: BoxFit.cover,
+                  cacheWidth: 96,
+                  errorBuilder: (_, _, _) => icon,
+                ),
+        ),
       ),
     );
   }
@@ -224,7 +258,7 @@ Future<void> showCatalogQueue(
                 children: [
                   Expanded(
                     child: Text(
-                      '播放队列 · ${playback.queue.tracks.length}',
+                      '播放队列 · ${playback.queue.tracks.length + (playback.localQueueTrack == null ? 0 : 1)}',
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
@@ -253,12 +287,29 @@ Future<void> showCatalogQueue(
                 ),
               ),
             Expanded(
-              child: playback.queue.tracks.isEmpty
+              child:
+                  playback.queue.tracks.isEmpty &&
+                      playback.localQueueTrack == null
                   ? Center(child: Text(playback.currentTitle ?? '队列为空'))
                   : ListView.builder(
-                      itemCount: playback.queue.tracks.length,
+                      itemCount:
+                          playback.queue.tracks.length +
+                          (playback.localQueueTrack == null ? 0 : 1),
                       itemBuilder: (context, index) {
-                        final track = playback.queue.tracks[index];
+                        if (playback.localQueueTrack case final local?) {
+                          if (index == 0) {
+                            return ListTile(
+                              selected: true,
+                              leading: const Icon(Icons.graphic_eq_rounded),
+                              title: Text(local.title),
+                              subtitle: Text(local.artist ?? '本地音乐'),
+                            );
+                          }
+                        }
+                        final catalogIndex = playback.localQueueTrack == null
+                            ? index
+                            : index - 1;
+                        final track = playback.queue.tracks[catalogIndex];
                         final selected =
                             track.identity == playback.currentTrack?.identity;
                         return ListTile(
@@ -279,7 +330,7 @@ Future<void> showCatalogQueue(
                           ),
                           onTap: playback.isLoading
                               ? null
-                              : () => unawaited(playback.select(index)),
+                              : () => unawaited(playback.select(catalogIndex)),
                         );
                       },
                     ),

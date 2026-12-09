@@ -33,6 +33,8 @@ import '../player/catalog_player_widgets.dart';
 import '../player/playback_error_notice.dart';
 import '../player/player_prototype_page.dart';
 import '../search/qq_search_page.dart';
+import '../search/qq_collection_page.dart';
+import '../../online/qq/qq_catalog_item.dart';
 import '../settings/application_settings_page.dart';
 import '../settings/diagnostics_settings_page.dart';
 import '../settings/music_source_settings_page.dart';
@@ -304,8 +306,31 @@ class _MotifHomePageState extends State<MotifHomePage>
         ),
       );
 
-  Future<void> _openSearch() => _push(
+  Future<void> _openCollection(QqCatalogItem item) => _push(
+    QqCollectionPage(
+      client: widget.qqMusic,
+      playback: _playback,
+      item: item,
+      onDownload: _download,
+    ),
+  );
+
+  void _browseCredit(QqSearchKind kind, String name, String? mid) {
+    if (mid != null) {
+      unawaited(_openCollection(QqCatalogItem(kind, mid, name)));
+    } else {
+      unawaited(_openSearch(kind: kind, query: name));
+    }
+  }
+
+  Future<void> _openSearch({
+    QqSearchKind kind = QqSearchKind.song,
+    String query = '',
+  }) => _push(
     QqSearchPage(
+      initialKind: kind,
+      initialQuery: query,
+      onOpenCollection: _openCollection,
       client: widget.qqMusic,
       playback: _playback,
       onDownload: _download,
@@ -343,6 +368,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     CatalogPlayerPage(
       playback: _playback,
       loadLyrics: widget.qqMusic.lyrics,
+      onBrowseCredit: _browseCredit,
       onOpenSettings: _openSettings,
       onDownload: _download,
     ),

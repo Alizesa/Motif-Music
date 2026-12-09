@@ -194,6 +194,208 @@ void main() {
     }
   }
 
+  testWidgets(
+    'catalog filters keep the keyword, ignore an old tab, and open a real playlist without starting playback',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      final lateSinger = Completer<QqHttpResponse>();
+      final calls = <int>[];
+      transport.reply = (r) async {
+        final slot = r.jsonBody!.entries.firstWhere((e) => e.key != 'comm');
+        final rpc = slot.value as Map;
+        final params = rpc['param'] as Map;
+        if (slot.key == 'req_1') {
+          expect(params['disstid'], 8123);
+          return moduleResponse({
+            'songlist': [songJson()..['name'] = '歌单里的歌'],
+          });
+        }
+        final type = params['search_type'] as int;
+        calls.add(type);
+        expect(params['query'], '同名');
+        if (type == 1) return lateSinger.future;
+        final (field, row) = type == 2
+            ? ('album', {'albumMID': 'A2', 'albumName': '结果专辑'})
+            : ('songlist', {'dissid': 8123, 'dissname': '结果歌单'});
+        return jsonResponse({
+          'code': 0,
+          slot.key: {
+            'code': 0,
+            'data': {
+              'body': {
+                field: {
+                  'list': [row],
+                },
+              },
+              'meta': {'sum': 1},
+            },
+          },
+        });
+      };
+      await pumpHome(t);
+      await openSearch(t);
+      await t.enterText(find.byKey(const Key('qq-search-input')), '同名');
+      await t.tap(find.byKey(const ValueKey('search-kind-singer')));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('search-kind-album')));
+      await t.pump();
+      lateSinger.complete(
+        jsonResponse({
+          'code': 0,
+          qqPublicSearchModule: {
+            'code': 0,
+            'data': {
+              'body': {
+                'singer': {
+                  'list': [
+                    {'singerMID': 'S1', 'singerName': '迟到歌手'},
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('结果专辑'), findsOneWidget);
+      expect(find.text('迟到歌手'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('search-kind-playlist')));
+      await t.pumpAndSettle();
+      expect(find.text('结果专辑'), findsNothing);
+      await t.tap(find.text('结果歌单'));
+      await t.pumpAndSettle();
+      expect(find.text('歌单里的歌'), findsOneWidget);
+      expect(engine.openCount, 0);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('结果歌单'), findsOneWidget);
+      expect(calls, [1, 2, 3]);
+    },
+  );
+  testWidgets(
+    'artist credits open exact singer and album MIDs, keep playing and return to the same pane',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await pumpHome(t);
+      await selectSearchSong(t);
+      final calls = <String>[];
+      transport.reply = (r) async {
+        final rpc = r.jsonBody!['req_1'] as Map;
+        final method = rpc['method'] as String;
+        calls.add(method);
+        if (method == 'get_singer_detail_info') {
+          expect((rpc['param'] as Map)['singermid'], 'artist001');
+          return moduleResponse({
+            'songlist': [songJson()..['name'] = '歌手热门曲目'],
+          });
+        }
+        expect((rpc['param'] as Map)['albumMid'], 'album001');
+        return moduleResponse({
+          'songList': [
+            {'songInfo': songJson()..['name'] = '专辑曲目'},
+          ],
+        });
+      };
+      await t.tap(find.byKey(const Key('mini-open-player')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('player-pane-0')));
+      await t.pumpAndSettle();
+      expect(calls, isEmpty);
+      for (final (credit, song) in [
+        ('singer-Artist', '歌手热门曲目'),
+        ('album-Album', '专辑曲目'),
+      ]) {
+        await t.tap(find.byKey(ValueKey('credit-$credit')));
+        await t.pumpAndSettle();
+        expect(find.text(song), findsOneWidget);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.text('本曲歌手'), findsOneWidget);
+      }
+      expect(engine.openCount, 1);
+      expect(calls, ['get_singer_detail_info', 'GetAlbumSongList']);
+    },
+  );
+  testWidgets(
+    'a name-only credit opens the matching search category without guessing a catalog identity',
+    (t) async {
+      await pumpHome(t);
+      await engine.openQueue([
+        const AudioTrack(
+          uri: 'file:///test.mp3',
+          title: 'Local',
+          artist: 'Local Artist',
+        ),
+      ]);
+      await t.pumpAndSettle();
+      transport.reply = (r) async {
+        final params =
+            (r.jsonBody![qqPublicSearchModule] as Map)['param'] as Map;
+        expect(params['query'], 'Local Artist');
+        expect(params['search_type'], 1);
+        return jsonResponse({
+          'code': 0,
+          qqPublicSearchModule: {
+            'code': 0,
+            'data': {
+              'body': {
+                'singer': {'list': []},
+              },
+            },
+          },
+        });
+      };
+      await t.tap(find.byKey(const Key('mini-open-player')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('player-pane-0')));
+      await t.pumpAndSettle();
+      expect(transport.requests, isEmpty);
+      await t.tap(find.byKey(const ValueKey('credit-singer-Local Artist')));
+      await t.pumpAndSettle();
+      expect(find.text('没有找到相关歌手'), findsOneWidget);
+      expect(
+        t
+            .widget<TextField>(find.byKey(const Key('qq-search-input')))
+            .controller!
+            .text,
+        'Local Artist',
+      );
+      expect(transport.requests, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'logout clears a signed collection result and prevents opening it with the next identity',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        catalog.reply = (r) async {
+          if (r.jsonBody!.containsKey('SONG')) {
+            return accountModuleResponse(r, {
+              'body': {
+                'songlist': {
+                  'list': [
+                    {'dissid': 43, 'dissname': '账号里的歌单'},
+                  ],
+                },
+              },
+              'meta': {'sum': 1},
+            });
+          }
+          return accountModuleResponse(r, {});
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await openSearch(t);
+        await t.enterText(find.byKey(const Key('qq-search-input')), '关键词');
+        await t.tap(find.byKey(const ValueKey('search-kind-playlist')));
+        await t.pumpAndSettle();
+        expect(find.text('账号里的歌单'), findsOneWidget);
+        await sessions.logout();
+        await t.pumpAndSettle();
+        expect(find.text('账号里的歌单'), findsNothing);
+        expect(transport.requests, isEmpty);
+      }, signedIn: true);
+    },
+  );
   testWidgets('Android shows the bottom Home/My navigation', (tester) async {
     await _withTargetPlatform(TargetPlatform.android, () async {
       await pumpHome(tester);
@@ -1447,7 +1649,7 @@ void main() {
           },
         });
       };
-      await tester.tap(find.widgetWithText(Tab, '歌词'));
+      await tester.tap(find.byKey(const ValueKey('player-pane-2')));
       await tester.pumpAndSettle();
       expect(find.text('测试的第一句'), findsOneWidget);
       expect(transport.requests, hasLength(3));
