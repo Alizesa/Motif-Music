@@ -289,15 +289,17 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   void _showPlaybackError() => _playbackNotice.sync(context, _playback);
 
+  Widget _miniPlayer() => CatalogMiniPlayer(
+    playback: _playback,
+    onOpenPlayer: _openPlayer,
+    floating: !_useSideNavigation,
+  );
+
   Future<void> _push(Widget page, {bool showMiniPlayer = true}) =>
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => showMiniPlayer
-              ? _PlayerRouteFrame(
-                  playback: _playback,
-                  onOpenPlayer: _openPlayer,
-                  child: page,
-                )
+              ? _PlayerRouteFrame(miniPlayer: _miniPlayer(), child: page)
               : page,
         ),
       );
@@ -373,7 +375,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       snapshot: _diagnosticSnapshot,
       save: widget.saveDiagnosticReport,
     ),
-    showMiniPlayer: false,
+    showMiniPlayer: !_useSideNavigation,
   );
 
   Map<DiagnosticSection, DiagnosticFacts> _diagnosticSnapshot() => {
@@ -542,10 +544,7 @@ class _MotifHomePageState extends State<MotifHomePage>
                 child: Column(
                   children: [
                     Expanded(child: tabs),
-                    CatalogMiniPlayer(
-                      playback: _playback,
-                      onOpenPlayer: _openPlayer,
-                    ),
+                    _miniPlayer(),
                   ],
                 ),
               ),
@@ -562,11 +561,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CatalogMiniPlayer(
-            playback: _playback,
-            onOpenPlayer: _openPlayer,
-            floating: true,
-          ),
+          _miniPlayer(),
           NavigationBar(
             height: 56,
             labelPadding: const EdgeInsets.only(top: 2),
@@ -593,35 +588,25 @@ class _MotifHomePageState extends State<MotifHomePage>
 }
 
 class _PlayerRouteFrame extends StatelessWidget {
-  const _PlayerRouteFrame({
-    required this.child,
-    required this.playback,
-    required this.onOpenPlayer,
-  });
+  const _PlayerRouteFrame({required this.child, required this.miniPlayer});
 
   final Widget child;
-  final OnlinePlaybackController playback;
-  final VoidCallback onOpenPlayer;
+  final Widget miniPlayer;
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: Column(
-      children: [
-        Expanded(
-          child: MediaQuery.removeViewInsets(
-            context: context,
-            removeBottom: true,
-            child: child,
-          ),
-        ),
-        SafeArea(
-          top: false,
-          child: CatalogMiniPlayer(
-            playback: playback,
-            onOpenPlayer: onOpenPlayer,
-          ),
-        ),
-      ],
+    // Scaffold resizes for the keyboard. Consume the system bottom inset once
+    // for the entire route; the nested page ends where the dock begins.
+    body: SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      child: Column(
+        children: [
+          Expanded(child: child),
+          miniPlayer,
+        ],
+      ),
     ),
   );
 }

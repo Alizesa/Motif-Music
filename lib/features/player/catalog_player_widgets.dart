@@ -39,7 +39,7 @@ class CatalogMiniPlayer extends StatelessWidget {
     super.key,
     required this.playback,
     required this.onOpenPlayer,
-    this.floating = false,
+    required this.floating,
   });
 
   final OnlinePlaybackController playback;
@@ -187,17 +187,18 @@ class CatalogMiniPlayer extends StatelessWidget {
           ],
         ),
       );
-      if (!floating) return surface;
       return SafeArea(
         top: false,
         bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 600),
-            child: surface,
-          ),
-        ),
+        child: floating
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 600),
+                  child: surface,
+                ),
+              )
+            : surface,
       );
     },
   );

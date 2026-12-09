@@ -828,6 +828,167 @@ void main() {
   );
 
   testWidgets(
+    'mobile route dock matches Home while idle, including Settings and its subpages',
+    (t) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(t, const Size(390, 844));
+        await pumpHome(t);
+        final bar = find.byKey(const Key('catalog-mini-player'));
+        final home = t.getRect(bar);
+        final surface = t.widget<Material>(bar);
+        void checkDock() {
+          expect(bar, findsOneWidget);
+          expect(find.byType(NavigationBar), findsNothing);
+          final rect = t.getRect(bar);
+          expect(rect.size, home.size);
+          expect(rect.left, home.left);
+          expect(rect.bottom, 844 - 24 - 8);
+          expect(t.widget<Material>(bar).shape, surface.shape);
+          expect(t.widget<Material>(bar).elevation, surface.elevation);
+          expect(find.text('暂无播放'), findsOneWidget);
+          expect(
+            t
+                .widget<IconButton>(find.byKey(const Key('mini-toggle-play')))
+                .onPressed,
+            isNull,
+          );
+        }
+
+        await t.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text('我的'),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('my-settings')));
+        await t.pumpAndSettle();
+        checkDock();
+        for (final entry in [
+          find.text('播放音质'),
+          find.byKey(const Key('settings-source-management')),
+          find.byKey(const Key('settings-diagnostics')),
+        ]) {
+          await t.ensureVisible(entry);
+          await t.tap(entry);
+          await t.pumpAndSettle();
+          checkDock();
+          await t.pageBack();
+          await t.pumpAndSettle();
+        }
+        await t.pageBack();
+        await t.pumpAndSettle();
+        for (final key in ['my-local-library', 'my-downloads']) {
+          final entry = find.byKey(Key(key));
+          await t.ensureVisible(entry);
+          await t.tap(entry);
+          await t.pumpAndSettle();
+          checkDock();
+          await t.pageBack();
+          await t.pumpAndSettle();
+        }
+        expect(t.getRect(bar), home);
+        expect(engine.openCount, 0);
+        expect(transport.requests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets(
+    'mobile route dock keeps its width cap inside landscape safe insets',
+    (t) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(t, const Size(900, 520));
+        const padding = FakeViewPadding(left: 44, right: 12, bottom: 18);
+        t.view.viewPadding = padding;
+        t.view.padding = padding;
+        await pumpHome(t);
+        final bar = find.byKey(const Key('catalog-mini-player'));
+        final home = t.getRect(bar);
+        await openSearch(t);
+        final search = t.getRect(bar);
+        expect(home.width, 600);
+        expect(search.size, home.size);
+        expect(search.center.dx, (44 + 900 - 12) / 2);
+        expect(search.bottom, 520 - 18 - 8);
+        expect(engine.openCount, 0);
+      });
+    },
+  );
+
+  testWidgets(
+    'mobile route dock and the active search list both clear the keyboard without reopening playback',
+    (t) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(t, const Size(390, 844));
+        await pumpHome(t);
+        await selectSearchSong(t);
+        final bar = find.byKey(const Key('catalog-mini-player'));
+        final toggle = find.byKey(const Key('mini-toggle-play'));
+        void checkSearch(double usableBottom) {
+          final rect = t.getRect(bar);
+          expect(t.widget<Material>(bar).elevation, greaterThan(0));
+          expect(rect.left, 12);
+          expect(rect.right, 378);
+          expect(rect.bottom, usableBottom - 8);
+          // The page fills the space above the dock, not a second IME/system inset.
+          expect(
+            t.getRect(find.byKey(const Key('qq-search-results'))).bottom,
+            rect.top - 4,
+          );
+          expect(
+            find.descendant(of: bar, matching: find.text('Song')),
+            findsOneWidget,
+          );
+        }
+
+        checkSearch(844 - 24);
+        await t.tap(find.byKey(const Key('qq-search-input')));
+        t.view.viewInsets = const FakeViewPadding(bottom: 300);
+        t.view.padding = const FakeViewPadding();
+        await t.pumpAndSettle();
+        checkSearch(844 - 300);
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(engine.pauseCount, 1);
+        t.view.viewInsets = const FakeViewPadding();
+        t.view.padding = const FakeViewPadding(bottom: 24);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        await t.tap(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.text('我的'),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('my-settings')));
+        await t.pumpAndSettle();
+        await t.tap(toggle);
+        await t.pumpAndSettle();
+        expect(engine.playCount, 1);
+        await t.tap(find.byTooltip('播放队列'));
+        await t.pumpAndSettle();
+        expect(find.text('播放队列 · 1'), findsOneWidget);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('mini-open-player')));
+        await t.pumpAndSettle();
+        expect(find.byKey(const Key('catalog-seek')), findsOneWidget);
+        expect(bar, findsNothing);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(
+          find.descendant(of: bar, matching: find.text('Song')),
+          findsOneWidget,
+        );
+        expect(engine.openCount, 1);
+        expect(transport.requests, hasLength(2));
+      });
+    },
+  );
+
+  testWidgets(
     'narrow large-text lists can scroll the last item clear of the floating player',
     (tester) async {
       await _withTargetPlatform(TargetPlatform.android, () async {
@@ -904,6 +1065,10 @@ void main() {
       expect(tester.widget<Material>(mini).elevation, 0);
       expect(tester.getRect(mini).right, 1280);
       expect(tester.getRect(mini).bottom, 900);
+      await openSearch(tester);
+      expect(tester.widget<Material>(mini).elevation, 0);
+      expect(tester.getRect(mini).width, 1280);
+      expect(tester.getRect(mini).bottom, 900);
     });
   });
 
@@ -916,7 +1081,13 @@ void main() {
     await openSearch(tester);
     await submitQuery(tester);
 
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    // The mini player also has a (determinate) track progress indicator.
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is LinearProgressIndicator && w.value == null,
+      ),
+      findsOneWidget,
+    );
     expect(transport.requests, hasLength(1));
 
     response.complete(searchResponse());
