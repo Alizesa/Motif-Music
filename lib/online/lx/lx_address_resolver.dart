@@ -61,12 +61,14 @@ final class LxAddressResolver {
     PcmCancellation work,
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
+    bool requireDuration = false,
   }) => select(
     track,
     quality,
     work,
     trace,
     onlyPlatform: onlyPlatform,
+    requireDuration: requireDuration,
     accept: (target, _, _) => target,
   );
 

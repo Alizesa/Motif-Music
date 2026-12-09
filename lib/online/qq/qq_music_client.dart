@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../../audio/controlled_audio_lease.dart';
+import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/online_error.dart';
@@ -26,14 +27,15 @@ import 'qq_request_protocol.dart';
 
 /// QQ catalog and playback, with signed operations delegated to the account
 /// API. The public transport never receives account cookies.
-class QqMusicClient implements PreloadPlaybackSource {
+class QqMusicClient
+    implements PreloadPlaybackSource, CancellablePlaybackSource {
   QqMusicClient({
     QqHttpTransport? transport,
     RequestCoordinator? coordinator,
     DateTime Function()? now,
     String? guid,
     this.accountApi,
-    this.preloadMedia,
+    this.mediaOpen,
   }) : _transport = transport ?? IoQqHttpTransport(),
        _coordinator = coordinator ?? RequestCoordinator(now: now),
        _now = now ?? DateTime.now,
@@ -48,9 +50,15 @@ class QqMusicClient implements PreloadPlaybackSource {
   final DateTime Function() _now;
   final String _guid;
   final QqAccountApi? accountApi;
-  final LxMediaOpen? preloadMedia;
+  final LxMediaOpen? mediaOpen;
   final _lifetime = PcmCancellation();
-  int _nextPreloadId = 0;
+  int _nextStreamId = 0;
+  // Only definitive failures for this exact ticket, track, session and tier.
+  final _rejected =
+      <
+        (int?, String, OnlineQuality, int, Uri),
+        (DateTime, LxAudioCheckFailure)
+      >{};
   bool _closed = false;
   @override
   String get sourceId => 'qq';
@@ -150,18 +158,16 @@ class QqMusicClient implements PreloadPlaybackSource {
   }
 
   @override
-  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) {
-    _validatePlaybackTrack(track);
-    if (accountApi?.sessions.snapshot.credential != null) {
-      return accountApi!.resolve(track, quality);
-    }
-    if (accountApi?.sessions.status == QqSessionStatus.expired) {
-      return Future.error(
-        const OnlineException(OnlineErrorKind.sessionExpired),
-      );
-    }
-    return _publicPlayback(track, quality);
-  }
+  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) =>
+      resolveCancellable(track, quality, PcmCancellation());
+
+  @override
+  Future<OnlineStream> resolveCancellable(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+  }) => _checked(track, quality, cancellation, trace: trace);
 
   void _validatePlaybackTrack(QqTrack track) {
     if (!validQqMid(track.mid) ||
@@ -171,7 +177,7 @@ class QqMusicClient implements PreloadPlaybackSource {
     }
   }
 
-  Future<OnlineStream> _publicPlayback(
+  Future<Uri> _publicPlayback(
     QqTrack track,
     OnlineQuality quality, {
     PcmCancellation? speculative,
@@ -197,11 +203,7 @@ class QqMusicClient implements PreloadPlaybackSource {
       if (selected == null) {
         throw const OnlineException(OnlineErrorKind.unavailable);
       }
-      return OnlineStream(
-        uri: selected,
-        sourceId: sourceId,
-        requestedQuality: quality,
-      );
+      return selected;
     },
   );
 
@@ -212,92 +214,213 @@ class QqMusicClient implements PreloadPlaybackSource {
     PcmCancellation cancellation, {
     required LxPreloadBudget budget,
     DiagnosticTrace? trace,
+  }) async =>
+      await _checked(track, quality, cancellation, budget: budget, trace: trace)
+          as ControlledOnlineStream;
+
+  Future<OnlineStream> _checked(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    LxPreloadBudget? budget,
+    DiagnosticTrace? trace,
   }) async {
     _validatePlaybackTrack(track);
     cancellation.check();
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);
-    if ((track.durationMs ?? 0) <= 0 || !budget.reserveScriptRequest()) {
+    final speculative = budget != null;
+    if (speculative &&
+        ((track.durationMs ?? 0) <= 0 || !budget.reserveScriptRequest())) {
       throw const OnlineException(OnlineErrorKind.operationRejected);
     }
     final account = accountApi;
     final sessions = account?.sessions;
-    final snapshot = sessions?.snapshot;
-    if (sessions != null &&
-        sessions.status != QqSessionStatus.anonymous &&
-        sessions.status != QqSessionStatus.signedIn) {
-      throw const OnlineException(OnlineErrorKind.sessionChanged);
-    }
     final owner = PcmCancellation();
     final work = PcmCancellation();
     final fromTask = cancellation.listen(work.cancel);
     final fromOwner = owner.listen(work.cancel);
     final removeLifetime = _lifetime.listen(owner.cancel);
-    final subscription = sessions?.changes.listen((_) {
-      if (!sessions.isCurrent(snapshot!)) owner.cancel();
-    });
+    StreamSubscription<QqSessionStatus>? subscription;
+    QqSessionSnapshot? session;
+    void watch(QqSessionSnapshot? value) {
+      if (sessions == null || value == null) return;
+      session = value;
+      if (!sessions.isCurrent(value)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+      subscription ??= sessions.changes.listen((_) {
+        if (!sessions.isCurrent(value)) owner.cancel();
+      });
+    }
+
     void release() {
       removeLifetime();
-      if (subscription != null) unawaited(subscription.cancel());
+      unawaited(subscription?.cancel());
     }
 
     void check() {
-      work.check();
-      if (sessions != null && !sessions.isCurrent(snapshot!)) {
+      cancellation.check();
+      if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+      if (session != null && !sessions!.isCurrent(session!)) {
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
+      work.check();
     }
 
     var accepted = false;
     ControlledAudioInput? input;
+    Timer? timeout;
     try {
+      if (!speculative && sessions?.status == QqSessionStatus.loading) {
+        await work.until(sessions!.initialize());
+      }
       check();
-      final ticket = await (snapshot?.credential == null
-          ? _publicPlayback(track, quality, speculative: work)
-          : account!.preloadTicket(track, quality, work));
+      if (sessions?.status == QqSessionStatus.expired) {
+        throw const OnlineException(OnlineErrorKind.sessionExpired);
+      }
+      if (sessions != null &&
+          sessions.status != QqSessionStatus.anonymous &&
+          sessions.status != QqSessionStatus.signedIn) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+      final initial = sessions?.snapshot;
+      final Uri ticket;
+      if (initial?.credential == null) {
+        watch(initial);
+        ticket = await work.until(
+          _publicPlayback(
+            track,
+            quality,
+            speculative: speculative ? work : null,
+          ),
+        );
+      } else {
+        if (speculative) watch(initial);
+        final result = await work.until(
+          account!.playbackTicket(
+            track,
+            quality,
+            speculative: speculative ? work : null,
+          ),
+        );
+        if (result.session.credential?.accountId !=
+            initial!.credential!.accountId) {
+          throw const OnlineException(OnlineErrorKind.sessionChanged);
+        }
+        // An explicit foreground renewal may advance the epoch.
+        if (!speculative) watch(result.session);
+        ticket = result.uri;
+      }
       check();
-      // Reuse the existing checked, credential-free media transport. An
-      // inconclusive probe must not demote QQ in front of a selected backup.
+      timeout = Timer(const Duration(seconds: 15), work.cancel);
+      var ms = track.durationMs ?? 0;
+      if (ms <= 0) {
+        final detail = await work.until(
+          publicDetail(track.mid, songType: track.songType),
+        );
+        if (detail.mid != track.mid ||
+            detail.songType != track.songType ||
+            (track.songId != null &&
+                detail.songId != null &&
+                detail.songId != track.songId)) {
+          throw const LxAudioCheckFailure.missingTrackDuration();
+        }
+        ms = detail.durationMs ?? 0;
+        if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
+      }
+      check();
+      final key = (session?.epoch, track.identity, quality, ms, ticket);
+      _rejected.removeWhere((_, v) => !v.$1.isAfter(_now()));
+      if (_rejected[key] case final previous?) throw previous.$2;
+      final media = LxMediaTransport(
+        ticket,
+        owner,
+        open: mediaOpen,
+        trace: trace,
+      );
       try {
         input = await work.until<ControlledAudioInput>(
           openLxAudio(
-            LxMediaTransport(
-              ticket.uri,
-              owner,
-              open: preloadMedia,
-              trace: trace,
-            ),
+            media,
             work,
-            check: LxAudioCheck(track.durationMs),
+            check: LxAudioCheck(
+              ms,
+              expectedCodec: switch (quality) {
+                OnlineQuality.standard || OnlineQuality.high => 'mp3',
+                _ => 'flac',
+              },
+            ),
             preload: budget,
           ),
           discard: (late) => late.close(),
         );
-      } on FixtureMediaException catch (error) {
-        if (error.kind == FixtureMediaFailure.denied) {
+      } on LxAudioCheckFailure catch (e) {
+        check();
+        if (const {
+          LxAudioCheckIssue.wrongDuration,
+          LxAudioCheckIssue.wrongCodec,
+          LxAudioCheckIssue.incompleteFlac,
+        }.contains(e.issue)) {
+          if (_rejected.length >= 64) _rejected.remove(_rejected.keys.first);
+          _rejected[key] = (_now().add(const Duration(seconds: 30)), e);
+          rethrow;
+        }
+        if (speculative) {
+          throw const OnlineException(OnlineErrorKind.operationRejected);
+        }
+        rethrow;
+      } on FixtureMediaException catch (e) {
+        if (e.kind == FixtureMediaFailure.denied) {
           throw const OnlineException(OnlineErrorKind.rejected);
         }
-        throw const OnlineException(OnlineErrorKind.operationRejected);
-      } on OnlineException catch (error) {
-        if (canTryNextSource(error)) {
+        throw OnlineException(
+          speculative
+              ? OnlineErrorKind.operationRejected
+              : OnlineErrorKind.unsupportedFormat,
+        );
+      } on OnlineException catch (e) {
+        if (speculative &&
+            canTryNextSource(e) &&
+            e.kind != OnlineErrorKind.unavailable) {
           throw const OnlineException(OnlineErrorKind.operationRejected);
         }
         rethrow;
       }
       check();
+      if (!speculative && input is ControlledEncodedInput && !input.seekable) {
+        // Preserve the native QQ seek path only AFTER a successful media check,
+        // using the inspected final CDN, not the original redirector.
+        return OnlineStream(
+          uri: media.resolvedMediaUri!,
+          sourceId: sourceId,
+          requestedQuality: quality,
+        );
+      }
       final owned = bindControlledAudioLease(input, release);
       if (owned == null) {
-        throw const OnlineException(OnlineErrorKind.operationRejected);
+        throw const OnlineException(OnlineErrorKind.unsupportedFormat);
       }
       accepted = true;
       return ControlledOnlineStream(
-        uri: Uri(scheme: 'motif-controlled', path: 'qq/${++_nextPreloadId}'),
+        uri: Uri(scheme: 'motif-controlled', path: 'qq/${++_nextStreamId}'),
         sourceId: sourceId,
         requestedQuality: quality,
         input: owned,
-        requireSeekable: true,
+        requireSeekable: speculative,
         owner: owner,
       );
+    } on PcmCancelled {
+      cancellation.check();
+      if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+      if (session != null && !sessions!.isCurrent(session!)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+      if (timeout != null && !timeout.isActive) {
+        throw const LxRequestException(LxRequestFailure.timeout);
+      }
+      rethrow;
     } finally {
+      timeout?.cancel();
       fromTask();
       fromOwner();
       if (!accepted) {
@@ -401,6 +524,7 @@ class QqMusicClient implements PreloadPlaybackSource {
     if (_closed) return;
     _closed = true;
     _lifetime.cancel();
+    _rejected.clear();
     _coordinator.close();
     _transport.close();
   }

@@ -637,16 +637,8 @@ class QqAccountApi {
     return parseQqSongDetail(data, expectedMid: mid, expectedSongId: songId);
   }
 
-  Future<OnlineStream> resolve(QqTrack track, OnlineQuality quality) =>
-      _resolveTicket(track, quality);
-
-  Future<OnlineStream> preloadTicket(
-    QqTrack track,
-    OnlineQuality quality,
-    PcmCancellation speculative,
-  ) => _resolveTicket(track, quality, speculative: speculative);
-
-  Future<OnlineStream> _resolveTicket(
+  /// A provisional address, never a playable source until the CDN is checked.
+  Future<({Uri uri, QqSessionSnapshot session})> playbackTicket(
     QqTrack track,
     OnlineQuality quality, {
     PcmCancellation? speculative,
@@ -686,7 +678,8 @@ class QqAccountApi {
     if (uri == null) {
       throw const OnlineException(OnlineErrorKind.unavailable);
     }
-    return OnlineStream(uri: uri, sourceId: 'qq', requestedQuality: quality);
+    _active(snapshot);
+    return (uri: uri, session: snapshot);
   }
 
   void close() {

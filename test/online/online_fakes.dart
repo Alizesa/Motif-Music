@@ -1,3 +1,5 @@
+import '../support/lx_encoded_fixture.dart';
+
 import 'dart:convert';
 
 import 'package:motif/online/network/qq_http_transport.dart';
@@ -110,10 +112,16 @@ QqHttpResponse moduleResponse(Object data, {int code = 0}) => jsonResponse({
   'req_1': {'code': code, 'data': data},
 });
 
+// Three-minute CBR audio for ticket-contract and home playback tests. No CDN traffic.
+final _catalogMp3 = mp3Fixture(frames: 6900);
+
 QqMusicClient testClient(FakeQqTransport transport, TestClock clock) =>
     QqMusicClient(
       transport: transport,
       coordinator: clock.coordinator(),
       now: clock.now,
       guid: '1234567890',
+      mediaOpen: (_, _, work) => (EncodedFixtureTransport(
+        _catalogMp3,
+      )..ranges = false).open(0, null, work),
     );

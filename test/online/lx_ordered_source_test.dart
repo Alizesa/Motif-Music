@@ -718,6 +718,51 @@ void main() {
       expect(opens, ['A']);
     },
   );
+  for (final preview in [true, false]) {
+    test(
+      'manual LX download checks ${preview ? "duration" : "quality"} before writing',
+      () async {
+        if (preview)
+          media['A'] = Uint8List.sublistView(
+            mp3Fixture(id3: false),
+            0,
+            417 * 100,
+          );
+        await expectLater(
+          download(
+            source: ids['A']!,
+            quality: preview ? OnlineQuality.standard : OnlineQuality.lossless,
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'issue',
+              preview
+                  ? LxAudioCheckIssue.wrongDuration
+                  : LxAudioCheckIssue.wrongQuality,
+            ),
+          ),
+        );
+        expect(totals, isEmpty);
+        expect(saved.length, 0);
+        expect(opens, ['A']);
+        expect(bodies.single.readers.single.closed, isTrue);
+      },
+    );
+  }
+  test(
+    'manual LX download refuses missing duration before fetching media',
+    () async {
+      duration = null;
+      detailDuration = null;
+      await expectLater(
+        download(source: ids['A']!),
+        throwsA(isA<LxAudioCheckFailure>()),
+      );
+      expect(opens, isEmpty);
+      expect(saved.length, 0);
+    },
+  );
   test('manual single source does not inherit the ordered scripts', () async {
     unavailable.addAll(['tx/A', 'kw/A']);
     await expectLater(

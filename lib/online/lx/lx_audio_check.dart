@@ -6,9 +6,14 @@ import '../domain/playback_source.dart';
 /// Checked against the original track, never a URL suffix, script tier claim,
 /// or the duration of a different platform's search result.
 final class LxAudioCheck {
-  const LxAudioCheck(this.expectedMs, {this.downloadQuality});
+  const LxAudioCheck(
+    this.expectedMs, {
+    this.downloadQuality,
+    this.expectedCodec,
+  });
   final int? expectedMs;
   final OnlineQuality? downloadQuality;
+  final String? expectedCodec;
 
   void verify(
     String codec,
@@ -17,6 +22,9 @@ final class LxAudioCheck {
     int? depth,
     int? rate,
   }) {
+    if (expectedCodec != null && expectedCodec != codec) {
+      throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongCodec);
+    }
     final expected = expectedMs;
     if (expected == null ||
         expected <= 0 ||
@@ -54,6 +62,7 @@ enum LxAudioCheckIssue {
   wrongDuration,
   incompleteFlac,
   wrongQuality,
+  wrongCodec,
 }
 
 final class LxAudioCheckFailure extends OnlineException {
@@ -61,6 +70,8 @@ final class LxAudioCheckFailure extends OnlineException {
     : super(
         issue == LxAudioCheckIssue.missingTrackDuration
             ? OnlineErrorKind.operationRejected
+            : issue == LxAudioCheckIssue.wrongCodec
+            ? OnlineErrorKind.unsupportedFormat
             : issue == LxAudioCheckIssue.wrongQuality
             ? OnlineErrorKind.unsupportedQuality
             : OnlineErrorKind.unavailable,
@@ -77,6 +88,7 @@ final class LxAudioCheckFailure extends OnlineException {
     LxAudioCheckIssue.unknownVbrDuration => '无法核实变码率音频时长。',
     LxAudioCheckIssue.wrongDuration => '音频时长与原曲不符，可能是试听片段或其他版本。',
     LxAudioCheckIssue.incompleteFlac => '无损音频的帧与声明的长度不符，可能已截断或损坏。',
+    LxAudioCheckIssue.wrongCodec => '实际音频格式与请求的音质不符。',
     LxAudioCheckIssue.wrongQuality => '实际音频与所选下载音质不符。',
   };
 }

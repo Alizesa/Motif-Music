@@ -514,7 +514,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           transport: transport,
           coordinator: TestClock().coordinator(),
         );
-        final stream = await api.resolve(
+        final stream = await api.playbackTicket(
           playbackTrack(1),
           OnlineQuality.standard,
         );
@@ -527,7 +527,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
               request.cookie.contains('musickey=fixture-key'),
           'Inconsistent account ticket context',
         );
-        _check(stream.sourceId == 'qq', 'Wrong playback identity');
+        _check(session.isCurrent(stream.session), 'Wrong ticket identity');
         api.close();
         await session.close();
       },
@@ -1002,7 +1002,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
                     );
                   };
             try {
-              final result = await api.resolve(
+              final result = await api.playbackTicket(
                 playbackTrack(1),
                 OnlineQuality.standard,
               );
@@ -1045,7 +1045,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
             };
       try {
         final error = await _throws<OnlineException>(
-          () => api.resolve(playbackTrack(1), OnlineQuality.standard),
+          () => api.playbackTicket(playbackTrack(1), OnlineQuality.standard),
         );
         _check(
           error.kind == OnlineErrorKind.rejected &&
@@ -1077,7 +1077,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
         );
         try {
           final error = await _throws<OnlineException>(
-            () => api.resolve(playbackTrack(1), OnlineQuality.standard),
+            () => api.playbackTicket(playbackTrack(1), OnlineQuality.standard),
           );
           _check(
             error.kind == OnlineErrorKind.sessionExpired &&
@@ -1221,15 +1221,18 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
       );
       try {
         final streams = [
-          await client.resolve(playbackTrack(1), OnlineQuality.standard),
-          await api.resolve(playbackTrack(1), OnlineQuality.standard),
+          (await client.resolve(playbackTrack(1), OnlineQuality.standard)).uri,
+          (await api.playbackTicket(
+            playbackTrack(1),
+            OnlineQuality.standard,
+          )).uri,
         ];
         _check(
           streams.every(
-                (stream) =>
-                    stream.uri.scheme == 'https' &&
-                    stream.uri.host == 'audio.example' &&
-                    stream.uri.pathSegments.last == 'M500mediaMid1.mp3',
+                (uri) =>
+                    uri.scheme == 'https' &&
+                    uri.host == 'audio.example' &&
+                    uri.pathSegments.last == 'M500mediaMid1.mp3',
               ) &&
               public.requests.length == 1 &&
               private.requests.length == 1,

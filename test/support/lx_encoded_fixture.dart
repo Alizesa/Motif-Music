@@ -5,12 +5,12 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 
 // Self-generated silent MPEG-1 Layer III frames, with no third-party recording.
-Uint8List mp3Fixture({bool id3 = true}) {
+Uint8List mp3Fixture({bool id3 = true, int frames = 460}) {
   final result = BytesBuilder();
   if (id3) {
     result.add([73, 68, 51, 4, 0, 0, 0, 0, 0, 64, ...List.filled(64, 0)]);
   }
-  for (var frame = 0; frame < 460; frame++) {
+  for (var frame = 0; frame < frames; frame++) {
     result.add([255, 251, 144, 0, ...List.filled(413, 0)]);
   }
   return result.takeBytes();

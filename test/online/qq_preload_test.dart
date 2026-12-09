@@ -17,6 +17,10 @@ import 'package:motif/settings/online_playback_preferences.dart';
 import '../support/lx_catalog_fixture.dart';
 import '../support/lx_encoded_fixture.dart';
 import 'online_fakes.dart';
+import 'playback_fakes.dart';
+
+import 'package:motif/online/lx/lx_audio_check.dart';
+
 import 'qq_auth_fakes.dart';
 import 'request_coordinator_test.dart' show kind;
 
@@ -65,9 +69,10 @@ void main() {
     }
     return client = QqMusicClient(
       transport: public,
+      now: clock.now,
       coordinator: clock.coordinator(),
       accountApi: account,
-      preloadMedia: (uri, headers, scope) {
+      mediaOpen: (uri, headers, scope) {
         expect(uri.host, 'audio.fixture.invalid');
         mediaHeaders.add(headers);
         return media.open(0, null, scope);
@@ -170,23 +175,118 @@ void main() {
     expect(media.opens, isEmpty);
   });
 
+  for (final signedIn in [false, true]) {
+    test(
+      'QQ checked selection rejects a preview cold and warm (signed: $signedIn)',
+      () async {
+        final source = await open(loggedIn: signedIn);
+        final backup = FakePlaybackSource('backup');
+        final registry = MusicSourceRegistry(
+          qq: source,
+          thirdPartySources: [
+            MusicSourceRegistration(name: 'Backup', resolver: backup),
+          ],
+        );
+        addTearDown(registry.close);
+        media = EncodedFixtureTransport(
+          mp3Fixture(id3: false).sublist(0, 417 * 150),
+        );
+        await expectLater(
+          warm(source),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'reason',
+              LxAudioCheckIssue.wrongDuration,
+            ),
+          ),
+        );
+        final result = await registry.resolve(
+          track,
+          OnlineQuality.standard,
+          fallbackOrder: ['backup'],
+        );
+        expect(result.sourceId, 'backup');
+        expect(backup.calls, hasLength(1));
+        expect(
+          media.opens,
+          hasLength(1),
+          reason: 'same definitive failure within ticket lifetime',
+        );
+        expect(media.readers.single.closed, isTrue);
+      },
+    );
+  }
   test(
-    'ordinary QQ still resolves if media preparation was inconclusive',
+    'QQ checked selection never delivers MP3 under a lossless ticket',
     () async {
+      public.reply = (_) async => moduleResponse({
+        'midurlinfo': [
+          {
+            'result': 0,
+            'songmid': track.mid,
+            'purl': 'F000${track.mediaMid}.flac',
+          },
+        ],
+        'sip': ['https://audio.fixture.invalid/'],
+      });
       final source = await open();
-      media = EncodedFixtureTransport(mp3Fixture().sublist(0, 417 * 250));
+      await expectLater(
+        source.resolve(track, OnlineQuality.lossless),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+      await expectLater(
+        source.preload(
+          track,
+          OnlineQuality.lossless,
+          PcmCancellation(),
+          budget: LxPreloadBudget(),
+        ),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+      expect(media.readers.single.closed, isTrue);
+    },
+  );
+  test(
+    'inconclusive QQ preload does not poison a fresh foreground media check',
+    () async {
+      media.fault = '500';
+      final source = await open();
       await expectLater(
         warm(source),
         throwsA(kind(OnlineErrorKind.operationRejected)),
       );
-      final normal = await source.resolve(track, OnlineQuality.standard);
-      expect(normal.uri.host, 'audio.fixture.invalid');
-      expect(normal, isNot(isA<ControlledOnlineStream>()));
+      media.fault = null;
+      final result = await source.resolve(
+        track,
+        OnlineQuality.standard,
+      ) as ControlledOnlineStream;
+      expect(result.input, isA<ControlledEncodedInput>());
+      result.input.close();
       expect(public.requests, hasLength(1));
-      expect(media.readers.single.closed, isTrue);
+      expect(media.opens, hasLength(2));
     },
   );
 
+  test('a definitive media failure expires without poisoning other sessions or tickets', () async {
+    final source = await open();
+    media = EncodedFixtureTransport(
+      mp3Fixture(id3: false).sublist(0, 417 * 150),
+    );
+    await expectLater(
+      source.resolve(track, OnlineQuality.standard),
+      throwsA(isA<LxAudioCheckFailure>()),
+    );
+    media = EncodedFixtureTransport(mp3Fixture());
+    clock.advance(const Duration(seconds: 31));
+    final result = await source.resolve(
+      track,
+      OnlineQuality.standard,
+    ) as ControlledOnlineStream;
+    expect(public.requests, hasLength(2));
+    expect(media.opens, hasLength(1));
+    result.input.close();
+  });
   test('QQ handoff does not downgrade foreground seeking when it lacks a strong validator', () async {
     final source = await open();
     media.tag = null;
@@ -218,11 +318,12 @@ void main() {
     final pending = expectLater(warm(source), throwsA(isA<PcmCancelled>()));
     await entered.future;
     final normal = await source.resolve(track, OnlineQuality.standard);
-    expect(normal, isNot(isA<ControlledOnlineStream>()));
+    expect(normal, isA<ControlledOnlineStream>());
+    (normal as ControlledOnlineStream).input.close();
     expect(public.requests, hasLength(2));
     expect(public.requests.first.cancellation!.cancelled, isTrue);
     delayed.complete(moduleResponse(ticket()));
     await pending;
-    expect(media.opens, isEmpty);
+    expect(media.opens, hasLength(1));
   });
 }

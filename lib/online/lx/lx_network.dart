@@ -491,6 +491,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
       'Mozilla/5.0 (Linux; Android 10; Pixel 3) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/79.0.3945.79 Mobile Safari/537.36';
   Uri? _representation;
+  Uri? get resolvedMediaUri => _representation;
 
   @override
   Future<FixtureRangeResponse> open(

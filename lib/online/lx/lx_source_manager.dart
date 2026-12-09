@@ -392,6 +392,7 @@ final class _ManagedLxSource implements LxPreloadSource {
           work,
           trace,
           onlyPlatform: onlyPlatform,
+          requireDuration: download == null || onlyPlatform != null,
         );
       } on OnlineException catch (error) {
         if (trace?.active == true) {
@@ -422,9 +423,7 @@ final class _ManagedLxSource implements LxPreloadSource {
               work,
               write,
               onTotal,
-              check: onlyPlatform == null
-                  ? null
-                  : LxAudioCheck(target.durationMs, downloadQuality: quality),
+              check: LxAudioCheck(target.durationMs, downloadQuality: quality),
             )
           : override(target.uri, work, write, onTotal));
       trace?.record(DiagnosticEvent.lxMediaReady, {
