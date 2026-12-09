@@ -572,14 +572,7 @@ class _MotifHomePageState extends State<MotifHomePage>
         onOpenAccount: _openAccount,
       ),
     ];
-    final content = Column(
-      children: [
-        Expanded(
-          child: IndexedStack(index: _selectedIndex, children: pages),
-        ),
-        CatalogMiniPlayer(playback: _playback, onOpenPlayer: _openPlayer),
-      ],
-    );
+    final tabs = IndexedStack(index: _selectedIndex, children: pages);
     if (_useSideNavigation) {
       final extended = MediaQuery.sizeOf(context).width >= 880;
       return Scaffold(
@@ -606,28 +599,53 @@ class _MotifHomePageState extends State<MotifHomePage>
                 ],
               ),
               const VerticalDivider(width: 1),
-              Expanded(child: content),
+              Expanded(
+                child: Column(
+                  children: [
+                    Expanded(child: tabs),
+                    CatalogMiniPlayer(
+                      playback: _playback,
+                      onOpenPlayer: _openPlayer,
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
       );
     }
     return Scaffold(
-      body: content,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) =>
-            setState(() => _selectedIndex = index),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: '首页',
+      // Expose the measured dock height as the tabs' bottom scroll inset.
+      // Content can pass behind the floating surface without hiding the last row.
+      extendBody: true,
+      body: tabs,
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CatalogMiniPlayer(
+            playback: _playback,
+            onOpenPlayer: _openPlayer,
+            floating: true,
           ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: '我的',
+          NavigationBar(
+            height: 56,
+            labelPadding: const EdgeInsets.only(top: 2),
+            selectedIndex: _selectedIndex,
+            onDestinationSelected: (index) =>
+                setState(() => _selectedIndex = index),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.home_outlined),
+                selectedIcon: Icon(Icons.home_rounded),
+                label: '首页',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.person_outline_rounded),
+                selectedIcon: Icon(Icons.person_rounded),
+                label: '我的',
+              ),
+            ],
           ),
         ],
       ),

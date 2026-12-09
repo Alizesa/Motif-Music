@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/features/home/motif_home_page.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
@@ -103,6 +104,35 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> selectSearchSong(WidgetTester tester) async {
+    transport.reply = (request) async =>
+        request.jsonBody!.containsKey(qqPublicSearchModule)
+        ? searchResponse()
+        : moduleResponse({
+            'midurlinfo': [
+              {
+                'result': 0,
+                'songmid': 'songMid001',
+                'purl': 'M500media001.mp3',
+              },
+            ],
+            'sip': ['https://audio.example/'],
+          });
+    await openSearch(tester);
+    await submitQuery(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('qq-track-songMid001')));
+    await tester.pumpAndSettle();
+  }
+
+  void setPhoneView(WidgetTester tester, Size size) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+    tester.view.padding = const FakeViewPadding(bottom: 24);
+    addTearDown(tester.view.reset);
+  }
+
   Future<void> withSearchAccount(
     WidgetTester tester,
     Future<void> Function(
@@ -182,6 +212,152 @@ void main() {
     });
   });
 
+  testWidgets(
+    'compact Home/My bar keeps both labels, tap targets and the system inset',
+    (tester) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(tester, const Size(390, 844));
+        await pumpHome(tester);
+        final nav = find.byType(NavigationBar);
+        final destinations = find.descendant(
+          of: nav,
+          matching: find.byType(NavigationDestination),
+        );
+        expect(destinations, findsNWidgets(2));
+        for (var i = 0; i < 2; i++) {
+          final target = destinations.at(i);
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+          expect(tester.getSize(target).height, 56);
+          expect(tester.getRect(target).bottom, 820);
+          expect(
+            tester.getSize(nav).height,
+            80,
+          ); // 56 for the tabs + 24 for the system.
+          expect(find.byKey(const Key('catalog-mini-player')), findsNothing);
+        }
+        expect(transport.requests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets(
+    'floating player stays above Home/My and operates the same queue',
+    (tester) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(tester, const Size(390, 844));
+        await pumpHome(tester);
+        await selectSearchSong(tester);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        final nav = find.byType(NavigationBar);
+        final mini = find.byKey(const Key('catalog-mini-player'));
+        final toggle = find.byKey(const Key('mini-toggle-play'));
+        final queue = find.descendant(
+          of: mini,
+          matching: find.widgetWithIcon(IconButton, Icons.queue_music_rounded),
+        );
+        Rect checkDock() {
+          expect(mini, findsOneWidget);
+          final rect = tester.getRect(mini);
+          expect(rect.left, 12);
+          expect(rect.right, 378);
+          expect(tester.getRect(nav).top - rect.bottom, 8);
+          expect(tester.widget<Material>(mini).elevation, greaterThan(0));
+          expect(
+            find.descendant(of: mini, matching: find.text('Song')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: mini, matching: find.text('Artist')),
+            findsOneWidget,
+          );
+          expect(tester.getSize(toggle).height, greaterThanOrEqualTo(48));
+          expect(tester.getSize(queue).width, greaterThanOrEqualTo(48));
+          return rect;
+        }
+
+        final home = checkDock();
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(engine.pauseCount, 1);
+        await tester.tap(find.descendant(of: nav, matching: find.text('我的')));
+        await tester.pumpAndSettle();
+        expect(checkDock(), home);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(engine.playCount, 1);
+        await tester.tap(queue);
+        await tester.pumpAndSettle();
+        expect(find.text('播放队列 · 1'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('mini-open-player')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('catalog-seek')), findsOneWidget);
+        expect(mini, findsNothing);
+        expect(engine.openCount, 1);
+        expect(transport.requests, hasLength(2));
+      });
+    },
+  );
+
+  testWidgets(
+    'narrow large-text lists can scroll the last item clear of the floating player',
+    (tester) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(tester, const Size(320, 600));
+        await pumpHome(tester, scaler: const TextScaler.linear(2));
+        await engine.openQueue([
+          const AudioTrack(
+            uri: 'file:///fixture.mp3',
+            title: '很长的歌曲标题 · Live Acoustic Edition',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        final mini = find.byKey(const Key('catalog-mini-player'));
+        final nav = find.byType(NavigationBar);
+        // Scroll the actual primary page, rather than assuming a fixed footer height.
+        for (final (tab, last) in [
+          ('首页', find.widgetWithText(Card, '登录后查看为你推荐的音乐').last),
+          ('我的', find.byKey(const Key('my-settings'))),
+        ]) {
+          await tester.tap(find.descendant(of: nav, matching: find.text(tab)));
+          await tester.pumpAndSettle();
+          final page = tester
+              .state<ScrollableState>(
+                find
+                    .byWidgetPredicate(
+                      (w) =>
+                          w is Scrollable &&
+                          w.axisDirection == AxisDirection.down,
+                    )
+                    .first,
+              )
+              .position;
+          for (var i = 0; i < 5 && page.extentAfter > 0; i++) {
+            await tester.dragFrom(const Offset(95, 295), const Offset(0, -500));
+            await tester.pumpAndSettle();
+          }
+          expect(page.extentAfter, closeTo(0, 0.5));
+          expect(last.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(last).bottom,
+            lessThanOrEqualTo(tester.getRect(mini).top),
+          );
+          expect(tester.getRect(mini).left, greaterThan(0));
+          expect(tester.takeException(), isNull);
+        }
+        await tester.tap(find.byKey(const Key('my-settings')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('settings-source-management')),
+          findsOneWidget,
+        );
+      });
+    },
+  );
+
   testWidgets('Windows shows the left Home/My navigation', (tester) async {
     await _withTargetPlatform(TargetPlatform.windows, () async {
       tester.view.physicalSize = const Size(1280, 900);
@@ -195,6 +371,14 @@ void main() {
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
       expect(find.text('我的'), findsOneWidget);
+      await engine.openQueue([
+        const AudioTrack(uri: 'file:///fixture.mp3', title: 'Desktop playback'),
+      ]);
+      await tester.pumpAndSettle();
+      final mini = find.byKey(const Key('catalog-mini-player'));
+      expect(tester.widget<Material>(mini).elevation, 0);
+      expect(tester.getRect(mini).right, 1280);
+      expect(tester.getRect(mini).bottom, 900);
     });
   });
 
@@ -411,25 +595,8 @@ void main() {
   testWidgets('search selection reaches QQ vkey and the shared mini player', (
     tester,
   ) async {
-    transport.reply = (request) async =>
-        request.jsonBody!.containsKey(qqPublicSearchModule)
-        ? searchResponse()
-        : moduleResponse({
-            'midurlinfo': [
-              {
-                'result': 0,
-                'songmid': 'songMid001',
-                'purl': 'M500media001.mp3',
-              },
-            ],
-            'sip': ['https://audio.example/'],
-          });
     await pumpHome(tester);
-    await openSearch(tester);
-    await submitQuery(tester);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('qq-track-songMid001')));
-    await tester.pumpAndSettle();
+    await selectSearchSong(tester);
     expect(engine.opened.single.uri, 'https://audio.example/M500media001.mp3');
     expect(transport.requests, hasLength(2));
     expect(find.byKey(const Key('catalog-mini-player')), findsOneWidget);

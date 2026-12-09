@@ -51,7 +51,12 @@ class MotifHomeTab extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1080),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            8,
+            20,
+            28 + MediaQuery.paddingOf(context).bottom,
+          ),
           children: [
             Material(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -487,7 +492,12 @@ class MotifMyTab extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
           child: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              20,
+              20,
+              20 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               Card(
                 child: ListTile(

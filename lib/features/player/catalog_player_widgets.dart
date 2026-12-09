@@ -39,74 +39,122 @@ class CatalogMiniPlayer extends StatelessWidget {
     super.key,
     required this.playback,
     required this.onOpenPlayer,
+    this.floating = false,
   });
 
   final OnlinePlaybackController playback;
   final VoidCallback onOpenPlayer;
+  final bool floating;
+
+  Widget _trackLink(ThemeData theme) => Semantics(
+    button: true,
+    hint: '打开正在播放',
+    child: InkWell(
+      key: const Key('mini-open-player'),
+      onTap: onOpenPlayer,
+      borderRadius: BorderRadius.circular(12),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
+        child: Row(
+          children: [
+            ExcludeSemantics(
+              child: SongArtwork(
+                track: playback.currentTrack,
+                size: floating ? 40 : 44,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    playback.currentTitle ?? '播放队列',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: floating ? theme.textTheme.titleSmall : null,
+                  ),
+                  if (playback.currentArtist.isNotEmpty)
+                    Text(
+                      playback.currentArtist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: playback,
     builder: (context, _) {
       if (!playback.hasMedia) return const SizedBox.shrink();
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
       final duration = playback.duration.inMilliseconds;
-      final progress = duration > 0
-          ? (playback.position.inMilliseconds / duration).clamp(0.0, 1.0)
-          : 0.0;
-      return Material(
+      final progress = LinearProgressIndicator(
+        value: duration > 0
+            ? (playback.position.inMilliseconds / duration).clamp(0.0, 1.0)
+            : 0.0,
+        semanticsLabel: '播放进度',
+        minHeight: 2,
+        stopIndicatorRadius: floating ? 0 : null,
+      );
+      final surface = Material(
         key: const Key('catalog-mini-player'),
-        color: Theme.of(context).colorScheme.surfaceContainer,
+        color: floating ? colors.surfaceContainerHigh : colors.surfaceContainer,
+        elevation: floating ? 4 : 0,
+        shadowColor: floating ? colors.shadow.withValues(alpha: 0.35) : null,
+        shape: floating
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: colors.outlineVariant),
+              )
+            : null,
+        clipBehavior: floating ? Clip.antiAlias : Clip.none,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            LinearProgressIndicator(value: progress, minHeight: 2),
+            if (!floating) progress,
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: floating
+                  ? const EdgeInsets.fromLTRB(8, 4, 4, 2)
+                  : const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Row(
                 children: [
-                  InkWell(
-                    onTap: onOpenPlayer,
-                    child: SongArtwork(track: playback.currentTrack, size: 44),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('mini-open-player'),
-                      onTap: onOpenPlayer,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              playback.currentTitle ?? '播放队列',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            if (playback.currentArtist.isNotEmpty)
-                              Text(
-                                playback.currentArtist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+                  Expanded(child: _trackLink(theme)),
                   if (playback.isLoading)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: SizedBox.square(
-                        dimension: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                    const SizedBox.square(
+                      dimension: kMinInteractiveDimension,
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            semanticsLabel: '正在加载',
+                          ),
+                        ),
                       ),
                     )
                   else
                     IconButton(
                       key: const Key('mini-toggle-play'),
                       tooltip: playback.isPlaying ? '暂停' : '播放',
+                      style: floating
+                          ? IconButton.styleFrom(
+                              backgroundColor: colors.primary,
+                              foregroundColor: colors.onPrimary,
+                            )
+                          : null,
                       onPressed: () => unawaited(playback.togglePlay()),
                       icon: Icon(
                         playback.isPlaying
@@ -123,7 +171,24 @@ class CatalogMiniPlayer extends StatelessWidget {
                 ],
               ),
             ),
+            if (floating)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 5),
+                child: progress,
+              ),
           ],
+        ),
+      );
+      if (!floating) return surface;
+      return SafeArea(
+        top: false,
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: surface,
+          ),
         ),
       );
     },
