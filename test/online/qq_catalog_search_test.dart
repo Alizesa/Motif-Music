@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -33,7 +34,7 @@ void main() {
   };
   for (final signedIn in [false, true]) {
     test(
-      '${signedIn ? 'signed' : 'anonymous'} searches keep separate cache, kind, page size and exact detail IDs',
+      'public searches and album tracks stay anonymous with signedIn=$signedIn; other details retain their route',
       () async {
         final clock = TestClock(),
             pub = FakeQqTransport(),
@@ -112,10 +113,18 @@ void main() {
           }
 
           auth.reply = (r) async {
+            expect(kind, isNot(QqSearchKind.album));
+            expect(
+              (r.jsonBody!.entries.singleWhere((e) => e.key != 'comm').value
+                  as Map)['method'],
+              isNot('DoSearchForQQMusicDesktop'),
+            );
             expect(r.cookie, contains('musickey=fixture-key'));
             return accountModuleResponse(r, answer(r.jsonBody!));
           };
           pub.reply = (r) async {
+            expect(jsonEncode(r.jsonBody), isNot(contains('fixture-key')));
+            expect((r.jsonBody!['comm'] as Map)['uin'], '0');
             final key = r.jsonBody!.keys.firstWhere((k) => k != 'comm');
             return jsonResponse({
               'code': 0,
@@ -141,19 +150,19 @@ void main() {
             item.id,
           );
         }
-        expect(pub.requests, hasLength(signedIn ? 0 : 6));
-        expect(auth.requests, hasLength(signedIn ? 6 : 0));
+        expect(pub.requests, hasLength(signedIn ? 4 : 6));
+        expect(auth.requests, hasLength(signedIn ? 2 : 0));
       },
     );
   }
-  test('signed album title search uses the ALBUM slot; exact album tracks use the personalized album contract', () async {
-    final clock = TestClock(),
-        session = await signedSession(MemoryQqVault()),
-        signed = FakeQqAccountTransport(),
-        pub = FakeQqTransport();
+  test('logged-in album credits and name search use the LX public bodies, actual offset and untouched disc order', () async {
+    final session = await signedSession(MemoryQqVault()),
+        auth = FakeQqAccountTransport(),
+        pub = FakeQqTransport(),
+        clock = TestClock();
     final account = QqAccountApi(
       sessions: session,
-      transport: signed,
+      transport: auth,
       coordinator: clock.coordinator(),
     );
     final client = QqMusicClient(
@@ -167,105 +176,105 @@ void main() {
       await session.close();
     });
     final methods = <String>[];
-    signed.reply = (r) async {
+    pub.reply = (r) async {
       final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm'),
           rpc = slot.value as Map,
           params = rpc['param'] as Map;
+      expect(r.uri.scheme, 'https');
+      expect(r.uri.host, 'u.y.qq.com');
+      expect(r.uri.queryParameters.keys, ['sign']);
+      expect(r.userAgent, 'QQMusic 14090508(android 12)');
+      final comm = r.jsonBody!['comm'] as Map;
+      expect(comm['uin'], '0');
+      expect(comm['tmeLoginType'], 0);
+      expect(comm.containsKey('authst'), isFalse);
+      expect(jsonEncode(r.jsonBody), isNot(contains('fixture-key')));
       methods.add(rpc['method'] as String);
-      expect(r.uri.toString(), 'https://u.y.qq.com/cgi-bin/musicu.fcg');
-      expect(r.cookie, contains('musickey=fixture-key'));
-      expect(r.referer, 'https://y.qq.com/');
-      if (rpc['method'] == 'DoSearchForQQMusicDesktop') {
-        expect(slot.key, 'ALBUM');
-        expect(r.userAgent, 'QQMusic 20050009(android 14)');
+      Map<String, Object?> data;
+      if (slot.key == qqPublicSearchModule) {
+        expect(r.uri.path, '/cgi-bin/musics.fcg');
         expect(params['search_type'], 2);
-        expect(params['query'], 'same name');
-        return accountModuleResponse(r, {
+        data = {
           'body': {
             'album': {
               'list': [
-                {'albumMID': 'albumA', 'albumName': 'A'},
+                {'albumMID': 'albumA', 'albumName': 'same name'},
               ],
             },
           },
           'meta': {'sum': 1},
+        };
+      } else {
+        expect(r.uri.path, '/cgi-bin/musicu.fcg');
+        expect(slot.key, 'req_0');
+        expect(rpc['module'], 'music.musichallAlbum.AlbumSongList');
+        expect(params, {
+          'albumMid': 'albumA',
+          'begin': methods.length == 2 ? 0 : 2,
+          'num': 2,
         });
+        data = {
+          'songList': methods.length == 2
+              ? [
+                  {'songInfo': songJson(mid: 'second')},
+                  {'songInfo': songJson(mid: 'first')},
+                ]
+              : [songJson(mid: 'last')],
+          'totalNum': 3,
+        };
       }
-      expect(slot.key, 'album');
-      expect(rpc['module'], 'music.musichallAlbum.AlbumSongList');
-      expect(r.userAgent, contains('Mozilla/5.0 (Linux; Android'));
-      expect(r.origin, isNull);
-      expect(r.jsonBody!['comm'], {
-        'uin': '42',
-        'format': 'json',
-        'ct': 19,
-        'cv': 0,
-        'authst': 'fixture-key',
-      });
-      expect(params, {
-        'albumMid': 'albumA',
-        'begin': methods.length == 2 ? 0 : 2,
-        'num': 2,
-        'order': 2,
-      });
-      return accountModuleResponse(r, {
-        'songList': methods.length == 2
-            ? [
-                {'songInfo': songJson(mid: 'second')},
-                {'songInfo': songJson(mid: 'first')},
-              ]
-            : [songJson(mid: 'last')],
-        'totalNum': 3,
+      return jsonResponse({
+        'code': 0,
+        slot.key: {'code': 0, 'data': data},
       });
     };
     final album = (await client.search(
       'same name',
       kind: QqSearchKind.album,
     )).items.single;
-    final one = await client.collectionTracks(
+    final first = await client.collectionTracks(
       album,
       offset: 0,
       size: 2,
       cancellation: PcmCancellation(),
     );
-    expect(one.tracks.map((t) => t.mid), ['second', 'first']);
-    expect(one.hasMore, isTrue);
-    final two = await client.collectionTracks(
+    expect(first.tracks.map((t) => t.mid), ['second', 'first']);
+    expect(first.hasMore, isTrue);
+    await session.logout();
+    final second = await client.collectionTracks(
       album,
-      offset: one.nextOffset,
+      offset: first.nextOffset,
       size: 2,
       cancellation: PcmCancellation(),
     );
-    expect(two.tracks.single.mid, 'last');
-    expect(two.hasMore, isFalse);
+    expect(second.tracks.single.mid, 'last');
+    expect(second.hasMore, isFalse);
     expect(methods, [
       'DoSearchForQQMusicDesktop',
       'GetAlbumSongList',
       'GetAlbumSongList',
     ]);
-    expect(pub.requests, isEmpty);
+    expect(auth.requests, isEmpty);
   });
-  test('album detail called directly retains a 104403 business refusal, with no anonymous retry or account reset', () async {
-    final clock = TestClock(),
-        session = await signedSession(MemoryQqVault()),
+  test('public album 104403 retains numeric evidence and does not contact or expire the account', () async {
+    final session = await signedSession(MemoryQqVault()),
         signed = FakeQqAccountTransport(),
-        pub = FakeQqTransport();
-    final account = QqAccountApi(
-      sessions: session,
-      transport: signed,
-      coordinator: clock.coordinator(),
-    );
+        pub = FakeQqTransport()
+          ..reply = (_) async => jsonResponse({
+            'code': 0,
+            'req_0': {'code': 104403},
+          });
+    final account = QqAccountApi(sessions: session, transport: signed);
     final client = QqMusicClient(
-      accountApi: account,
       transport: pub,
-      coordinator: clock.coordinator(),
+      accountApi: account,
+      coordinator: TestClock().coordinator(),
     );
     addTearDown(() async {
       client.close();
       account.close();
       await session.close();
     });
-    signed.reply = (r) async => accountModuleResponse(r, {}, code: 104403);
     await expectLater(
       client.collectionTracks(
         const QqCatalogItem(QqSearchKind.album, 'creditAlbum', 'Album'),
@@ -275,14 +284,14 @@ void main() {
       throwsA(
         isA<OnlineException>().having(
           (e) => e.toString(),
-          'business error',
+          'reason',
           contains('104403'),
         ),
       ),
     );
-    expect(signed.requests.single.jsonBody, contains('album'));
-    expect(pub.requests, isEmpty);
-    expect(session.account, isNotNull);
+    expect(pub.requests, hasLength(1));
+    expect(signed.requests, isEmpty);
+    expect(session.account?.id, '42');
   });
   test('an explicitly filtered album page is not accepted as an empty or playable album', () {
     expect(

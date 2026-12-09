@@ -8,7 +8,6 @@ const qqBrowserUserAgent =
 const qqWebUserAgent =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 const qqMusicUserAgent = 'QQMusic 14090008(android 14)';
-const qqSearchUserAgent = 'QQMusic 20050009(android 14)';
 const qqPlaylistUserAgent = 'QQMusic 2005000982(android 14)';
 
 String qqLoginPhoneNumber(String value) {

@@ -748,16 +748,10 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
       client.close();
     }
   },
-  'signed search carries the current account through the private transport':
+  'public keyword search never carries a signed account or invokes its transport':
       () async {
         final session = await signedSession(MemoryQqVault());
-        final private = FakeQqAccountTransport()
-          ..reply = (request) async => accountModuleResponse(request, {
-            'body': {
-              'song': [songJson()],
-            },
-            'meta': {'sum': 31},
-          });
+        final private = FakeQqAccountTransport();
         final public = FakeQqTransport()..reply = (_) async => searchResponse();
         final api = QqAccountApi(
           sessions: session,
@@ -766,29 +760,16 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
         );
         final client = QqMusicClient(transport: public, accountApi: api);
         try {
-          final result = await client.search(' Song ', page: 2);
+          final page = await client.search(' Song ', page: 2);
+          final body = public.requests.single.jsonBody!;
+          final params = (body[qqPublicSearchModule] as Map)['param'] as Map;
           _check(
-            private.requests.length == 1 && public.requests.isEmpty,
-            'Signed search used the anonymous catalog transport',
-          );
-          final request = private.requests.single;
-          final comm = request.jsonBody!['comm'] as Map;
-          final module = request.jsonBody!['SONG'] as Map;
-          final params = module['param'] as Map;
-          _check(
-            comm['ct'] == 19 &&
-                comm['cv'] == 1859 &&
-                comm['v'] == 1859 &&
-                comm['qq'] == '42' &&
-                comm['uin'] == '42' &&
-                comm['authst'] == 'fixture-key' &&
-                request.userAgent == qqSearchUserAgent &&
-                request.cookie.contains('musickey=fixture-key') &&
-                module['method'] == 'DoSearchForQQMusicDesktop' &&
+            private.requests.isEmpty &&
+                (body['comm'] as Map)['uin'] == '0' &&
+                !jsonEncode(body).contains('fixture-key') &&
                 params['page_num'] == 2 &&
-                params['sin'] == 30 &&
-                result.tracks.single.mid == 'songMid001',
-            'Signed search request or response lost its protocol context',
+                page.tracks.single.mid == 'songMid001',
+            'Public catalog requested a private identity',
           );
         } finally {
           client.close();
@@ -1554,38 +1535,40 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           await session.close();
         }
       },
-  'signed search cannot publish a response after switching accounts': () async {
-    final session = await signedSession(MemoryQqVault());
-    final pending = Completer<QqAccountResponse>();
-    final transport = FakeQqAccountTransport()..reply = (_) => pending.future;
-    final api = QqAccountApi(
-      sessions: session,
-      transport: transport,
-      coordinator: TestClock().coordinator(),
-    );
-    try {
-      final searching = _throws<OnlineException>(() => api.search('Song'));
-      await Future<void>.delayed(Duration.zero);
-      final attempt = await session.beginLogin();
-      await session.completeLogin(attempt, testCredential(id: '84'));
-      pending.complete(
-        accountModuleResponse(transport.requests.single, {
-          'body': {
-            'song': [songJson()],
-          },
-        }),
-      );
-      final error = await searching;
-      _check(
-        error.kind == OnlineErrorKind.sessionChanged &&
-            session.account?.id == '84',
-        'Old search data reached the new account',
-      );
-    } finally {
-      api.close();
-      await session.close();
-    }
-  },
+  'signed song detail cannot publish a response after switching accounts':
+      () async {
+        final session = await signedSession(MemoryQqVault());
+        final pending = Completer<QqAccountResponse>();
+        final transport = FakeQqAccountTransport()
+          ..reply = (_) => pending.future;
+        final api = QqAccountApi(
+          sessions: session,
+          transport: transport,
+          coordinator: TestClock().coordinator(),
+        );
+        try {
+          final searching = _throws<OnlineException>(
+            () => api.detail('songMid001'),
+          );
+          await Future<void>.delayed(Duration.zero);
+          final attempt = await session.beginLogin();
+          await session.completeLogin(attempt, testCredential(id: '84'));
+          pending.complete(
+            accountModuleResponse(transport.requests.single, {
+              'track_info': songJson(),
+            }),
+          );
+          final error = await searching;
+          _check(
+            error.kind == OnlineErrorKind.sessionChanged &&
+                session.account?.id == '84',
+            'Old signed detail reached the new account',
+          );
+        } finally {
+          api.close();
+          await session.close();
+        }
+      },
   'QQ approval follows the official graph intermediate redirect before exchange': () async {
     for (final relative in [false, true]) {
       var state = '';

@@ -31,6 +31,7 @@ import 'qq_lyric_source.dart';
 import 'qq_public_search.dart';
 import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
+import 'qq_rpc_error.dart';
 import 'qq_track.dart';
 
 /// QQ catalog and playback, with signed operations delegated to the account
@@ -80,87 +81,50 @@ class QqMusicClient
     QqSearchKind kind = QqSearchKind.song,
   }) {
     final text = qqSearchQuery(query, page: page, pageSize: pageSize);
-    return _search(
-      text,
-      page,
-      kind == QqSearchKind.singer ? min(20, pageSize) : pageSize,
-      kind,
+    final size = kind == QqSearchKind.singer ? min(20, pageSize) : pageSize;
+    // Public metadata has no account owner. Logging in must neither put a
+    // cookie on the wire nor reset this cache, pending read, or cooldown.
+    return _coordinator.run(
+      jsonEncode(['public-search', kind.name, text, page, size]),
+      ttl: const Duration(minutes: 10),
+      request: () async {
+        final data = await _publicCatalogData(
+          qqPublicSearchRequest(
+            text,
+            page,
+            size,
+            searchId: newQqSearchId(),
+            kind: kind,
+          ),
+          qqPublicSearchModule,
+          alternateSlot: 'req',
+        );
+        final meta = data['meta'];
+        if (meta is Map && (qqInt(meta['is_filter']) ?? 0) < 0) {
+          throw const OnlineException(OnlineErrorKind.rejected);
+        }
+        return parseQqSearchPage(data, page, size, kind: kind);
+      },
     );
   }
 
-  Future<QqSearchPage> _search(
-    String text,
-    int page,
-    int pageSize,
-    QqSearchKind kind,
-  ) async {
-    final account = accountApi;
-    final sessions = account?.sessions;
-    // Startup restores the vault asynchronously. A fast search must not be
-    // sent as anonymous while the saved account is still being read.
-    if (sessions?.status == QqSessionStatus.loading) {
-      await sessions!.initialize();
-    }
-    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
-    final snapshot = sessions?.snapshot;
-    if (snapshot?.credential != null) {
-      return account!.search(text, page: page, pageSize: pageSize, kind: kind);
-    }
-    // A failed signed search is not replayed automatically. A new user
-    // search with no credential can still use the public catalog.
-    void checkSession() {
-      if (snapshot != null && !sessions!.isCurrent(snapshot)) {
-        throw const OnlineException(OnlineErrorKind.sessionChanged);
+  Future<Map<String, Object?>> _publicCatalogData(
+    QqHttpRequest request,
+    String slot, {
+    String? alternateSlot,
+  }) async {
+    final root = await _json(request, publicCatalog: true);
+    final block = qqObject(
+      root[slot] ?? (alternateSlot == null ? null : root[alternateSlot]),
+    );
+    _checkCode(block, catalogLevel: QqRpcLevel.module);
+    final data = qqObject(block['data']);
+    for (final field in ['code', 'subcode']) {
+      if (data.containsKey(field)) {
+        _checkCode(data, field: field, catalogLevel: QqRpcLevel.payload);
       }
     }
-
-    try {
-      final result = await _coordinator.run(
-        jsonEncode([
-          'search',
-          snapshot?.epoch,
-          kind.name,
-          text,
-          page,
-          pageSize,
-        ]),
-        ttl: const Duration(minutes: 10),
-        request: () async {
-          checkSession();
-          final root = await _json(
-            qqPublicSearchRequest(
-              text,
-              page,
-              pageSize,
-              searchId: newQqSearchId(),
-              kind: kind,
-            ),
-          );
-          checkSession();
-          final song = qqObject(root[qqPublicSearchModule] ?? root['req']);
-          _checkCode(song);
-          final data = qqObject(song['data']);
-          for (final field in const ['code', 'subcode']) {
-            if (qqInt(data[field]) != null) _checkCode(data, field: field);
-          }
-          if (data['meta'] is Map &&
-              (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0) {
-            throw const OnlineException(OnlineErrorKind.rejected);
-          }
-          return parseQqSearchPage(data, page, pageSize, kind: kind);
-        },
-      );
-      checkSession();
-      return result;
-    } on OnlineException catch (error) {
-      checkSession();
-      if (error.kind == OnlineErrorKind.rejected) {
-        // The rejection describes the anonymous route, including its current
-        // cooldown. It does not prove that QQ requires login for every search.
-        throw QqAnonymousSearchRejected(retryAt: error.retryAt);
-      }
-      rethrow;
-    }
+    return data;
   }
 
   Future<QqPlaylistPage> collectionTracks(
@@ -169,6 +133,22 @@ class QqMusicClient
     int size = 30,
     required PcmCancellation cancellation,
   }) async {
+    if (item.kind == QqSearchKind.album) {
+      final request = qqPublicAlbumTracksRequest(
+        item,
+        offset: offset,
+        size: size,
+        cancellation: cancellation,
+      );
+      return _coordinator.runTransient(
+        cancellation: cancellation,
+        request: () async {
+          final data = await _publicCatalogData(request, 'req_0');
+          cancellation.check();
+          return parseQqCollectionPage(item.kind, data, offset, size);
+        },
+      );
+    }
     final rpc = qqCollectionRpc(item, offset: offset, size: size);
     final account = accountApi, sessions = account?.sessions;
     if (sessions?.status == QqSessionStatus.loading) {
@@ -620,23 +600,35 @@ class QqMusicClient
     return data;
   }
 
-  Future<Map<String, Object?>> _json(QqHttpRequest request) async {
+  Future<Map<String, Object?>> _json(
+    QqHttpRequest request, {
+    bool publicCatalog = false,
+  }) async {
     final response = await _transport.send(request);
+    Never httpError(OnlineErrorKind kind, {DateTime? retryAt}) {
+      if (publicCatalog) {
+        throw QqRpcException(
+          kind,
+          httpStatus: response.statusCode,
+          retryAt: retryAt,
+        );
+      }
+      throw OnlineException(kind, retryAt: retryAt);
+    }
+
     if (response.statusCode == 429 || response.statusCode == 503) {
-      throw OnlineException(
+      httpError(
         OnlineErrorKind.rateLimited,
         retryAt: _retryAt(response.retryAfter),
       );
     }
     if ({401, 403}.contains(response.statusCode) ||
         response.statusCode >= 300 && response.statusCode < 400) {
-      throw const OnlineException(OnlineErrorKind.rejected);
+      httpError(OnlineErrorKind.rejected);
     }
-    if (response.statusCode != 200) {
-      throw const OnlineException(OnlineErrorKind.transport);
-    }
+    if (response.statusCode != 200) httpError(OnlineErrorKind.transport);
     if (response.body.trimLeft().startsWith('<')) {
-      throw const OnlineException(OnlineErrorKind.rejected);
+      httpError(OnlineErrorKind.rejected);
     }
     Map<String, Object?> root;
     try {
@@ -644,22 +636,29 @@ class QqMusicClient
     } on FormatException {
       throw const OnlineException(OnlineErrorKind.malformedResponse);
     }
-    _checkCode(root);
+    _checkCode(root, catalogLevel: publicCatalog ? QqRpcLevel.root : null);
     return root;
   }
 
-  void _checkCode(Map<String, Object?> value, {String field = 'code'}) {
+  void _checkCode(
+    Map<String, Object?> value, {
+    String field = 'code',
+    QqRpcLevel? catalogLevel,
+  }) {
     final code = qqInt(value[field]);
     if (code == null) {
       throw const OnlineException(OnlineErrorKind.malformedResponse);
     }
-    if (qqBusinessRateLimitCodes.contains(code)) {
-      throw const OnlineException(OnlineErrorKind.rateLimited);
+    if (code == 0) return;
+    final kind = qqBusinessRateLimitCodes.contains(code)
+        ? OnlineErrorKind.rateLimited
+        : catalogLevel == null && qqCredentialExpiredCodes.contains(code)
+        ? OnlineErrorKind.authenticationRequired
+        : OnlineErrorKind.rejected;
+    if (catalogLevel != null) {
+      throw QqRpcException(kind, level: catalogLevel, apiCode: code);
     }
-    if (qqCredentialExpiredCodes.contains(code)) {
-      throw const OnlineException(OnlineErrorKind.authenticationRequired);
-    }
-    if (code != 0) throw const OnlineException(OnlineErrorKind.rejected);
+    throw OnlineException(kind);
   }
 
   DateTime? _retryAt(String? header) {
@@ -690,17 +689,4 @@ class QqMusicClient
     final random = Random.secure();
     return '${random.nextInt(9) + 1}${List.generate(9, (_) => random.nextInt(10)).join()}';
   }
-}
-
-/// An anonymous QQ search was refused, or is waiting out a refusal cooldown.
-final class QqAnonymousSearchRejected extends OnlineException {
-  const QqAnonymousSearchRejected({super.retryAt})
-    : super(OnlineErrorKind.rejected);
-
-  @override
-  QqAnonymousSearchRejected withRetryAt(DateTime value) =>
-      QqAnonymousSearchRejected(retryAt: value);
-
-  @override
-  String toString() => 'QQ 音乐暂未接受未登录搜索。可以稍后重试，或登录 QQ 音乐后再试。';
 }

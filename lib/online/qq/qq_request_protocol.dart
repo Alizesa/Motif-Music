@@ -1,7 +1,5 @@
 import '../domain/playback_source.dart';
 import 'auth/qq_credential.dart';
-import 'auth/qq_login_protocol.dart';
-import 'qq_catalog_item.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
 
@@ -26,14 +24,6 @@ Map<String, Object?> qqWebComm([QqCredential? credential]) => {
   'uin': credential?.accountId ?? '0',
 };
 
-Map<String, Object?> qqSearchComm([QqCredential? credential]) => {
-  ...qqPlaybackComm(credential),
-  'ct': 19,
-  'cv': 1859,
-  'v': 1859,
-  'uin': credential?.accountId ?? '',
-};
-
 String qqSearchQuery(String query, {required int page, required int pageSize}) {
   final text = query.trim().replaceAll(RegExp(r'\s+'), ' ');
   if (text.isEmpty ||
@@ -46,27 +36,6 @@ String qqSearchQuery(String query, {required int page, required int pageSize}) {
   }
   return text;
 }
-
-Map<String, Object?> qqSearchParameters(
-  String query,
-  int page,
-  int pageSize, {
-  QqSearchKind kind = QqSearchKind.song,
-}) => {
-  'query': query,
-  'search_type': kind.wireType,
-  'page_num': page,
-  'num_per_page': pageSize,
-  'sin': (page - 1) * pageSize,
-  'ein': page * pageSize,
-  'highlight': 0,
-  'cat': 2,
-  'grp': 1,
-  'nqc_flag': 0,
-  'remoteplace': 'txt.mqq.all',
-  'multi_zhida': 0,
-  'sem': 0,
-};
 
 (String, String) _qualitySpec(OnlineQuality quality) => switch (quality) {
   OnlineQuality.standard => ('M500', 'mp3'),

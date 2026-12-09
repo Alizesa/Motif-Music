@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Public request checksum adapted from LX Music Desktop (lyswhut),
 // src/renderer/utils/musicSdk/tx/utils/crypto.js. Modified for Dart and
-// restricted to anonymous catalog search. See licenses/lx-music-qq-search/LICENSE.
+// restricted to public catalog reads. See licenses/lx-music-qq-search/LICENSE.
 
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import '../../audio/controlled_pcm.dart';
 import '../network/qq_http_transport.dart';
+import 'qq_catalog_collection.dart';
 import 'qq_catalog_item.dart';
 
 const qqPublicSearchModule = 'music.search.SearchCgiService';
@@ -43,30 +45,60 @@ QqHttpRequest qqPublicSearchRequest(
   required String searchId,
   QqSearchKind kind = QqSearchKind.song,
 }) {
-  // Immutable down to the scalar parameter values: the transport's JSON is
-  // exactly the same representation used to derive the query checksum.
+  return _publicPost('musics.fcg', qqPublicSearchModule, (
+    module: qqPublicSearchModule,
+    method: 'DoSearchForQQMusicDesktop',
+    params: {
+      'grp': 1,
+      'num_per_page': pageSize,
+      'page_num': page,
+      'query': query,
+      'remoteplace': 'txt.newclient.top',
+      'search_type': kind.wireType,
+      'searchid': searchId,
+    },
+  ));
+}
+
+QqHttpRequest qqPublicAlbumTracksRequest(
+  QqCatalogItem album, {
+  required int offset,
+  required int size,
+  required PcmCancellation cancellation,
+}) {
+  if (album.kind != QqSearchKind.album) {
+    throw ArgumentError('Expected a public album');
+  }
+  return _publicPost(
+    'musicu.fcg',
+    'req_0',
+    qqCollectionRpc(album, offset: offset, size: size),
+    cancellation: cancellation,
+  );
+}
+
+QqHttpRequest _publicPost(
+  String endpoint,
+  String slot,
+  QqCollectionRpc rpc, {
+  PcmCancellation? cancellation,
+}) {
+  // The wire body and its public checksum must describe the same immutable values.
   final body = Map<String, Object?>.unmodifiable({
     'comm': _anonymousProfile,
-    qqPublicSearchModule: Map<String, Object?>.unmodifiable({
-      'module': qqPublicSearchModule,
-      'method': 'DoSearchForQQMusicDesktop',
-      'param': Map<String, Object?>.unmodifiable({
-        'grp': 1,
-        'num_per_page': pageSize,
-        'page_num': page,
-        'query': query,
-        'remoteplace': 'txt.newclient.top',
-        'search_type': kind.wireType,
-        'searchid': searchId,
-      }),
+    slot: Map<String, Object?>.unmodifiable({
+      'module': rpc.module,
+      'method': rpc.method,
+      'param': Map<String, Object?>.unmodifiable(rpc.params),
     }),
   });
   return QqHttpRequest(
-    uri: Uri.https('u.y.qq.com', '/cgi-bin/musics.fcg', {
+    uri: Uri.https('u.y.qq.com', '/cgi-bin/$endpoint', {
       'sign': _checksum(jsonEncode(body)),
     }),
     userAgent: 'QQMusic 14090508(android 12)',
     jsonBody: body,
+    cancellation: cancellation,
   );
 }
 

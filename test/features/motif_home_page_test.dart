@@ -280,7 +280,8 @@ void main() {
       await selectSearchSong(t);
       final calls = <String>[];
       transport.reply = (r) async {
-        final rpc = r.jsonBody!['req_1'] as Map;
+        final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm');
+        final rpc = slot.value as Map;
         final method = rpc['method'] as String;
         calls.add(method);
         if (method == 'get_singer_detail_info') {
@@ -290,10 +291,17 @@ void main() {
           });
         }
         expect((rpc['param'] as Map)['albumMid'], 'album001');
-        return moduleResponse({
-          'songList': [
-            {'songInfo': songJson()..['name'] = '专辑曲目'},
-          ],
+        expect(slot.key, 'req_0');
+        return jsonResponse({
+          'code': 0,
+          'req_0': {
+            'code': 0,
+            'data': {
+              'songList': [
+                {'songInfo': songJson()..['name'] = '专辑曲目'},
+              ],
+            },
+          },
         });
       };
       await t.tap(find.byKey(const Key('mini-open-player')));
@@ -365,34 +373,49 @@ void main() {
   );
 
   testWidgets(
-    'logout clears a signed collection result and prevents opening it with the next identity',
+    'logout keeps public search results but a playlist opened while signed in discards its private page',
     (t) async {
       await withSearchAccount(t, (sessions, auth, catalog) async {
-        catalog.reply = (r) async {
-          if (r.jsonBody!.containsKey('PLAYLIST')) {
-            return accountModuleResponse(r, {
+        transport.reply = (r) async => jsonResponse({
+          'code': 0,
+          qqPublicSearchModule: {
+            'code': 0,
+            'data': {
               'body': {
                 'songlist': {
                   'list': [
-                    {'dissid': 43, 'dissname': '账号里的歌单'},
+                    {'dissid': 43, 'dissname': '公开搜索结果'},
                   ],
                 },
               },
               'meta': {'sum': 1},
-            });
-          }
-          return accountModuleResponse(r, {});
-        };
+            },
+          },
+        });
+        catalog.reply = (r) async => accountModuleResponse(
+          r,
+          r.jsonBody!.containsKey('playlist')
+              ? {
+                  'songlist': [songJson()..['name'] = '账号曲目行'],
+                }
+              : {},
+        );
         await pumpHome(t, sessions: sessions, auth: auth);
         await openSearch(t);
         await t.enterText(find.byKey(const Key('qq-search-input')), '关键词');
         await t.tap(find.byKey(const ValueKey('search-kind-playlist')));
         await t.pumpAndSettle();
-        expect(find.text('账号里的歌单'), findsOneWidget);
+        await t.tap(find.text('公开搜索结果'));
+        await t.pumpAndSettle();
+        expect(find.text('账号曲目行'), findsOneWidget);
         await sessions.logout();
         await t.pumpAndSettle();
-        expect(find.text('账号里的歌单'), findsNothing);
-        expect(transport.requests, isEmpty);
+        expect(find.text('账号曲目行'), findsNothing);
+        expect(find.textContaining('账号已变化'), findsOneWidget);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.text('公开搜索结果'), findsOneWidget);
+        expect(transport.requests, hasLength(1));
       }, signedIn: true);
     },
   );
@@ -463,18 +486,25 @@ void main() {
     _ => throw StateError('Unexpected home module: $module'),
   };
   testWidgets(
-    'a signed name-only album credit distinguishes search and track-list refusals in the UI and the redacted report',
+    'a logged-in name-only public album credit distinguishes search and track-list refusals in the UI and the redacted report',
     (t) async {
       setPhoneView(t, const Size(390, 844));
       await withSearchAccount(t, (sessions, auth, catalog) async {
         var searches = 0, lists = 0;
-        catalog.reply = (r) async {
-          if (r.jsonBody!.containsKey('ALBUM')) {
+        catalog.reply = (r) async => accountModuleResponse(
+          r,
+          homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
+        );
+        transport.reply = (r) async {
+          final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm');
+          QqHttpResponse response(Map data, {int code = 0}) => jsonResponse({
+            'code': 0,
+            slot.key: {'code': code, 'data': data},
+          });
+          if (slot.key == qqPublicSearchModule) {
             searches++;
-            if (searches == 1) {
-              return accountModuleResponse(r, {}, code: 104403);
-            }
-            return accountModuleResponse(r, {
+            if (searches == 1) return response({}, code: 104403);
+            return response({
               'body': {
                 'album': {
                   'list': [
@@ -485,22 +515,19 @@ void main() {
               'meta': {'sum': 1},
             });
           }
-          if (r.jsonBody!.containsKey('album')) {
-            final params = (r.jsonBody!['album'] as Map)['param'] as Map;
-            expect(params['albumMid'], 'onlyMID123');
-            lists++;
-            if (lists == 1) return accountModuleResponse(r, {}, code: 104403);
-            return accountModuleResponse(r, {
-              'songList': [
-                {'songInfo': songJson()..['name'] = '专辑曲目一'},
-              ],
-              'totalNum': 1,
-            });
-          }
-          final rpc =
-              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
-                  as Map;
-          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+          expect(slot.key, 'req_0');
+          expect(
+            ((slot.value as Map)['param'] as Map)['albumMid'],
+            'onlyMID123',
+          );
+          lists++;
+          if (lists == 1) return response({}, code: 104403);
+          return response({
+            'songList': [
+              {'songInfo': songJson()..['name'] = '专辑曲目一'},
+            ],
+            'totalNum': 1,
+          });
         };
         await pumpHome(t, sessions: sessions, auth: auth);
         await t.tap(find.text('我的').last);
@@ -546,6 +573,7 @@ void main() {
         await t.pumpAndSettle();
         expect(find.textContaining('专辑曲目加载失败'), findsOneWidget);
         expect(find.textContaining('104403'), findsOneWidget);
+        clock.advance(const Duration(minutes: 1));
         await t.tap(find.text('重试'));
         await t.pumpAndSettle();
         expect(find.text('专辑曲目一'), findsOneWidget);
@@ -566,7 +594,7 @@ void main() {
           expect(text, isNot(contains(private)));
         }
         expect([searches, lists], [2, 2]);
-        expect(transport.requests, isEmpty);
+        expect(transport.requests, hasLength(4));
         expect(engine.openCount, 1);
         expect(sessions.account, isNotNull);
       }, signedIn: true);
@@ -1564,90 +1592,38 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('暂时无法完成搜索'), findsOneWidget);
-    expect(find.text('网络请求失败，请稍后重试。'), findsOneWidget);
+    expect(find.textContaining('网络请求失败，请稍后重试。'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
   });
 
   testWidgets(
-    'refused anonymous search opens QQ login and preserves the keyword on cancel',
-    (tester) async {
-      await withSearchAccount(tester, (sessions, auth, signed) async {
+    'catalog rejection offers only public retry, never login or an automatic account request',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, signed) async {
         transport.reply = (_) async => jsonResponse({
           'code': 0,
           qqPublicSearchModule: {'code': 2001},
         });
-        tester.view.physicalSize = const Size(360, 760);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
-        await pumpHome(
-          tester,
-          sessions: sessions,
-          auth: auth,
-          scaler: const TextScaler.linear(1.6),
-        );
-        await openSearch(tester);
-        await submitQuery(tester);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('未登录搜索'), findsOneWidget);
-        final login = find.byKey(const Key('qq-search-login'));
-        await tester.tap(login);
-        await tester.pumpAndSettle();
-        expect(find.text('登录 QQ 音乐'), findsOneWidget);
-        expect(find.text('手机 QQ'), findsOneWidget);
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-        expect(find.text('Song'), findsOneWidget);
-        expect(login, findsOneWidget);
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await openSearch(t);
+        await submitQuery(t);
+        await t.pumpAndSettle();
+        expect(find.textContaining('公开单曲搜索失败'), findsOneWidget);
+        expect(find.textContaining('2001'), findsOneWidget);
+        expect(find.byKey(const Key('qq-search-login')), findsNothing);
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
         expect(transport.requests, hasLength(1));
         expect(signed.requests, isEmpty);
-        expect(tester.takeException(), isNull);
-      });
-    },
-  );
-
-  testWidgets(
-    'successful login retries the same search exactly once under the saved account',
-    (tester) async {
-      await withSearchAccount(tester, (sessions, auth, signed) async {
-        transport.reply = (_) async => jsonResponse({'code': 2001});
-        await pumpHome(tester, sessions: sessions, auth: auth);
-        await openSearch(tester);
-        await submitQuery(tester);
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('qq-search-login')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('手机号'));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const Key('qq-login-phone')),
-          '13800000000',
-        );
-        await tester.tap(find.byKey(const Key('qq-send-code')));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const Key('qq-login-code')),
-          '123456',
-        );
-        await tester.tap(find.text('登录'));
-        await tester.pumpAndSettle();
-        expect(sessions.account, isNotNull);
-        expect(transport.requests, hasLength(1));
-        final request = signed.requests.singleWhere(
-          (r) => r.jsonBody!.containsKey('SONG'),
-        );
-        final params = (request.jsonBody!['SONG'] as Map)['param'] as Map;
-        expect(params['query'], 'Song');
-        expect(params['page_num'], 1);
-        expect(request.cookie, contains('fixture-key'));
+        clock.advance(const Duration(minutes: 2));
+        transport.reply = (_) async => searchResponse();
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
+        expect(transport.requests, hasLength(2));
         expect(find.byKey(const Key('qq-track-songMid001')), findsOneWidget);
-        expect(find.byKey(const Key('qq-search-login')), findsNothing);
       });
     },
   );
-
   testWidgets('explicit QQ rate limiting is not shown as a login problem', (
     tester,
   ) async {
@@ -1668,47 +1644,23 @@ void main() {
   });
 
   testWidgets(
-    'logged-in rejection preserves the HTTP status without a login prompt',
-    (tester) async {
-      await withSearchAccount(tester, (sessions, auth, signed) async {
-        signed.reply = (request) async => request.jsonBody!.containsKey('SONG')
-            ? accountResponse({}, status: 403)
-            : accountModuleResponse(request, {});
-        await pumpHome(tester, sessions: sessions, auth: auth);
-        await openSearch(tester);
-        await submitQuery(tester);
-        await tester.pumpAndSettle();
+    'a signed-in user sees a public 403 and the account is not invalidated',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, signed) async {
+        transport.reply = (_) async => jsonResponse({}, status: 403);
+        await pumpHome(t, sessions: sessions, auth: auth);
+        final before = signed.requests.length;
+        await openSearch(t);
+        await submitQuery(t);
+        await t.pumpAndSettle();
         expect(find.textContaining('HTTP 403'), findsOneWidget);
-        expect(find.byKey(const Key('qq-search-login')), findsNothing);
+        expect(find.text('登录 QQ 音乐'), findsNothing);
         expect(sessions.account, isNotNull);
-        expect(transport.requests, isEmpty);
-      }, signedIn: true);
-    },
-  );
-
-  testWidgets(
-    'after signed expiry the user can log in again or explicitly retry public search',
-    (tester) async {
-      await withSearchAccount(tester, (sessions, auth, signed) async {
-        signed.reply = (request) async => request.jsonBody!.containsKey('SONG')
-            ? accountResponse({}, status: 401)
-            : accountModuleResponse(request, {});
-        await pumpHome(tester, sessions: sessions, auth: auth);
-        await openSearch(tester);
-        await submitQuery(tester);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('QQ 音乐登录已失效'), findsOneWidget);
-        expect(find.byKey(const Key('qq-search-login')), findsOneWidget);
-        expect(transport.requests, isEmpty);
-        await tester.tap(find.text('重试'));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('qq-track-songMid001')), findsOneWidget);
+        expect(signed.requests, hasLength(before));
         expect(transport.requests, hasLength(1));
-        expect(sessions.account, isNull);
       }, signedIn: true);
     },
   );
-
   testWidgets('search results only issue QQ song-search requests', (
     tester,
   ) async {

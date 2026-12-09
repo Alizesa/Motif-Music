@@ -366,6 +366,35 @@ void main() {
       isEmpty,
     );
   });
+  test('an anonymous song search does not anonymize the subsequent signed playback ticket', () async {
+    final client = await open(loggedIn: true);
+    public.reply = (r) async {
+      expect(r.jsonBody, contains(qqPublicSearchModule));
+      expect((r.jsonBody!['comm'] as Map)['uin'], '0');
+      return searchResponse(
+        tracks: [
+          {
+            ...songJson(mid: track.mid),
+            'interval': 12,
+            'file': {'media_mid': track.mediaMid},
+          },
+        ],
+      );
+    };
+    final song = (await client.search('public name')).tracks.single;
+    expect(signed.requests, isEmpty);
+    final audio = await client.resolve(
+      song,
+      OnlineQuality.standard,
+    ) as ControlledOnlineStream;
+    try {
+      expect(public.requests, hasLength(1));
+      expect(signed.requests.single.cookie, contains('musickey=fixture-key'));
+      expect(mediaHeaders.single.keys, isNot(contains('cookie')));
+    } finally {
+      audio.input.close();
+    }
+  });
   test('QQ is a real checked candidate through the registry, with no cookies on the media request', () async {
     final source = await open();
     final registry = MusicSourceRegistry(qq: source);

@@ -44,7 +44,10 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
   @override
   void initState() {
     super.initState();
-    final sessions = widget.client.accountApi?.sessions;
+    // Only session-routed collections are invalidated on an account change.
+    final sessions = widget.item.kind == QqSearchKind.album
+        ? null
+        : widget.client.accountApi?.sessions;
     final epoch = sessions?.epoch;
     _sessionChanges = sessions?.changes.listen((_) {
       if (!mounted || sessions.epoch == epoch) return;

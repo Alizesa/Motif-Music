@@ -50,51 +50,46 @@ void main() {
     await sessions.close();
   });
 
-  test('a startup search waits for restoration instead of sending an anonymous request', () async {
-    final saved = await signedSession(vault);
-    await saved.close();
-    final gate = vault.nextRead = Completer<void>();
-    final pending = music.search('Song');
-    await Future<void>.delayed(Duration.zero);
-    expect(anonymous.requests, isEmpty);
-    expect(signed.requests, isEmpty);
-    gate.complete();
-    expect((await pending).tracks.single.mid, 'songMid001');
-    expect(anonymous.requests, isEmpty);
-    expect(signed.requests.single.cookie, contains('fixture-key'));
-  });
-
-  test('anonymous search remains usable without signing in', () async {
+  test(
+    'public search does not wait for an outstanding stored account restore',
+    () async {
+      final saved = await signedSession(vault);
+      await saved.close();
+      final gate = vault.nextRead = Completer<void>();
+      final restoring = sessions.initialize();
+      final search = music.search('Song');
+      await Future<void>.delayed(Duration.zero);
+      final started = anonymous.requests.length;
+      gate.complete();
+      await restoring;
+      expect((await search).tracks.single.mid, 'songMid001');
+      expect(started, 1);
+      expect(signed.requests, isEmpty);
+      expect(sessions.account, isNotNull);
+    },
+  );
+  test('search does not initialize storage or require a login', () async {
     expect((await music.search('Song')).tracks.single.mid, 'songMid001');
-    expect(sessions.status, QqSessionStatus.anonymous);
-    expect(signed.requests, isEmpty);
+    expect(sessions.status, QqSessionStatus.loading);
     expect(anonymous.requests, hasLength(1));
+    expect(signed.requests, isEmpty);
   });
-
-  test('module 2001 keeps anonymous cooldown; a signed search uses the signed queue', () async {
+  test('signing in cannot interrupt an anonymous refusal cooldown or cause a signed retry', () async {
     anonymous.reply = (_) async => jsonResponse({
       'code': 0,
       qqPublicSearchModule: {'code': 2001},
     });
-    final rejected = throwsA(
-      isA<QqAnonymousSearchRejected>().having(
-        (e) => e.retryAt,
-        'retryAt',
-        clock.now().add(const Duration(minutes: 1)),
-      ),
-    );
-    await expectLater(music.search('Song'), rejected);
-    await expectLater(music.search('Another song'), rejected);
-    expect(anonymous.requests, hasLength(1));
-    expect(signed.requests, isEmpty);
-
+    await expectLater(music.search('Song'), failure(OnlineErrorKind.rejected));
     final attempt = await sessions.beginLogin();
     await sessions.completeLogin(attempt, testCredential());
-    expect((await music.search('Song')).tracks.single.mid, 'songMid001');
+    await expectLater(
+      music.search('different'),
+      failure(OnlineErrorKind.rejected),
+    );
     expect(anonymous.requests, hasLength(1));
-    expect(signed.requests.single.cookie, contains('fixture-key'));
+    expect(signed.requests, isEmpty);
+    expect(sessions.account, isNotNull);
   });
-
   for (final field in ['code', 'subcode']) {
     test(
       'a nested $field limit is not a prompt to log in or retry immediately',
@@ -120,106 +115,69 @@ void main() {
     );
   }
 
-  test(
-    'signed refusal keeps its HTTP cause and does not fall back to anonymous',
-    () async {
-      final attempt = await sessions.beginLogin();
-      await sessions.completeLogin(attempt, testCredential());
-      signed.reply = (_) async => accountResponse({}, status: 403);
-      await expectLater(
-        music.search('Song'),
-        throwsA(
-          isA<OnlineException>()
-              .having((e) => e.kind, 'kind', OnlineErrorKind.rejected)
-              .having((e) => e.toString(), 'message', contains('HTTP 403')),
-        ),
-      );
-      expect(sessions.account, isNotNull);
-      expect(signed.requests, hasLength(1));
-      expect(anonymous.requests, isEmpty);
-    },
-  );
-
-  test('signed expiry is reported; a new explicit search can still use the public catalog', () async {
-    final attempt = await sessions.beginLogin();
-    await sessions.completeLogin(attempt, testCredential());
-    signed.reply = (_) async => accountResponse({}, status: 401);
-    await expectLater(
-      music.search('Song'),
-      failure(OnlineErrorKind.sessionExpired),
+  for (final status in [401, 403]) {
+    test(
+      'public HTTP $status never rejects the saved session or switches to the private transport',
+      () async {
+        final attempt = await sessions.beginLogin();
+        await sessions.completeLogin(attempt, testCredential());
+        anonymous.reply = (_) async => jsonResponse({}, status: status);
+        await expectLater(
+          music.search('Song'),
+          throwsA(
+            isA<OnlineException>()
+                .having((e) => e.kind, 'kind', OnlineErrorKind.rejected)
+                .having(
+                  (e) => e.toString(),
+                  'status',
+                  contains('HTTP $status'),
+                ),
+          ),
+        );
+        expect(sessions.account?.id, '42');
+        expect(anonymous.requests, hasLength(1));
+        expect(signed.requests, isEmpty);
+      },
     );
-    expect(sessions.status, QqSessionStatus.expired);
-    expect(anonymous.requests, isEmpty);
-    expect((await music.search('Song')).tracks.single.mid, 'songMid001');
-    expect(signed.requests, hasLength(1));
-    expect(anonymous.requests, hasLength(1));
-  });
-
+  }
   test(
-    'a stale anonymous result cannot publish after the user signs in',
+    'public in-flight work and cached pages are shared across login and logout',
     () async {
-      final entered = Completer<void>();
-      final body = Completer<QqHttpResponse>();
+      final entered = Completer<void>(), pending = Completer<QqHttpResponse>();
       anonymous.reply = (_) {
         entered.complete();
-        return body.future;
+        return pending.future;
       };
-      final discarded = expectLater(
-        music.search('Song'),
-        failure(OnlineErrorKind.sessionChanged),
-      );
+      final first = music.search('Song');
       await entered.future;
       final attempt = await sessions.beginLogin();
       await sessions.completeLogin(attempt, testCredential());
-      body.complete(searchResponse());
-      await discarded;
-      await music.search('Song');
-      expect(signed.requests, hasLength(1));
-    },
-  );
-
-  test('returning to anonymous search does not join pending work from before login', () async {
-    final entered = Completer<void>();
-    final body = Completer<QqHttpResponse>();
-    anonymous.reply = (_) {
-      if (anonymous.requests.length == 1) {
-        entered.complete();
-        return body.future;
-      }
-      return Future.value(searchResponse());
-    };
-    final discarded = expectLater(
-      music.search('Song'),
-      failure(OnlineErrorKind.sessionChanged),
-    );
-    await entered.future;
-    await sessions.cancelLogin(await sessions.beginLogin());
-    final next = music.search('Song');
-    body.complete(searchResponse());
-    await discarded;
-    expect((await next).tracks.single.mid, 'songMid001');
-    expect(anonymous.requests, hasLength(2));
-    expect(signed.requests, isEmpty);
-  });
-
-  test(
-    'closing the client while restoring prevents a late signed search',
-    () async {
-      final saved = await signedSession(vault);
-      await saved.close();
-      final gate = vault.nextRead = Completer<void>();
-      final closed = expectLater(
-        music.search('Song'),
-        failure(OnlineErrorKind.closed),
-      );
-      await Future<void>.delayed(Duration.zero);
-      music.close();
-      gate.complete();
-      await closed;
-      expect(anonymous.requests, isEmpty);
+      final joining = music.search('Song');
+      pending.complete(searchResponse());
+      final page = await first;
+      expect(await joining, same(page));
+      await sessions.logout();
+      expect(await music.search('Song'), same(page));
+      expect(anonymous.requests, hasLength(1));
       expect(signed.requests, isEmpty);
     },
   );
+  test('close discards a pending public search and never opens the account transport', () async {
+    final started = Completer<void>(), pending = Completer<QqHttpResponse>();
+    anonymous.reply = (_) {
+      started.complete();
+      return pending.future;
+    };
+    final result = expectLater(
+      music.search('Song'),
+      failure(OnlineErrorKind.closed),
+    );
+    await started.future;
+    music.close();
+    pending.complete(searchResponse());
+    await result;
+    expect(signed.requests, isEmpty);
+  });
 }
 
 class _DeferredVault extends MemoryQqVault {

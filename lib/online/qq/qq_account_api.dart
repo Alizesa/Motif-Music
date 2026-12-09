@@ -17,21 +17,12 @@ import 'qq_home_models.dart';
 import 'qq_home_parser.dart';
 import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
+import 'qq_rpc_error.dart';
 import 'qq_track.dart';
 
-enum _Comm { playback, personalized, album, playlist, search, web, signedApp }
+enum _Comm { playback, personalized, playlist, web, signedApp }
 
 enum _ResponseShape { standard, feed, radio, recentPlaylists }
-
-enum _RpcLevel {
-  root('顶层'),
-  module('模块'),
-  payload('数据'),
-  item('条目');
-
-  const _RpcLevel(this.label);
-  final String label;
-}
 
 /// Authenticated QQ catalog/recommendation operations share one bounded queue.
 /// A captured epoch owns every cache entry and every response publication.
@@ -261,15 +252,12 @@ class QqAccountApi {
         ...qqPlaybackComm(credential),
         'uin': credential.accountId,
       },
-      _Comm.personalized || _Comm.album => qqPersonalizedComm(credential),
-      _Comm.search => qqSearchComm(credential),
+      _Comm.personalized => qqPersonalizedComm(credential),
       _Comm.web => qqWebComm(credential),
       _Comm.playback || _Comm.playlist => qqPlaybackComm(credential),
     };
     final userAgent = switch (comm) {
       _Comm.personalized || _Comm.web => qqWebUserAgent,
-      _Comm.search => qqSearchUserAgent,
-      _Comm.album => qqBrowserUserAgent,
       _Comm.playlist => qqPlaylistUserAgent,
       _Comm.playback || _Comm.signedApp => qqMusicUserAgent,
     };
@@ -311,7 +299,7 @@ class QqAccountApi {
     speculative?.check();
     _active(snapshot);
     if (response.status == 429 || response.status == 503) {
-      throw _QqRpcException(
+      throw QqRpcException(
         OnlineErrorKind.rateLimited,
         httpStatus: response.status,
       );
@@ -322,13 +310,13 @@ class QqAccountApi {
     }
     if (response.status == 403 ||
         response.status >= 300 && response.status < 400) {
-      throw _QqRpcException(
+      throw QqRpcException(
         OnlineErrorKind.rejected,
         httpStatus: response.status,
       );
     }
     if (response.status != 200) {
-      throw _QqRpcException(
+      throw QqRpcException(
         OnlineErrorKind.transport,
         httpStatus: response.status,
       );
@@ -345,7 +333,7 @@ class QqAccountApi {
       root,
       snapshot,
       merged,
-      _RpcLevel.root,
+      QqRpcLevel.root,
       speculative: speculative,
     );
     if (topFailure != null) return topFailure;
@@ -360,7 +348,7 @@ class QqAccountApi {
           slot,
           snapshot,
           merged,
-          _RpcLevel.module,
+          QqRpcLevel.module,
           speculative: speculative,
         );
     final subFailure = await moduleFailure(sub);
@@ -394,7 +382,7 @@ class QqAccountApi {
         data,
         snapshot,
         merged,
-        _RpcLevel.payload,
+        QqRpcLevel.payload,
         speculative: speculative,
         field: field,
         optional: true,
@@ -411,7 +399,7 @@ class QqAccountApi {
           item,
           snapshot,
           merged,
-          _RpcLevel.item,
+          QqRpcLevel.item,
           speculative: speculative,
           field: 'result',
           verificationFallback: data,
@@ -426,7 +414,7 @@ class QqAccountApi {
     Map<String, Object?> value,
     QqSessionSnapshot snapshot,
     String cookie,
-    _RpcLevel level, {
+    QqRpcLevel level, {
     String field = 'code',
     bool optional = false,
     Map<String, Object?>? verificationFallback,
@@ -459,32 +447,7 @@ class QqAccountApi {
         : code == 403 || qqVerificationCodes.contains(code)
         ? OnlineErrorKind.rejected
         : OnlineErrorKind.operationRejected;
-    throw _QqRpcException(kind, level: level, apiCode: code);
-  }
-
-  Future<QqSearchPage> search(
-    String query, {
-    int page = 1,
-    int pageSize = 30,
-    QqSearchKind kind = QqSearchKind.song,
-  }) async {
-    final text = qqSearchQuery(query, page: page, pageSize: pageSize);
-    if (kind == QqSearchKind.singer && pageSize > 20) pageSize = 20;
-    final data = await _call(
-      'search:${kind.name}:$text:$page:$pageSize',
-      'music.search.SearchCgiService',
-      'DoSearchForQQMusicDesktop',
-      qqSearchParameters(text, page, pageSize, kind: kind),
-      // The desktop search RPC labels its response slot by the requested tab.
-      requestKey: kind.name.toUpperCase(),
-      comm: _Comm.search,
-      ttl: const Duration(minutes: 10),
-    );
-    if (data['meta'] is Map &&
-        (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0) {
-      throw const OnlineException(OnlineErrorKind.rejected);
-    }
-    return parseQqSearchPage(data, page, pageSize, kind: kind);
+    throw QqRpcException(kind, level: level, apiCode: code);
   }
 
   Future<List<QqTrack>> daily({bool refresh = false}) async {
@@ -711,22 +674,17 @@ class QqAccountApi {
     required PcmCancellation cancellation,
   }) async {
     final rpc = qqCollectionRpc(item, offset: offset, size: size);
-    // Signed album listings have their own envelope and disc/track order.
-    // They are catalog reads, not playback tickets. Keep the same account if
-    // QQ rejects them; do not reissue a denied request through the guest client.
     final (slot, profile) = switch (item.kind) {
-      QqSearchKind.album => ('album', _Comm.album),
       QqSearchKind.playlist => ('playlist', _Comm.playlist),
       QqSearchKind.singer => ('req_0', _Comm.signedApp),
-      QqSearchKind.song => throw ArgumentError('A song is not a collection'),
+      QqSearchKind.album ||
+      QqSearchKind.song => throw ArgumentError('Not an account collection'),
     };
     final data = await _call(
       'collection:${item.kind.name}:${item.id}:$offset',
       rpc.module,
       rpc.method,
-      item.kind == QqSearchKind.album
-          ? {...rpc.params, 'order': 2}
-          : rpc.params,
+      rpc.params,
       requestKey: slot,
       comm: profile,
       cancellation: cancellation,
@@ -828,40 +786,6 @@ class _RpcOutcome {
   const _RpcOutcome.challenge(this.challenge) : data = null;
   final Map<String, Object?>? data;
   final QqSecurityChallenge? challenge;
-}
-
-class _QqRpcException extends OnlineException implements OnlineResponseCodes {
-  const _QqRpcException(
-    super.kind, {
-    this.httpStatus = 200,
-    this.level,
-    this.apiCode,
-    super.retryAt,
-  });
-
-  @override
-  final int httpStatus;
-  final _RpcLevel? level;
-  @override
-  final int? apiCode;
-
-  @override
-  OnlineException withRetryAt(DateTime value) => _QqRpcException(
-    kind,
-    httpStatus: httpStatus,
-    level: level,
-    apiCode: apiCode,
-    retryAt: value,
-  );
-
-  @override
-  String toString() {
-    final code = apiCode;
-    final details = code == null
-        ? 'HTTP $httpStatus'
-        : 'HTTP $httpStatus，${level!.label}业务码 $code';
-    return '${super.toString()}（$details）';
-  }
 }
 
 String qqStableGuid(String deviceId) {

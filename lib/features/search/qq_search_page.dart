@@ -7,7 +7,6 @@ import '../../diagnostics/diagnostic_recorder.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_music_client.dart';
-import '../../online/qq/auth/qq_session_manager.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
@@ -19,7 +18,6 @@ class QqSearchPage extends StatefulWidget {
     required this.playback,
     this.onDownload,
     this.diagnostics,
-    this.onLogin,
     required this.onOpenCollection,
     this.initialKind = QqSearchKind.song,
     this.initialQuery = '',
@@ -32,7 +30,6 @@ class QqSearchPage extends StatefulWidget {
   final DiagnosticRecorder? diagnostics;
   final OnlinePlaybackController playback;
   final void Function(QqTrack)? onDownload;
-  final Future<void> Function()? onLogin;
 
   @override
   State<QqSearchPage> createState() => _QqSearchPageState();
@@ -42,41 +39,14 @@ class _QqSearchPageState extends State<QqSearchPage> {
   late final _query = TextEditingController(text: widget.initialQuery);
   late QqSearchKind _kind = widget.initialKind;
   List<QqCatalogItem> _items = const [];
-  StreamSubscription<QqSessionStatus>? _sessionChanges;
-  int? _resultEpoch;
   @override
   void initState() {
     super.initState();
-    final sessions = widget.client.accountApi?.sessions;
-    var epoch = sessions?.epoch;
-    _sessionChanges = sessions?.changes.listen((status) {
-      if (!mounted || sessions.epoch == epoch) return;
-      epoch = sessions.epoch;
-      // Cancelling an anonymous login attempt can publish its final epoch
-      // after the route has returned. No results exist to invalidate then.
-      if (!_loading && _page == 0) return;
-      // The explicit login action decides whether to re-submit the keyword.
-      // A rejected signed request still owns its useful session-expired error.
-      setState(() {
-        _tracks = const [];
-        _items = const [];
-        _page = 0;
-        _hasMore = false;
-        if (!_openingLogin &&
-            !(_loading && status == QqSessionStatus.expired)) {
-          _generation++;
-          _loading = false;
-          _error = _activeQuery == null
-              ? null
-              : const OnlineException(OnlineErrorKind.sessionChanged);
-        }
-      });
-    });
     if (widget.initialQuery.isNotEmpty) unawaited(_search());
   }
 
   void _changeKind(QqSearchKind kind) {
-    if (kind == _kind || _openingLogin) return;
+    if (kind == _kind) return;
     setState(() {
       _generation++;
       _kind = kind;
@@ -97,28 +67,22 @@ class _QqSearchPageState extends State<QqSearchPage> {
   int _page = 0;
   bool _hasMore = false;
   bool _loading = false;
-  bool _openingLogin = false;
   int _generation = 0;
 
   @override
   void dispose() {
     _generation++;
-    unawaited(_sessionChanges?.cancel());
     _query.dispose();
     super.dispose();
   }
 
   Future<void> _search({bool nextPage = false, bool retry = false}) async {
     final query = nextPage || retry ? _activeQuery : _query.text.trim();
-    if (_openingLogin ||
-        query == null ||
+    if (query == null ||
         query.isEmpty ||
         (nextPage && (_loading || !_hasMore)) ||
         (!nextPage && _loading && query == _activeQuery)) {
       return;
-    }
-    if (nextPage && _resultEpoch != widget.client.accountApi?.sessions.epoch) {
-      nextPage = false;
     }
     final page = nextPage ? _page + 1 : 1;
     final trace = _kind == QqSearchKind.album
@@ -152,7 +116,6 @@ class _QqSearchPageState extends State<QqSearchPage> {
           for (final item in result.items)
             if (seen.add(item.id)) item,
         ];
-        _resultEpoch = widget.client.accountApi?.sessions.epoch;
         _page = result.page;
         _hasMore = result.hasMore && result.page < 100;
       });
@@ -172,65 +135,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
     }
   }
 
-  bool get _loginCanHelp => switch (_error) {
-    QqAnonymousSearchRejected() ||
-    OnlineException(
-      kind: OnlineErrorKind.authenticationRequired ||
-          OnlineErrorKind.sessionExpired,
-    ) => true,
-    _ => false,
-  };
-
-  String _searchErrorText(Object error) => switch (error) {
-    OnlineException(kind: OnlineErrorKind.authenticationRequired) =>
-      '这次 QQ 搜索需要登录。请登录 QQ 音乐后重试。',
-    OnlineException(kind: OnlineErrorKind.sessionExpired) =>
-      'QQ 音乐登录已失效。可重新登录，也可重试公开搜索。',
-    QqAnonymousSearchRejected() => error.toString(),
-    OnlineException() when _kind == QqSearchKind.album => 'QQ 专辑搜索失败：$error',
-    OnlineException(kind: OnlineErrorKind.rejected) => 'QQ 音乐搜索：$error',
-    _ => error.toString(),
-  };
-
-  Future<void> _loginForSearch() async {
-    final openLogin = widget.onLogin;
-    final sessions = widget.client.accountApi?.sessions;
-    if (openLogin == null ||
-        sessions == null ||
-        !_loginCanHelp ||
-        _loading ||
-        _openingLogin) {
-      return;
-    }
-    final before = sessions.epoch;
-    final generation = _generation;
-    setState(() => _openingLogin = true);
-    try {
-      await openLogin();
-    } finally {
-      if (mounted) setState(() => _openingLogin = false);
-    }
-    if (!mounted ||
-        generation != _generation ||
-        sessions.epoch == before ||
-        sessions.account == null) {
-      return;
-    }
-    // Start from page one after signing in; never append signed results to an
-    // anonymous page. A cancelled login or edited input must not submit.
-    if (_query.text.trim() == _activeQuery) {
-      await _search(retry: true);
-    } else {
-      setState(() {
-        _error = null;
-        _activeQuery = null;
-        _tracks = const [];
-        _items = const [];
-        _page = 0;
-        _hasMore = false;
-      });
-    }
-  }
+  String _searchErrorText(Object error) => 'QQ 公开${_kind.label}搜索失败：$error';
 
   List<QqTrack> _appendUnique(List<QqTrack> current, List<QqTrack> incoming) {
     final ids = current.map((track) => track.identity).toSet();
@@ -272,9 +177,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                     suffixIcon: IconButton(
                       key: const Key('qq-search-submit'),
                       tooltip: '搜索',
-                      onPressed:
-                          _openingLogin ||
-                              (_loading && _query.text.trim() == _activeQuery)
+                      onPressed: _loading && _query.text.trim() == _activeQuery
                           ? null
                           : () => unawaited(_search()),
                       icon: const Icon(Icons.arrow_forward_rounded),
@@ -297,9 +200,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                           label: Text(kind.label),
                           showCheckmark: false,
                           selected: _kind == kind,
-                          onSelected: _openingLogin
-                              ? null
-                              : (_) => _changeKind(kind),
+                          onSelected: (_) => _changeKind(kind),
                         ),
                       ),
                   ],
@@ -311,18 +212,8 @@ class _QqSearchPageState extends State<QqSearchPage> {
                   content: Text(_searchErrorText(error)),
                   leading: const Icon(Icons.error_outline_rounded),
                   actions: [
-                    if (_loginCanHelp &&
-                        widget.onLogin != null &&
-                        widget.client.accountApi != null)
-                      TextButton(
-                        key: const Key('qq-search-login'),
-                        onPressed: _loading || _openingLogin
-                            ? null
-                            : () => unawaited(_loginForSearch()),
-                        child: const Text('登录 QQ 音乐'),
-                      ),
                     TextButton(
-                      onPressed: _loading || _openingLogin
+                      onPressed: _loading
                           ? null
                           : () => unawaited(
                               _search(
@@ -353,7 +244,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                                 padding: const EdgeInsets.all(12),
                                 child: OutlinedButton.icon(
                                   key: const Key('qq-search-next-page'),
-                                  onPressed: _loading || _openingLogin
+                                  onPressed: _loading
                                       ? null
                                       : () =>
                                             unawaited(_search(nextPage: true)),
