@@ -490,9 +490,14 @@ Future<FixtureRangeResponse> _openMediaRange(
 }
 
 final class LxMediaTransport implements FixtureRangeTransport {
-  LxMediaTransport(this.uri, this.owner, {LxMediaOpen? open, this.trace})
-    : _wholeFile = false,
-      _open = open ?? _openMediaRange;
+  LxMediaTransport(
+    this.uri,
+    this.owner, {
+    LxMediaOpen? open,
+    this.trace,
+    this.source = DiagnosticSource.lx,
+  }) : _wholeFile = false,
+       _open = open ?? _openMediaRange;
 
   /// Fresh downloads use a complete GET, not a playback seek/probe request.
   LxMediaTransport.download(
@@ -500,12 +505,14 @@ final class LxMediaTransport implements FixtureRangeTransport {
     this.owner, {
     LxMediaOpen? open,
     this.trace,
-  }) : _wholeFile = true,
+  }) : source = DiagnosticSource.lx,
+       _wholeFile = true,
        _open = open ?? _openMediaRange;
 
   final Uri uri;
   final PcmCancellation owner;
   final DiagnosticTrace? trace;
+  final DiagnosticSource source;
   final bool _wholeFile;
   final LxMediaOpen _open;
   static const _downloadUserAgent =
@@ -549,6 +556,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
             reply.headers['content-length']?.firstOrNull ?? '',
           );
           trace?.record(DiagnosticEvent.lxMediaResponse, {
+            DiagnosticField.source: source,
             DiagnosticField.status: reply.status,
             DiagnosticField.elapsedMs: watch.elapsedMilliseconds,
             DiagnosticField.redirects: hop,
@@ -583,6 +591,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
     } catch (error) {
       if (trace?.active == true && !scope.cancelled) {
         trace!.record(DiagnosticEvent.lxMediaFailure, {
+          DiagnosticField.source: source,
           DiagnosticField.elapsedMs: watch?.elapsedMilliseconds,
           ...diagnosticFailure(error),
         });

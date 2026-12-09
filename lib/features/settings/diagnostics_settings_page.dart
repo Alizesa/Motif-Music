@@ -37,7 +37,7 @@ class _DiagnosticsSettingsPageState extends State<DiagnosticsSettingsPage> {
   String? _result;
 
   Future<void> _export() async {
-    if (_saving || !widget.recorder.enabled) return;
+    if (_saving) return;
     setState(() {
       _saving = true;
       _result = null;
@@ -77,7 +77,11 @@ class _DiagnosticsSettingsPageState extends State<DiagnosticsSettingsPage> {
                   final enabled = widget.recorder.enabled;
                   return SwitchListTile(
                     title: const Text('记录诊断信息'),
-                    subtitle: Text(enabled ? '仅记录开启后的活动' : '未记录'),
+                    subtitle: Text(
+                      enabled
+                          ? '正在记录新事件'
+                          : '未在记录 · 已保留 ${widget.recorder.retainedEvents} 条',
+                    ),
                     value: enabled,
                     onChanged: _saving
                         ? null
@@ -90,36 +94,27 @@ class _DiagnosticsSettingsPageState extends State<DiagnosticsSettingsPage> {
               ),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text('开启后返回播放器复现问题，再到这里导出报告。仅保留近期事件，关闭记录或退出应用即清空。'),
+                child: Text(
+                  '开启后返回播放器复现问题。关闭开关只停止新增记录，再开启会接着记录。只保留本次运行的近期事件，退出应用会清空。',
+                ),
               ),
               const Text(
-                '报告包含设备环境、取址、缓冲、解码与下载状态，不含歌曲名、链接、账号凭据、音源脚本或本地路径。不会自动上传。',
+                '随时可以导出已有事件和导出时的状态快照；没有事件时也可导出。报告不含歌曲名、链接、证书内容、账号凭据或本地路径，不会自动上传。清空不会删除已导出的文件。',
               ),
               const SizedBox(height: 16),
-              AnimatedBuilder(
-                animation: widget.recorder,
-                builder: (context, _) {
-                  final canEdit = widget.recorder.enabled && !_saving;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: canEdit ? _export : null,
-                        icon: const Icon(Icons.save_alt),
-                        label: Text(_saving ? '正在保存…' : '导出诊断报告'),
-                      ),
-                      TextButton(
-                        onPressed: canEdit
-                            ? () {
-                                widget.recorder.clear();
-                                setState(() => _result = '已清空本次记录。');
-                              }
-                            : null,
-                        child: const Text('清空本次记录'),
-                      ),
-                    ],
-                  );
-                },
+              FilledButton.icon(
+                onPressed: _saving ? null : _export,
+                icon: const Icon(Icons.save_alt),
+                label: Text(_saving ? '正在保存…' : '导出诊断报告'),
+              ),
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () {
+                        widget.recorder.clear();
+                        setState(() => _result = '已清空本次记录。');
+                      },
+                child: const Text('清空本次记录'),
               ),
               if (_result case final result?)
                 Semantics(liveRegion: true, child: Text(result)),

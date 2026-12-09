@@ -7,6 +7,7 @@ import 'fixture/lx_fixture_wave.dart';
 import '../domain/online_error.dart';
 import 'lx_audio_check.dart';
 import 'lx_flac_integrity.dart';
+import 'lx_media_inspection.dart';
 import 'lx_preload_budget.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
@@ -26,22 +27,27 @@ Future<ControlledAudioInput> openLxAudio(
   LxPreloadBudget? preload,
   LxAudioCheck? check,
 }) async {
+  final inspection = check?.inspection;
   final first = await cancellation.until(
     transport.open(0, null, cancellation),
     discard: (late) => late.body.close(),
   );
   try {
+    inspection?.stage = LxMediaProbeStage.httpStatus;
     _requireMediaStatus(first.status, checked: check != null);
-    final envelope = _envelope(first, 0);
+    final envelope = _envelope(first, 0, inspection: inspection);
     final probe = _Probe(
       first.body,
       cancellation,
       limit: preload == null ? null : _preloadFirstResponseLimit,
       budget: preload,
+      inspection: inspection,
     );
     final magic = await _audioMagic(probe);
+    inspection?.observeSignature(magic);
     Sink<Uint8List> Function()? completion;
     if (_text(magic) == 'RIFF') {
+      inspection?.stage = LxMediaProbeStage.waveHeader;
       if (probe.offset != 4) throw _formatError;
       // The WAV reader checks a fixed header; its first four bytes have
       // already been read and charged by the probe above.
@@ -80,6 +86,7 @@ Future<ControlledAudioInput> openLxAudio(
     final int dataOffset;
     var seekable = envelope.ranges && envelope.tag != null;
     if (_text(magic) == 'fLaC') {
+      inspection?.stage = LxMediaProbeStage.flacMetadata;
       format = ControlledAudioFormat.flac;
       var block = await probe.read(4);
       if ((block[0] & 0x7f) != 0 || _size24(block, 1) != 34) throw _formatError;
@@ -97,6 +104,7 @@ Future<ControlledAudioInput> openLxAudio(
         if (probe.offset > lxMaximumAudioMetadata) throw _formatError;
       }
       dataOffset = probe.offset;
+      inspection?.stage = LxMediaProbeStage.flacFrames;
       final audioBytes = envelope.size - dataOffset;
       if (check == null) {
         audio = await probe.read(4);
@@ -169,13 +177,16 @@ Future<ControlledAudioInput> openLxAudio(
       format = ControlledAudioFormat.mp3;
       final frame = magic;
       dataOffset = probe.offset - 4;
+      inspection?.stage = LxMediaProbeStage.mp3FirstFrame;
       final firstFrame = _Mp3Frame.parse(frame);
+      inspection?.stage = LxMediaProbeStage.mp3NextFrame;
       final following = await probe.read(firstFrame.size);
       final next = _Mp3Frame.parse(following.sublist(following.length - 4));
       if (next.version != firstFrame.version || next.rate != firstFrame.rate) {
         throw _formatError;
       }
       final prefix = Uint8List.fromList([...frame, ...following]);
+      inspection?.stage = LxMediaProbeStage.mp3Timing;
       audio = check == null
           ? prefix
           : await _checkMp3(
@@ -188,10 +199,12 @@ Future<ControlledAudioInput> openLxAudio(
             );
       header = Uint8List(0);
     }
+    inspection?.stage = LxMediaProbeStage.payloadBounds;
     if (dataOffset + audio.length > envelope.size ||
         (check == null && dataOffset + audio.length == envelope.size)) {
       throw _formatError;
     }
+    inspection?.stage = LxMediaProbeStage.preloadPrefix;
     final extra = preload != null
         ? await probe.read(
             (lxPreloadHeadBytes - audio.length)
@@ -224,8 +237,10 @@ Future<ControlledAudioInput> openLxAudio(
 /// Leading ID3 tags describe metadata, not the audio codec. Keep both the
 /// total metadata cap and the smaller speculative read budget in force.
 Future<Uint8List> _audioMagic(_Probe probe) async {
+  probe.inspection?.stage = LxMediaProbeStage.signature;
   var magic = await probe.read(4);
   for (var n = 0; _text(magic.sublist(0, 3)) == 'ID3'; n++) {
+    probe.inspection?.stage = LxMediaProbeStage.id3Metadata;
     final version = magic[3];
     if (n >= 8 || version < 2 || version > 4) throw _formatError;
     final rest = await probe.read(6);
@@ -249,6 +264,7 @@ Future<Uint8List> _audioMagic(_Probe probe) async {
         if (end[4 + i] != rest[i]) throw _formatError;
       }
     }
+    probe.inspection?.stage = LxMediaProbeStage.signature;
     magic = await probe.read(4);
   }
   return magic;
@@ -460,8 +476,10 @@ Future<Uint8List> _checkMp3(
 
 ({int size, String? tag, bool ranges}) _envelope(
   FixtureRangeResponse response,
-  int offset,
-) {
+  int offset, {
+  LxMediaInspection? inspection,
+}) {
+  inspection?.stage = LxMediaProbeStage.responseHeaders;
   String? single(String name) {
     final values = response.headers[name];
     if (values == null) return null;
@@ -471,34 +489,48 @@ Future<Uint8List> _checkMp3(
 
   final encoding = single('content-encoding');
   final type = single('content-type')?.split(';').first.trim().toLowerCase();
+  inspection?.observeType(type);
+  inspection?.stage = LxMediaProbeStage.encoding;
   if ((encoding != null && encoding != 'identity') ||
-      single('transfer-encoding') != null ||
-      (type != null &&
-          !const {
-            'audio/mpeg',
-            'audio/mp3',
-            'audio/flac',
-            'audio/x-flac',
-            'audio/wav',
-            'audio/wave',
-            'audio/x-wav',
-            'application/octet-stream',
-            'binary/octet-stream',
-          }.contains(type))) {
+      single('transfer-encoding') != null) {
     throw _formatError;
   }
+  inspection?.stage = LxMediaProbeStage.contentType;
+  if (type != null &&
+      !const {
+        'audio/mpeg',
+        'audio/mp3',
+        'audio/flac',
+        'audio/x-flac',
+        'audio/wav',
+        'audio/wave',
+        'audio/x-wav',
+        'application/octet-stream',
+        'binary/octet-stream',
+      }.contains(type)) {
+    throw _formatError;
+  }
+  inspection?.stage = LxMediaProbeStage.contentLength;
   final length = int.tryParse(single('content-length') ?? '');
+  inspection?.contentLength = length;
   if (length == null || length < 1 || length > _maximumMediaBytes) {
     throw _rangeError;
   }
   int size;
+  inspection?.stage = LxMediaProbeStage.contentRange;
   if (response.status == 206) {
     final range = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$')
         .firstMatch(single('content-range') ?? '');
-    if (range == null ||
-        int.tryParse(range[1]!) != offset ||
-        int.tryParse(range[2]!) != offset + length - 1 ||
-        int.tryParse(range[3]!) != offset + length) {
+    final start = range == null ? null : int.tryParse(range[1]!);
+    final end = range == null ? null : int.tryParse(range[2]!);
+    final total = range == null ? null : int.tryParse(range[3]!);
+    inspection
+      ?..rangeStart = start
+      ..rangeEnd = end
+      ..rangeTotal = total;
+    if (start != offset ||
+        end != offset + length - 1 ||
+        total != offset + length) {
       throw _rangeError;
     }
     size = offset + length;
@@ -510,6 +542,7 @@ Future<Uint8List> _checkMp3(
     throw _rangeError;
   }
   if (size > _maximumMediaBytes) throw _rangeError;
+  inspection?.stage = LxMediaProbeStage.responseHeaders;
   final etag = single('etag');
   final tag =
       etag != null && RegExp(r'^"[\x21\x23-\x7e]{1,126}"$').hasMatch(etag)
@@ -666,7 +699,14 @@ final class _AudioRead implements ControlledPcmRead {
 }
 
 final class _Probe {
-  _Probe(this.body, this.cancellation, {this.limit, this.budget});
+  _Probe(
+    this.body,
+    this.cancellation, {
+    this.limit,
+    this.budget,
+    this.inspection,
+  });
+  final LxMediaInspection? inspection;
   final int? limit;
   final LxPreloadBudget? budget;
   final ControlledPcmRead body;
@@ -679,13 +719,19 @@ final class _Probe {
     while (done < count) {
       final limit = (count - done).clamp(1, 32 * 1024);
       final chunk = await cancellation.until(body.read(limit));
-      if (chunk.isEmpty || chunk.length > limit) throw _formatError;
+      if (chunk.isEmpty || chunk.length > limit) {
+        inspection?.readIssue = chunk.isEmpty
+            ? LxProbeReadIssue.earlyEnd
+            : LxProbeReadIssue.oversizedChunk;
+        throw _formatError;
+      }
       if (budget?.reserveMedia(chunk.length) == false) {
         throw const LxPreloadLimit();
       }
       result.setRange(done, done + chunk.length, chunk);
       done += chunk.length;
       offset += chunk.length;
+      inspection?.probeBytes = offset;
     }
     return result;
   }

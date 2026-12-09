@@ -17,28 +17,59 @@ Map<String, dynamic> report(
         as Map<String, dynamic>;
 
 void main() {
-  test(
-    'opt-in only, re-enabling discards earlier events and invalidates work',
-    () {
-      final recorder = DiagnosticRecorder();
-      addTearDown(recorder.dispose);
-      expect(recorder.enabled, isFalse);
-      expect(recorder.begin(DiagnosticOperation.playback), isNull);
-      recorder.record(DiagnosticEvent.lifecycle);
-      expect(() => recorder.export({}), throwsStateError);
-      recorder.setEnabled(true);
-      final old = recorder.begin(DiagnosticOperation.playback)!;
-      expect(report(recorder)['events'], isEmpty);
-      old.record(DiagnosticEvent.playbackRequested);
-      expect(report(recorder)['retainedEvents'], 1);
-      recorder.setEnabled(false);
-      expect(old.active, isFalse);
-      recorder.setEnabled(true);
-      old.record(DiagnosticEvent.playbackFailed);
-      expect(report(recorder)['events'], isEmpty);
-      expect(recorder.begin(DiagnosticOperation.download)!.id, 1);
-    },
-  );
+  test('recording is opt-in; pausing preserves history but invalidates old operations', () {
+    final recorder = DiagnosticRecorder();
+    addTearDown(recorder.dispose);
+    expect(recorder.enabled, isFalse);
+    expect(recorder.begin(DiagnosticOperation.playback), isNull);
+    recorder.record(DiagnosticEvent.lifecycle);
+    final empty = report(recorder);
+    expect(empty['captureStartedAt'], isNull);
+    expect(empty['recordingEnabled'], isFalse);
+    expect(empty['events'], isEmpty);
+    recorder.setEnabled(true);
+    final old = recorder.begin(DiagnosticOperation.playback)!;
+    old.record(DiagnosticEvent.playbackRequested);
+    final started = report(recorder)['captureStartedAt'];
+    expect(started, isNotNull);
+    recorder.setEnabled(false);
+    recorder.record(DiagnosticEvent.nativeError);
+    old.record(DiagnosticEvent.playbackFailed);
+    expect(old.active, isFalse);
+    final paused = report(recorder);
+    expect(paused['recordingEnabled'], isFalse);
+    expect(paused['retainedEvents'], 1);
+    recorder.setEnabled(true);
+    old.record(DiagnosticEvent.playbackReady);
+    final next = recorder.begin(DiagnosticOperation.playback)!;
+    next.record(DiagnosticEvent.playbackRequested);
+    final resumed = report(recorder);
+    expect(resumed['recordingEnabled'], isTrue);
+    expect(resumed['captureStartedAt'], started);
+    expect((resumed['events'] as List).map((e) => e['operationId']), [
+      old.id,
+      next.id,
+    ]);
+    expect(next.id, greaterThan(old.id));
+  });
+
+  test('clearing while off erases retained and discarded events without starting a capture', () {
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    for (var i = 0; i < DiagnosticRecorder.maxEvents + 1; i++) {
+      recorder.record(DiagnosticEvent.nativePlaying);
+    }
+    recorder.setEnabled(false);
+    expect(report(recorder)['discardedEvents'], 1);
+    recorder.clear();
+    recorder.clear();
+    final empty = report(recorder);
+    expect(empty['events'], isEmpty);
+    expect(empty['discardedEvents'], 0);
+    expect(empty['captureStartedAt'], isNull);
+    expect(recorder.enabled, isFalse);
+    recorder.dispose();
+    expect(() => recorder.export({}), throwsStateError);
+  });
 
   test('clear invalidates active traces and does not change enabled state', () {
     final recorder = DiagnosticRecorder()..setEnabled(true);

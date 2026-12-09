@@ -62,6 +62,7 @@ void main() {
   late int requestAttempts;
   var unsupportedFirst = false;
   LxRequestFailure? transportFailure;
+  LxCertificateHint? certificateHint;
   var useLastCandidate = false;
   var transientFailures = 0;
   var noResult = false;
@@ -90,6 +91,7 @@ void main() {
     blocked = false;
     unsupportedFirst = false;
     transportFailure = null;
+    certificateHint = null;
     useLastCandidate = false;
     transientFailures = 0;
     noResult = false;
@@ -196,6 +198,9 @@ void main() {
       fetch: (request, _) async {
         fetched.add(request.uri);
         if (blocked) throw const OnlineException(OnlineErrorKind.rateLimited);
+        if (certificateHint case final hint?) {
+          throw LxRequestException.certificate(hint);
+        }
         if (transportFailure case final reason?) {
           throw LxRequestException(reason);
         }
@@ -819,10 +824,18 @@ void main() {
     'a verified certificate refusal stops later script candidates',
     () async {
       final id = await enable();
+      final recorder = DiagnosticRecorder()..setEnabled(true);
+      addTearDown(recorder.dispose);
       transportFailure = LxRequestFailure.certificate;
+      certificateHint = LxCertificateHint.expired;
       requestAttempts = 3;
       await expectLater(
-        registry.resolve(track, OnlineQuality.standard, preferredSourceId: id),
+        registry.resolve(
+          track,
+          OnlineQuality.standard,
+          preferredSourceId: id,
+          trace: recorder.begin(DiagnosticOperation.playback),
+        ),
         throwsA(
           isA<LxRequestException>().having(
             (e) => e.reason,
@@ -832,6 +845,23 @@ void main() {
         ),
       );
       expect(fetched, hasLength(1));
+      final events =
+          jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
+      expect(events.where((e) => e['event'] == 'lxApiStart'), hasLength(1));
+      final failures = events
+          .where(
+            (e) => e['event'] == 'lxApiFailure' && e['reason'] == 'certificate',
+          )
+          .toList();
+      expect(failures, hasLength(3));
+      expect(failures.map((e) => e['state']), [null, 'skipped', 'skipped']);
+      expect(
+        failures.every(
+          (e) =>
+              e['certificateHint'] == 'expired' && e['reason'] == 'certificate',
+        ),
+        isTrue,
+      );
       expect(opened, isEmpty);
     },
   );

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
+import 'lx_media_inspection.dart';
 
 /// Checked against the original track, never a URL suffix, script tier claim,
 /// or the duration of a different platform's search result.
@@ -10,10 +11,12 @@ final class LxAudioCheck {
     this.expectedMs, {
     this.downloadQuality,
     this.expectedCodec,
+    this.inspection,
   });
   final int? expectedMs;
   final OnlineQuality? downloadQuality;
   final String? expectedCodec;
+  final LxMediaInspection? inspection;
 
   void verify(
     String codec,
@@ -22,6 +25,7 @@ final class LxAudioCheck {
     int? depth,
     int? rate,
   }) {
+    inspection?.observeMeasurement(codec, durationMs);
     if (expectedCodec != null && expectedCodec != codec) {
       throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongCodec);
     }

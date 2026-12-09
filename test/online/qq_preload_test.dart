@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/online/application/next_track_preloader.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_preload_budget.dart';
+import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
@@ -59,7 +63,10 @@ void main() {
     sessions = null;
   });
 
-  Future<QqMusicClient> open({bool loggedIn = false}) async {
+  Future<QqMusicClient> open({
+    bool loggedIn = false,
+    Map<String, List<String>> mediaOverrides = const {},
+  }) async {
     if (loggedIn) {
       sessions = await signedSession(MemoryQqVault());
       account = QqAccountApi(
@@ -73,10 +80,16 @@ void main() {
       now: clock.now,
       coordinator: clock.coordinator(),
       accountApi: account,
-      mediaOpen: (uri, headers, scope) {
+      mediaOpen: (uri, headers, scope) async {
         expect(uri.host, 'audio.fixture.invalid');
         mediaHeaders.add(headers);
-        return media.open(0, null, scope);
+        final response = await media.open(0, null, scope);
+        if (mediaOverrides.isEmpty) return response;
+        return FixtureRangeResponse(
+          status: response.status,
+          headers: {...response.headers, ...mediaOverrides},
+          body: response.body,
+        );
       },
     );
   }
@@ -91,6 +104,268 @@ void main() {
     budget: LxPreloadBudget(),
   );
 
+  Map mediaFailure(DiagnosticRecorder recorder) {
+    final text = utf8.decode(recorder.export({}).bytes);
+    for (final secret in [
+      'secret-path',
+      'audio.fixture.invalid',
+      'fixture-key',
+      track.mid,
+      track.mediaMid!,
+    ]) {
+      expect(text, isNot(contains(secret)));
+    }
+    return (jsonDecode(text)['events'] as List).lastWhere(
+      (e) => e['event'] == 'qqMediaFailure',
+    ) as Map;
+  }
+
+  for (final (step, reason, overrides) in [
+    (
+      'contentType',
+      'format',
+      {
+        'content-type': ['audio/private-secret-path'],
+      },
+    ),
+    (
+      'encoding',
+      'format',
+      {
+        'content-encoding': ['gzip'],
+      },
+    ),
+    (
+      'contentLength',
+      'range',
+      {
+        'content-length': ['-1'],
+      },
+    ),
+    (
+      'contentRange',
+      'range',
+      {
+        'content-length': ['4'],
+        'content-range': ['bytes 0-3/24'],
+      },
+    ),
+  ]) {
+    test(
+      'signed QQ 206 records $step/$reason before mapping, without another request or raw headers',
+      () async {
+        final recorder = DiagnosticRecorder()..setEnabled(true);
+        addTearDown(recorder.dispose);
+        final source = await open(loggedIn: true, mediaOverrides: overrides);
+        await expectLater(
+          source.resolveCancellable(
+            track,
+            OnlineQuality.standard,
+            PcmCancellation(),
+            trace: recorder.begin(DiagnosticOperation.playback),
+          ),
+          throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+        );
+        final event = mediaFailure(recorder);
+        expect(event['stage'], step);
+        expect(event['reason'], reason);
+        expect(event['expectedMedium'], 'mp3');
+        expect(event['durationMs'], 12000);
+        expect(event['signedTicket'], isTrue);
+        expect(event['measuredMs'], isNull);
+        expect(event['cached'], false);
+        if (step == 'contentType') expect(event['contentType'], 'otherAudio');
+        if (step == 'contentRange') {
+          expect(
+            [
+              event['rangeStart'],
+              event['rangeEnd'],
+              event['rangeTotal'],
+              event['contentLength'],
+            ],
+            [0, 3, 24, 4],
+          );
+        }
+        expect(event['probeBytes'], 0);
+        expect(signed.requests, hasLength(1));
+        expect(public.requests, isEmpty);
+        expect(media.opens, hasLength(1));
+      },
+    );
+  }
+  for (final (step, bytes, signature) in [
+    ('id3Metadata', Uint8List.fromList([73, 68, 51, 9]), null),
+    (
+      'mp3FirstFrame',
+      Uint8List.fromList(ascii.encode('OggSprivate-secret-path')),
+      'ogg',
+    ),
+    ('mp3NextFrame', mp3Fixture(id3: false).sublist(0, 10), 'mpegSync'),
+  ]) {
+    test(
+      'media probe explains $step without exporting a payload or retrying the same source',
+      () async {
+        final recorder = DiagnosticRecorder()..setEnabled(true);
+        addTearDown(recorder.dispose);
+        media = EncodedFixtureTransport(bytes);
+        final source = await open();
+        await expectLater(
+          source.resolveCancellable(
+            track,
+            OnlineQuality.standard,
+            PcmCancellation(),
+            trace: recorder.begin(DiagnosticOperation.playback),
+          ),
+          throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+        );
+        final e = mediaFailure(recorder);
+        expect(e['stage'], step);
+        expect(e['signature'], signature);
+        if (step == 'mp3NextFrame') {
+          expect(e['readError'], 'earlyEnd');
+          expect(e['probeBytes'], 10);
+        }
+        expect(media.opens, hasLength(1));
+      },
+    );
+  }
+  test('a cached definitive QQ refusal is distinct from a new MP3 timing rejection', () async {
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    addTearDown(recorder.dispose);
+    final source = await open();
+    media = EncodedFixtureTransport(
+      mp3Fixture(id3: false).sublist(0, 417 * 150),
+    );
+    for (final cached in [false, true]) {
+      await expectLater(
+        source.resolveCancellable(
+          track,
+          OnlineQuality.standard,
+          PcmCancellation(),
+          trace: recorder.begin(DiagnosticOperation.playback),
+        ),
+        throwsA(isA<LxAudioCheckFailure>()),
+      );
+      final event = mediaFailure(recorder);
+      expect(event['cached'], cached);
+      expect(event['stage'], cached ? 'cachedRejection' : 'mp3Timing');
+      expect(event['reason'], 'wrongDuration');
+      expect(event['signedTicket'], isFalse);
+      if (!cached) {
+        expect(event['medium'], 'mp3');
+        expect(event['measuredMs'], isA<int>());
+      }
+    }
+    expect(media.opens, hasLength(1));
+  });
+  test('paused export preserves the two different failures of one signed high-quality playback', () async {
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    addTearDown(recorder.dispose);
+    // Valid synthetic MP3 bytes, but the simulated CDN labels them as text.
+    final source = await open(
+      loggedIn: true,
+      mediaOverrides: {
+        'content-type': ['text/plain'],
+      },
+    );
+    signed.reply = (r) async => accountModuleResponse(r, {
+      'midurlinfo': [
+        {
+          'result': 0,
+          'songmid': track.mid,
+          'purl': 'M800${track.mediaMid}.mp3',
+        },
+      ],
+      'sip': ['https://audio.fixture.invalid/'],
+    });
+    final backup = FakePlaybackSource('backup')
+      ..reply = (_, _) async => throw const LxRequestException.certificate(
+        LxCertificateHint.untrustedIssuer,
+      );
+    final registry = MusicSourceRegistry(
+      qq: source,
+      thirdPartySources: [
+        MusicSourceRegistration(name: 'backup', resolver: backup),
+      ],
+    );
+    addTearDown(registry.close);
+    final trace = recorder.begin(DiagnosticOperation.playback)!;
+    await expectLater(
+      registry.resolve(
+        track,
+        OnlineQuality.high,
+        fallbackOrder: ['backup'],
+        trace: trace,
+      ),
+      throwsA(isA<LxRequestException>()),
+    );
+    recorder.setEnabled(false);
+    final events =
+        jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
+    expect(events.every((e) => e['operationId'] == trace.id), isTrue);
+    expect(
+      events.map((e) => e['event']),
+      containsAllInOrder([
+        'sourceRequest',
+        'lxMediaResponse',
+        'qqMediaFailure',
+        'sourceFailure',
+        'sourceFallback',
+        'sourceRequest',
+        'sourceFailure',
+      ]),
+    );
+    final response = events.firstWhere((e) => e['event'] == 'lxMediaResponse');
+    expect(response['status'], 206);
+    expect(response['source'], 'qq');
+    final qq = mediaFailure(recorder);
+    expect(
+      [qq['stage'], qq['reason'], qq['signedTicket'], qq['quality']],
+      ['contentType', 'format', true, 'high'],
+    );
+    expect(
+      events
+          .where((e) => e['event'] == 'sourceFailure')
+          .map((e) => e['reason']),
+      ['unsupportedFormat', 'certificate'],
+    );
+    expect(events.last['certificateHint'], 'untrustedIssuer');
+    expect(media.opens, hasLength(1));
+    expect(backup.calls, hasLength(1));
+  });
+  test('pausing then restarting capture never publishes a late QQ media failure from the old trace', () async {
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    addTearDown(recorder.dispose);
+    final entered = Completer<void>(), release = Completer<void>();
+    final source = client = QqMusicClient(
+      transport: public,
+      coordinator: clock.coordinator(),
+      mediaOpen: (uri, headers, cancel) async {
+        entered.complete();
+        await release.future;
+        return EncodedFixtureTransport(Uint8List(4)).open(0, null, cancel);
+      },
+    );
+    final failure = expectLater(
+      source.resolveCancellable(
+        track,
+        OnlineQuality.standard,
+        PcmCancellation(),
+        trace: recorder.begin(DiagnosticOperation.playback),
+      ),
+      throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+    );
+    await entered.future;
+    recorder.setEnabled(false);
+    recorder.clear();
+    recorder.setEnabled(true);
+    release.complete();
+    await failure;
+    expect(
+      jsonDecode(utf8.decode(recorder.export({}).bytes))['events'],
+      isEmpty,
+    );
+  });
   test('QQ is a real checked candidate through the registry, with no cookies on the media request', () async {
     final source = await open();
     final registry = MusicSourceRegistry(qq: source);

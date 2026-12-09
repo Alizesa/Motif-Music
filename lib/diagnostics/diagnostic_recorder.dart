@@ -28,6 +28,7 @@ enum DiagnosticEvent {
   lxApiFailure,
   lxMediaResponse,
   lxMediaFailure,
+  qqMediaFailure,
   lxMediaReady,
   engineOpening,
   playbackReady,
@@ -106,6 +107,17 @@ enum DiagnosticField {
   totalBytes,
   directorySelected,
   lxAvailable,
+  certificateHint,
+  expectedMedium,
+  measuredMs,
+  signedTicket,
+  contentType,
+  signature,
+  contentLength,
+  rangeStart,
+  rangeEnd,
+  rangeTotal,
+  probeBytes,
 }
 
 enum DiagnosticOperation { playback, download, preload }
@@ -180,17 +192,24 @@ final class DiagnosticRecorder extends ChangeNotifier {
 
   bool get enabled => _enabled;
   int get captureGeneration => _generation;
+  int get retainedEvents => _events.length;
 
   void setEnabled(bool value) {
     if (_closed || value == _enabled) return;
     _enabled = value;
-    _reset();
+    _generation++; // Pausing retires in-flight operations, not their history.
+    if (value && _startedAt == null) {
+      _startedAt = DateTime.now().toUtc();
+      _clock.start();
+    }
+    // atMs is elapsed since captureStartedAt, including gaps while paused.
     notifyListeners();
   }
 
   void clear() {
-    if (!enabled) return;
+    if (_closed) return;
     _reset();
+    notifyListeners();
   }
 
   void _reset() {
@@ -242,14 +261,14 @@ final class DiagnosticRecorder extends ChangeNotifier {
   }
 
   DiagnosticReport export(Map<DiagnosticSection, DiagnosticFacts> snapshot) {
-    final startedAt = _startedAt;
-    if (!enabled || startedAt == null) throw StateError('Diagnostics disabled');
+    if (_closed) throw StateError('Diagnostics closed');
     final now = DateTime.now().toUtc();
     final time = now.toIso8601String();
     final json = const JsonEncoder.withIndent('  ').convert({
       'schema': 1,
       'app': 'Motif',
-      'captureStartedAt': startedAt.toIso8601String(),
+      'captureStartedAt': _startedAt?.toIso8601String(),
+      'recordingEnabled': enabled,
       'exportedAt': time,
       'environment': _environment(),
       'retainedEvents': _events.length,

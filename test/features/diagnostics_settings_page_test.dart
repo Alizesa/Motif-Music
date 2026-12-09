@@ -7,6 +7,42 @@ import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 
 void main() {
+  testWidgets(
+    'clear and manual snapshot export work even if recording was never enabled',
+    (t) async {
+      final recorder = DiagnosticRecorder();
+      addTearDown(recorder.dispose);
+      var snapshots = 0;
+      Map? output;
+      await t.pumpWidget(
+        MaterialApp(
+          home: DiagnosticsSettingsPage(
+            recorder: recorder,
+            snapshot: () {
+              snapshots++;
+              return {
+                DiagnosticSection.app: {DiagnosticField.ready: true},
+              };
+            },
+            save: (r) async {
+              output = jsonDecode(utf8.decode(r.bytes)) as Map;
+              return true;
+            },
+          ),
+        ),
+      );
+      await t.tap(find.text('清空本次记录'));
+      await t.pumpAndSettle();
+      expect(snapshots, 0);
+      await t.tap(find.text('导出诊断报告'));
+      await t.pumpAndSettle();
+      expect(snapshots, 1);
+      expect(recorder.enabled, isFalse);
+      expect(output!['events'], isEmpty);
+      expect(output!['captureStartedAt'], isNull);
+      expect(output!['snapshot']['app']['ready'], isTrue);
+    },
+  );
   testWidgets('records only after switch-on and requires a user export', (
     tester,
   ) async {
@@ -30,7 +66,7 @@ void main() {
     );
     final exportButton = find.widgetWithText(FilledButton, '导出诊断报告');
     final toggle = find.byType(SwitchListTile);
-    expect(tester.widget<FilledButton>(exportButton).onPressed, isNull);
+    expect(tester.widget<FilledButton>(exportButton).onPressed, isNotNull);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(recorder.enabled, isTrue);
@@ -38,6 +74,9 @@ void main() {
       DiagnosticField.buffering: true,
     });
     expect(outputs, isEmpty);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(recorder.enabled, isFalse);
     await tester.tap(exportButton);
     await tester.pump();
     expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
@@ -48,10 +87,17 @@ void main() {
     save.complete(true);
     await tester.pumpAndSettle();
     expect(find.text('诊断报告已保存，可手动发送给开发者。'), findsOneWidget);
-    await tester.tap(toggle);
+    await tester.tap(find.text('清空本次记录'));
     await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(exportButton).onPressed, isNull);
+    expect(tester.widget<FilledButton>(exportButton).onPressed, isNotNull);
     expect(recorder.enabled, isFalse);
+    await tester.tap(exportButton);
+    await tester.pumpAndSettle();
+    expect(
+      (jsonDecode(utf8.decode(outputs.last.bytes)) as Map)['events'],
+      isEmpty,
+    );
+    expect(find.textContaining('已保留 0 条'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -17,10 +17,20 @@ enum LxRequestFailure {
   scriptCancelled,
 }
 
+/// Evidence from an already rejected handshake, not an alternative validator.
+enum LxCertificateHint {
+  expired,
+  notYetValid,
+  hostnameMismatch,
+  untrustedIssuer,
+  unknown,
+}
+
 /// Fixed reasons only: never include request URLs, header values or bodies.
 final class LxRequestException extends OnlineException {
   const LxRequestException(this.reason)
-    : super(
+    : certificateHint = null,
+      super(
         reason == LxRequestFailure.dns ||
                 reason == LxRequestFailure.connect ||
                 reason == LxRequestFailure.tls ||
@@ -38,6 +48,12 @@ final class LxRequestException extends OnlineException {
             : OnlineErrorKind.rejected,
       );
 
+  const LxRequestException.certificate(LxCertificateHint hint)
+    : certificateHint = hint,
+      reason = LxRequestFailure.certificate,
+      super(OnlineErrorKind.transport);
+
+  final LxCertificateHint? certificateHint;
   final LxRequestFailure reason;
   bool get isTlsFailure =>
       reason == LxRequestFailure.tls || reason == LxRequestFailure.certificate;

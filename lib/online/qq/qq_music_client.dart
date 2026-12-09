@@ -7,6 +7,7 @@ import '../../audio/controlled_audio_lease.dart';
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
+import '../../diagnostics/diagnostic_failure.dart';
 import '../../lyrics/lyric_disk_cache.dart';
 import '../../lyrics/timed_lyrics.dart';
 import '../domain/online_error.dart';
@@ -14,6 +15,7 @@ import '../domain/playback_source.dart';
 import '../lx/fixture/lx_fixture_wave.dart';
 import '../lx/lx_audio_check.dart';
 import '../lx/lx_audio_media.dart';
+import '../lx/lx_media_inspection.dart';
 import '../lx/lx_network.dart';
 import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
@@ -439,14 +441,54 @@ class QqMusicClient
         if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
       }
       check();
+      final expectedCodec = switch (quality) {
+        OnlineQuality.standard || OnlineQuality.high => 'mp3',
+        _ => 'flac',
+      };
+      final inspection = trace?.active == true ? LxMediaInspection() : null;
+      void recordMediaFailure(Object error, {bool cached = false}) {
+        if (trace == null ||
+            !trace.active ||
+            inspection == null ||
+            work.cancelled) {
+          return;
+        }
+        trace.record(DiagnosticEvent.qqMediaFailure, {
+          DiagnosticField.stage: inspection.stage,
+          DiagnosticField.quality: quality,
+          DiagnosticField.expectedMedium: expectedCodec == 'mp3'
+              ? DiagnosticMedium.mp3
+              : DiagnosticMedium.flac,
+          DiagnosticField.durationMs: ms,
+          DiagnosticField.measuredMs: inspection.measuredMs,
+          DiagnosticField.medium: inspection.measuredMedium,
+          DiagnosticField.signedTicket: initial?.credential != null,
+          DiagnosticField.cached: cached,
+          DiagnosticField.contentType: inspection.contentType,
+          DiagnosticField.contentLength: inspection.contentLength,
+          DiagnosticField.rangeStart: inspection.rangeStart,
+          DiagnosticField.rangeEnd: inspection.rangeEnd,
+          DiagnosticField.rangeTotal: inspection.rangeTotal,
+          DiagnosticField.signature: inspection.signature,
+          DiagnosticField.probeBytes: inspection.probeBytes,
+          DiagnosticField.readError: inspection.readIssue,
+          ...diagnosticFailure(error),
+        });
+      }
+
       final key = (session?.epoch, track.identity, quality, ms, ticket);
       _rejected.removeWhere((_, v) => !v.$1.isAfter(_now()));
-      if (_rejected[key] case final previous?) throw previous.$2;
+      if (_rejected[key] case final previous?) {
+        inspection?.stage = LxMediaProbeStage.cachedRejection;
+        recordMediaFailure(previous.$2, cached: true);
+        throw previous.$2;
+      }
       final media = LxMediaTransport(
         ticket,
         owner,
         open: mediaOpen,
         trace: trace,
+        source: DiagnosticSource.qq,
       );
       try {
         input = await work.until<ControlledAudioInput>(
@@ -455,10 +497,8 @@ class QqMusicClient
             work,
             check: LxAudioCheck(
               ms,
-              expectedCodec: switch (quality) {
-                OnlineQuality.standard || OnlineQuality.high => 'mp3',
-                _ => 'flac',
-              },
+              expectedCodec: expectedCodec,
+              inspection: inspection,
             ),
             preload: budget,
           ),
@@ -466,6 +506,7 @@ class QqMusicClient
         );
       } on LxAudioCheckFailure catch (e) {
         check();
+        recordMediaFailure(e);
         if (const {
           LxAudioCheckIssue.wrongDuration,
           LxAudioCheckIssue.wrongCodec,
@@ -480,6 +521,7 @@ class QqMusicClient
         }
         rethrow;
       } on FixtureMediaException catch (e) {
+        recordMediaFailure(e);
         if (e.kind == FixtureMediaFailure.denied) {
           throw const OnlineException(OnlineErrorKind.rejected);
         }
@@ -489,6 +531,7 @@ class QqMusicClient
               : OnlineErrorKind.unsupportedFormat,
         );
       } on OnlineException catch (e) {
+        recordMediaFailure(e);
         if (speculative &&
             canTryNextSource(e) &&
             e.kind != OnlineErrorKind.unavailable) {
@@ -508,7 +551,10 @@ class QqMusicClient
       }
       final owned = bindControlledAudioLease(input, release);
       if (owned == null) {
-        throw const OnlineException(OnlineErrorKind.unsupportedFormat);
+        const error = OnlineException(OnlineErrorKind.unsupportedFormat);
+        inspection?.stage = LxMediaProbeStage.streamBinding;
+        recordMediaFailure(error);
+        throw error;
       }
       accepted = true;
       return ControlledOnlineStream(

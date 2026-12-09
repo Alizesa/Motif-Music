@@ -148,22 +148,70 @@ Future<RawSecureSocket> secureLxSocket(
   String host,
   SecurityContext? context,
 ) async {
-  var certificateRejected = false;
+  X509Certificate? rejected;
   try {
     return await RawSecureSocket.secure(
       raw,
       host: host,
       context: context,
-      onBadCertificate: (_) {
-        certificateRejected = true;
+      onBadCertificate: (cert) {
+        rejected = cert;
         return false;
       },
     );
-  } on HandshakeException {
-    throw LxRequestException(
-      certificateRejected ? LxRequestFailure.certificate : LxRequestFailure.tls,
+  } on HandshakeException catch (error) {
+    final cert = rejected;
+    if (cert == null) throw const LxRequestException(LxRequestFailure.tls);
+    throw LxRequestException.certificate(
+      rejectedLxCertificateHint(error, cert, DateTime.now()),
     );
   }
+}
+
+// Match only the TLS library's explicit verification reason. Native text may
+// contain paths or host names: never save it or parse a subject/CN as a SAN.
+final _verificationReason = RegExp(
+  r'\bCERTIFICATE_VERIFY_FAILED:[ \t]*([a-z -]+)(?=[(\r\n]|$)',
+  caseSensitive: false,
+);
+LxCertificateHint rejectedLxCertificateHint(
+  HandshakeException error,
+  X509Certificate cert,
+  DateTime now,
+) {
+  for (final message in [error.osError?.message, error.message]) {
+    if (message == null || message.length > 4096) continue;
+    final reason = _verificationReason
+        .firstMatch(message)?[1]
+        ?.trim()
+        .toLowerCase();
+    switch (reason) {
+      case 'certificate has expired':
+        return LxCertificateHint.expired;
+      case 'certificate is not yet valid':
+        return LxCertificateHint.notYetValid;
+      case 'hostname mismatch' || 'ip address mismatch':
+        return LxCertificateHint.hostnameMismatch;
+      case 'unable to get local issuer certificate' ||
+          'unable to get issuer certificate' ||
+          'unable to verify the first certificate' ||
+          'self signed certificate' ||
+          'self-signed certificate' ||
+          'self signed certificate in certificate chain' ||
+          'self-signed certificate in certificate chain' ||
+          'certificate not trusted':
+        return LxCertificateHint.untrustedIssuer;
+    }
+  }
+  // Some backends report only a generic rejection. The presented cert's
+  // dates can establish a time-window problem, but not a trust/hostname cause.
+  try {
+    if (now.isBefore(cert.startValidity)) return LxCertificateHint.notYetValid;
+    if (now.isAfter(cert.endValidity)) return LxCertificateHint.expired;
+  } catch (_) {
+    // Introspection must never replace the original certificate denial.
+  }
+  return LxCertificateHint.unknown;
 }
 
 InternetAddress selectLxPublicAddress(List<InternetAddress> addresses) {

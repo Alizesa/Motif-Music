@@ -52,6 +52,12 @@ DiagnosticFacts diagnosticFailure(Object error) => {
     ArgumentError() => _Failure.invalidArgument,
     _ => _Failure.unknown,
   },
+  if (error case LxRequestException(
+    reason: LxRequestFailure.certificate,
+    :final certificateHint,
+  ))
+    DiagnosticField.certificateHint:
+        certificateHint ?? LxCertificateHint.unknown,
   DiagnosticField.code: switch (error) {
     DownloadStorageException(:final osCode) => osCode,
     MpvCommandException(:final code) => code,

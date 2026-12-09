@@ -461,7 +461,8 @@ final class _LxRequestBroker {
     if (terminal case final failure?) {
       trace?.record(DiagnosticEvent.lxApiFailure, {
         DiagnosticField.candidate: candidate,
-        DiagnosticField.reason: failure.kind,
+        DiagnosticField.state: DiagnosticResult.skipped,
+        ...diagnosticFailure(failure),
       });
       return refused;
     }

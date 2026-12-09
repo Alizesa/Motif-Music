@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/online/lx/lx_http_connection.dart';
+import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/diagnostics/diagnostic_failure.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/network/source_tls_context.dart';
 
@@ -209,7 +212,16 @@ subjectAltName=DNS:$host
     messenger.setMockMethodCallHandler(channel, (_) async => [ca]);
     final context = await androidSourceTlsContext();
     await expectLater(exchange(context, name: 'wrong.motif.test'), rejected);
-    await expectLater(exchange(context, expired: true), rejected);
+    await expectLater(
+      exchange(context, expired: true),
+      throwsA(
+        isA<LxRequestException>().having(
+          (e) => e.certificateHint,
+          'certificate evidence',
+          LxCertificateHint.expired,
+        ),
+      ),
+    );
     expect(
       canTryNextSource(const LxRequestException(LxRequestFailure.certificate)),
       isFalse,
@@ -225,6 +237,65 @@ subjectAltName=DNS:$host
     await expectLater(exchange(await androidSourceTlsContext()), rejected);
   });
 
+  test('only explicit native verification reasons or directly observed certificate dates may become fixed hints', () {
+    final now = DateTime.utc(2026, 12, 9), one = const Duration(days: 1);
+    final valid = _ValidityOnly(now.subtract(one), now.add(one));
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    addTearDown(recorder.dispose);
+    LxCertificateHint hint(String message, X509Certificate cert) =>
+        rejectedLxCertificateHint(
+          HandshakeException('TLS in client', OSError(message)),
+          cert,
+          now,
+        );
+    for (final (native, expected) in [
+      ('Hostname mismatch', LxCertificateHint.hostnameMismatch),
+      (
+        'unable to get local issuer certificate',
+        LxCertificateHint.untrustedIssuer,
+      ),
+      ('certificate has expired', LxCertificateHint.expired),
+      ('application verification failure', LxCertificateHint.unknown),
+      ('unlisted private-leaf', LxCertificateHint.unknown),
+    ]) {
+      final h = hint(
+        'CERTIFICATE_VERIFY_FAILED: $native (private-host/secret-path:5)',
+        valid,
+      );
+      expect(h, expected);
+      recorder.record(
+        DiagnosticEvent.lxApiFailure,
+        diagnosticFailure(LxRequestException.certificate(h)),
+      );
+    }
+    expect(
+      hint('Unrelated path containing hostname mismatch', valid),
+      LxCertificateHint.unknown,
+    );
+    expect(
+      hint('no native reason', _ValidityOnly(now.add(one), now.add(one * 2))),
+      LxCertificateHint.notYetValid,
+    );
+    expect(
+      hint(
+        'no native reason',
+        _ValidityOnly(now.subtract(one * 2), now.subtract(one)),
+      ),
+      LxCertificateHint.expired,
+    );
+    final report = utf8.decode(recorder.export({}).bytes);
+    final events = jsonDecode(report)['events'] as List;
+    expect(events.first['certificateHint'], 'hostnameMismatch');
+    expect(events.every((e) => e['reason'] == 'certificate'), isTrue);
+    for (final secret in [
+      'private-leaf',
+      'private-host',
+      'secret-path',
+      'CERTIFICATE_VERIFY_FAILED',
+    ]) {
+      expect(report, isNot(contains(secret)));
+    }
+  });
   test('a non-TLS peer does not get labelled a bad certificate', () async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final sub = server.listen((peer) {
@@ -252,4 +323,12 @@ subjectAltName=DNS:$host
       await server.close();
     }
   });
+}
+
+class _ValidityOnly extends Fake implements X509Certificate {
+  _ValidityOnly(this.startValidity, this.endValidity);
+  @override
+  final DateTime startValidity;
+  @override
+  final DateTime endValidity;
 }
