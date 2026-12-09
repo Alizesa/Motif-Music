@@ -30,7 +30,7 @@ typedef _Details = ({
   QqTrack? track,
   String? title,
   String artist,
-  bool loading,
+  bool canRetry,
   String? error,
 });
 
@@ -45,7 +45,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
       track: p.currentTrack,
       title: p.currentTitle,
       artist: p.currentArtist,
-      loading: p.isLoading,
+      canRetry: p.canRetry,
       error: p.error,
     );
   }
@@ -229,10 +229,8 @@ class _CoverPane extends StatelessWidget {
                 if (info.error case final error?) ...[
                   const SizedBox(height: 12),
                   Text(error, textAlign: TextAlign.center),
-                  TextButton(
-                    onPressed: info.loading ? null : onRetry,
-                    child: const Text('重试'),
-                  ),
+                  if (info.canRetry)
+                    TextButton(onPressed: onRetry, child: const Text('重试')),
                 ],
               ],
             ),

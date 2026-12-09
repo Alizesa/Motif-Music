@@ -70,7 +70,12 @@ class CatalogMiniPlayer extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    playback.currentTitle ?? '播放队列',
+                    playback.currentTitle ??
+                        (playback.isLoading
+                            ? '正在加载'
+                            : playback.hasMedia
+                            ? '播放队列'
+                            : '暂无播放'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: floating ? theme.textTheme.titleSmall : null,
@@ -97,12 +102,13 @@ class CatalogMiniPlayer extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: playback,
     builder: (context, _) {
-      if (!playback.hasMedia) return const SizedBox.shrink();
+      final hasMedia = playback.hasMedia;
+      if (!floating && !hasMedia) return const SizedBox.shrink();
       final theme = Theme.of(context);
       final colors = theme.colorScheme;
       final duration = playback.duration.inMilliseconds;
       final progress = LinearProgressIndicator(
-        value: duration > 0
+        value: hasMedia && duration > 0
             ? (playback.position.inMilliseconds / duration).clamp(0.0, 1.0)
             : 0.0,
         semanticsLabel: '播放进度',
@@ -148,16 +154,18 @@ class CatalogMiniPlayer extends StatelessWidget {
                   else
                     IconButton(
                       key: const Key('mini-toggle-play'),
-                      tooltip: playback.isPlaying ? '暂停' : '播放',
+                      tooltip: hasMedia && playback.isPlaying ? '暂停' : '播放',
                       style: floating
                           ? IconButton.styleFrom(
                               backgroundColor: colors.primary,
                               foregroundColor: colors.onPrimary,
                             )
                           : null,
-                      onPressed: () => unawaited(playback.togglePlay()),
+                      onPressed: hasMedia
+                          ? () => unawaited(playback.togglePlay())
+                          : null,
                       icon: Icon(
-                        playback.isPlaying
+                        hasMedia && playback.isPlaying
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
                       ),

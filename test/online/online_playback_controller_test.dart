@@ -18,7 +18,7 @@ import '../support/library_fixtures.dart';
 import 'playback_fakes.dart';
 
 void main() {
-  late FakeAudioEngine engine;
+  late _EventEngine engine;
   late FakePlaybackSource qq;
   late FakePlaybackSource custom;
   late OnlinePlaybackSettingsController settings;
@@ -33,7 +33,7 @@ void main() {
   );
 
   setUp(() async {
-    engine = FakeAudioEngine();
+    engine = _EventEngine();
     qq = FakePlaybackSource('qq');
     custom = FakePlaybackSource('custom');
     settings = OnlinePlaybackSettingsController(
@@ -105,6 +105,95 @@ void main() {
       qq.reply = null;
       expect(await playback.retry(), isTrue);
       expect(playback.currentTrack?.identity, second.identity);
+      expect(playback.error, isNull);
+    },
+  );
+
+  test('old engine error while resolving does not poison successful playback or EOF', () async {
+    await playback.playQueue([playbackTrack(1)]);
+    final lookup = Completer<LocalPlaybackResolution>();
+    match = (_) => lookup.future;
+    final opening = playback.playQueue([playbackTrack(2), playbackTrack(3)]);
+    engine.reportError('old native event');
+    await Future<void>.delayed(Duration.zero);
+    lookup.complete(noMatch());
+    expect(await opening, isTrue);
+    expect(playback.error, isNull);
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack?.mid, 'songMid3');
+  });
+
+  test(
+    'external replacement clears the failed request and its retry',
+    () async {
+      qq.reply = (_, _) async =>
+          throw const OnlineException(OnlineErrorKind.unavailable);
+      expect(await playback.playQueue([playbackTrack(1)]), isFalse);
+      await engine.openQueue([
+        const AudioTrack(uri: 'file:///local.mp3', title: 'Local'),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.currentTitle, 'Local');
+      expect(playback.error, isNull);
+      expect(await playback.retry(), isFalse);
+      expect(qq.calls, hasLength(1));
+    },
+  );
+
+  test(
+    'current native failure blocks false EOF; moving media can recover',
+    () async {
+      await playback.playQueue([playbackTrack(1), playbackTrack(2)]);
+      engine.reportError('current');
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.error, isNotNull);
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.currentTrack?.mid, 'songMid1');
+      await engine.play();
+      await Future<void>.delayed(Duration.zero);
+      engine.positions.add(const Duration(seconds: 1));
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.error, isNull);
+    },
+  );
+
+  test(
+    'progress on the retained song does not dismiss a failed replacement',
+    () async {
+      await playback.playQueue([playbackTrack(1), playbackTrack(2)]);
+      qq.reply = (_, _) async =>
+          throw const OnlineException(OnlineErrorKind.unavailable);
+      expect(await playback.playQueue([playbackTrack(3)]), isFalse);
+      engine.positions.add(const Duration(seconds: 1));
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.error, isNotNull);
+      qq.reply = null;
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.currentTrack?.mid, 'songMid2');
+      expect(playback.error, isNull);
+    },
+  );
+
+  test(
+    'late seek failure cannot report against a newer track intent',
+    () async {
+      await playback.playQueue([playbackTrack(1)]);
+      engine.seekGate = Completer<void>();
+      final seeking = playback.seek(const Duration(seconds: 1));
+      await engine.seekStarted.future;
+      final lookup = Completer<LocalPlaybackResolution>();
+      match = (_) => lookup.future;
+      final replacing = playback.playQueue([playbackTrack(2)]);
+      engine.seekGate!.completeError(StateError('old seek'));
+      await seeking;
+      expect(playback.error, isNull);
+      lookup.complete(noMatch());
+      expect(await replacing, isTrue);
+      expect(playback.error, isNull);
     },
   );
 
@@ -319,4 +408,25 @@ void main() {
     expect(engine.opened.single.artist, 'Artist');
     expect(engine.opened.single.album, 'Album');
   });
+}
+
+class _EventEngine extends FakeAudioEngine {
+  final positions = StreamController<Duration>.broadcast();
+  final seekStarted = Completer<void>();
+  Completer<void>? seekGate;
+  @override
+  Stream<Duration> get position => positions.stream;
+  @override
+  Future<void> seek(Duration position) async {
+    if (seekGate case final gate?) {
+      seekStarted.complete();
+      await gate.future;
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    await positions.close();
+    await super.dispose();
+  }
 }

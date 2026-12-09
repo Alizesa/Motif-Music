@@ -12,6 +12,7 @@ import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
 import 'package:motif/library/data/library_database.dart';
 import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/network/qq_account_transport.dart'
@@ -439,9 +440,118 @@ void main() {
             tester.getSize(nav).height,
             80,
           ); // 56 for the tabs + 24 for the system.
-          expect(find.byKey(const Key('catalog-mini-player')), findsNothing);
+          final dock = find.byKey(const Key('catalog-mini-player'));
+          expect(dock, findsOneWidget);
+          expect(
+            find.descendant(of: dock, matching: find.text('暂无播放')),
+            findsOneWidget,
+          );
+          final play = find.byKey(const Key('mini-toggle-play'));
+          expect(tester.widget<IconButton>(play).onPressed, isNull);
+          expect(
+            tester
+                .widget<LinearProgressIndicator>(
+                  find.descendant(
+                    of: dock,
+                    matching: find.byType(LinearProgressIndicator),
+                  ),
+                )
+                .value,
+            0,
+          );
+          await tester.tap(play);
+          await tester.tap(find.byKey(const Key('mini-open-player')));
+          await tester.pumpAndSettle();
+          expect(find.text('选择一首喜欢的歌曲'), findsOneWidget);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          expect(engine.playCount, 0);
+          expect(engine.openCount, 0);
         }
         expect(transport.requests, isEmpty);
+      });
+    },
+  );
+
+  testWidgets(
+    'recovered TLS notice is removed without hiding unrelated feedback',
+    (tester) async {
+      const failure = LxRequestException(LxRequestFailure.tls);
+      engine.openError = failure;
+      await pumpHome(tester);
+      await selectSearchSong(tester);
+      expect(find.text(failure.toString()), findsOneWidget);
+      final messenger = ScaffoldMessenger.of(
+        tester.element(find.byKey(const Key('qq-search-input'))),
+      );
+      messenger.showSnackBar(
+        const SnackBar(content: Text('独立提示'), duration: Duration(seconds: 30)),
+      );
+      engine.openError = null;
+      // Recovery via the song row, not the notice's action.
+      await tester.tap(find.byKey(const Key('qq-track-songMid001')));
+      await tester.pumpAndSettle();
+      expect(engine.opened.single.title, 'Song');
+      expect(find.text(failure.toString()), findsNothing);
+      expect(find.text('独立提示'), findsOneWidget);
+    },
+  );
+
+  testWidgets('identical failures have one expiring notice per attempt', (
+    tester,
+  ) async {
+    const failure = LxRequestException(LxRequestFailure.tls);
+    engine.openError = failure;
+    await pumpHome(tester);
+    await selectSearchSong(tester);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text(failure.toString()), findsOneWidget);
+    await tester.pump(const Duration(seconds: 9));
+    await tester.pumpAndSettle();
+    expect(find.text(failure.toString()), findsNothing);
+    await tester.tap(find.byKey(const Key('qq-track-songMid001')));
+    await tester.pumpAndSettle();
+    expect(find.text(failure.toString()), findsOneWidget);
+    engine.openError = null;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(engine.opened.single.title, 'Song');
+    expect(find.text(failure.toString()), findsNothing);
+  });
+
+  testWidgets(
+    'queue-only floating player starts the first queued song, not an empty engine',
+    (tester) async {
+      await _withTargetPlatform(TargetPlatform.android, () async {
+        setPhoneView(tester, const Size(390, 844));
+        await pumpHome(tester);
+        await openSearch(tester);
+        await submitQuery(tester);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('歌曲操作').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('加入队列'));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        final dock = find.byKey(const Key('catalog-mini-player'));
+        expect(
+          find.descendant(of: dock, matching: find.text('播放队列')),
+          findsOneWidget,
+        );
+        expect(engine.openCount, 0);
+        transport.reply = (_) async => moduleResponse({
+          'midurlinfo': [
+            {'result': 0, 'songmid': 'songMid001', 'purl': 'M500media001.mp3'},
+          ],
+          'sip': ['https://audio.example/'],
+        });
+        await tester.tap(find.byKey(const Key('mini-toggle-play')));
+        await tester.pumpAndSettle();
+        expect(engine.opened.single.title, 'Song');
+        expect(engine.playCount, 0);
+        expect(transport.requests, hasLength(2));
       });
     },
   );

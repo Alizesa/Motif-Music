@@ -54,6 +54,9 @@ class OnlinePlaybackController extends ChangeNotifier {
         _notify();
       }),
       engine.position.listen((value) {
+        // Actual forward progress can recover a native read/decoder hiccup. It
+        // must not erase a failed request to replace the still-playing song.
+        if (!_loading && _playing && value > _position) _engineFailed = false;
         _position = value;
         _maybePreload();
         _notify();
@@ -65,14 +68,21 @@ class OnlinePlaybackController extends ChangeNotifier {
       engine.queue.listen(_onNativeQueue),
       engine.completed.distinct().listen((value) {
         _completed = value;
-        if (value && !_loading && _current != null && _error == null) {
+        if (value && !_loading && _current != null && !_engineFailed) {
           unawaited(next());
         }
       }),
       engine.errors.listen((_) {
-        // The engine adapter records typed native events; don't capture text.
+        // While resolving, untagged native events still belong to the prior
+        // media. During the actual open, a decoder may fail via this stream
+        // even if the open command itself completes normally.
+        if (_loading
+            ? _openingGeneration != _generation
+            : _currentUri == null) {
+          return;
+        }
         _suspendPreload();
-        _error = '播放失败，请重试。';
+        _engineFailed = true;
         _notify();
       }),
     ]);
@@ -121,6 +131,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool _playing = false;
   bool _completed = false;
   int _generation = 0;
+  int? _openingGeneration;
+  bool _engineFailed = false;
   String? _error;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -140,7 +152,9 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool get isLoading => _loading;
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
-  String? get error => _error;
+  String? get error =>
+      _error ?? (!_loading && _engineFailed ? '播放失败，请重试。' : null);
+  bool get canRetry => !_closed && !_loading && _retry != null && error != null;
   Duration get position => _position;
   Duration get duration => _duration;
   bool get canNext => _current != null
@@ -213,7 +227,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed ||
         _loading ||
         _completed ||
-        _error != null ||
+        _engineFailed ||
         !_playing ||
         _current == null ||
         !settings.isReady ||
@@ -343,6 +357,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       await _serializeEngine(() async {
         if (!isCurrent()) return;
         stage = DiagnosticStage.engine;
+        _openingGeneration = generation;
+        _engineFailed = false;
         final input = managed?.input;
         final medium = switch (input) {
           ControlledEncodedInput(:final format) =>
@@ -410,6 +426,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (!isCurrent()) return;
         _stopWatchingControlled();
         commitQueue();
+        _error = null;
         _current = track;
         _catalogLocal = resolved.localFile != null;
         _seekAllowed = seekable ?? true;
@@ -444,6 +461,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     } catch (error) {
       if (isCurrent()) {
         failed = true;
+        if (stage == DiagnosticStage.engine) _engineFailed = true;
         _report(error, stage: stage, trace: trace);
       }
       return false;
@@ -475,6 +493,8 @@ class OnlinePlaybackController extends ChangeNotifier {
     });
     _intent?.cancel();
     continuation.stop();
+    _retry = null;
+    _requested = null;
     _loading = true;
     _error = null;
     _notify();
@@ -492,11 +512,15 @@ class OnlinePlaybackController extends ChangeNotifier {
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: DiagnosticMedium.file,
         });
+        _openingGeneration = generation;
+        _engineFailed = false;
         await engine.openQueue([track]);
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();
         }
         queue.clear();
+        _error = null;
+        _completed = false;
         _stopWatchingControlled();
         _current = null;
         _external = track;
@@ -558,6 +582,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _loading = false;
     _retry = null;
     _error = null;
+    _engineFailed = false;
     _notify();
   }
 
@@ -583,6 +608,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       });
       return moved;
     } catch (error) {
+      if (_closed || generation != _generation) return false;
       _action(DiagnosticAction.next, error: error);
       _report(error);
       return false;
@@ -595,9 +621,9 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_current != null) {
       return queue.currentIndex > 0 ? select(queue.currentIndex - 1) : false;
     }
+    final generation = _generation;
     try {
       var moved = false;
-      final generation = _generation;
       await _serializeEngine(() async {
         if (!_closed && generation == _generation) {
           moved = await engine.previous();
@@ -605,6 +631,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       });
       return moved;
     } catch (error) {
+      if (_closed || generation != _generation) return false;
       _action(DiagnosticAction.previous, error: error);
       _report(error);
       return false;
@@ -612,7 +639,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   Future<void> togglePlay() async {
-    if (_closed || _loading) return;
+    if (_closed || _loading || !hasMedia) return;
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
     if (_playing) _suspendPreload();
     _action(action);
@@ -624,8 +651,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       await select(0);
       return;
     }
+    final generation = _generation;
     try {
-      final generation = _generation;
       final pause = _playing;
       await _serializeEngine(() async {
         if (!_closed && generation == _generation) {
@@ -633,6 +660,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         }
       });
     } catch (error) {
+      if (_closed || generation != _generation) return;
       _action(action, error: error);
       _report(error);
     }
@@ -642,18 +670,20 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading) return;
     _suspendPreload();
     _action(DiagnosticAction.seek, target: target);
+    final generation = _generation;
     try {
-      final generation = _generation;
       await _serializeEngine(() async {
         if (!_closed && generation == _generation) await engine.seek(target);
       });
     } catch (error) {
+      if (_closed || generation != _generation) return;
       _action(DiagnosticAction.seek, error: error);
       _report(error);
     }
   }
 
   Future<bool> retry() {
+    if (!canRetry) return Future.value(false);
     _action(DiagnosticAction.retry);
     return _retry?.call() ?? Future.value(false);
   }
@@ -697,6 +727,10 @@ class OnlinePlaybackController extends ChangeNotifier {
       queue.clear();
       _current = null;
       _external = snapshot.currentTrack;
+      _error = null;
+      _engineFailed = false;
+      _retry = null;
+      _completed = false;
       _seekAllowed = true;
       _playingTrace = null;
       _currentUri = snapshot.currentTrack?.uri;

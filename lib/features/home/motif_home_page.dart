@@ -30,6 +30,7 @@ import '../../settings/online_playback_settings_controller.dart';
 import '../library/library_page.dart';
 import '../player/catalog_player_page.dart';
 import '../player/catalog_player_widgets.dart';
+import '../player/playback_error_notice.dart';
 import '../player/player_prototype_page.dart';
 import '../search/qq_search_page.dart';
 import '../settings/application_settings_page.dart';
@@ -86,7 +87,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final PreloadDiskCache _preloadCache;
   late final OnlinePlaybackController _playback;
   int _selectedIndex = 0;
-  String? _shownError;
+  final _playbackNotice = PlaybackErrorNotice();
   QqHomeController? _home;
   StreamSubscription<QqSessionStatus>? _sessionSubscription;
   int? _sessionEpoch;
@@ -205,6 +206,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     unawaited(_sessionSubscription?.cancel() ?? Future.value());
     (widget.accountApi ?? widget.qqMusic.accountApi)?.verify = null;
     _playback.removeListener(_showPlaybackError);
+    _playbackNotice.dispose();
     _playback.dispose();
     _downloads.dispose();
     _settings.dispose();
@@ -328,27 +330,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     }
   }
 
-  void _showPlaybackError() {
-    final error = _playback.error;
-    if (error == null) {
-      _shownError = null;
-      return;
-    }
-    if (error == _shownError) return;
-    _shownError = error;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _playback.error != error) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(error),
-          action: SnackBarAction(
-            label: '重试',
-            onPressed: () => unawaited(_playback.retry()),
-          ),
-        ),
-      );
-    });
-  }
+  void _showPlaybackError() => _playbackNotice.sync(context, _playback);
 
   Future<void> _push(Widget page, {bool showMiniPlayer = true}) =>
       Navigator.of(context).push<void>(
