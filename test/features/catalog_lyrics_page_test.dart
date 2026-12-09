@@ -7,6 +7,7 @@ import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/features/player/catalog_player_page.dart';
 import 'package:motif/features/player/track_lyrics_pane.dart';
+import 'package:motif/features/player/word_timed_lyric.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/lyrics/timed_lyrics.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
@@ -245,15 +246,26 @@ void main() {
     (t) async {
       await mount(t);
       await tab(t, '歌词');
-      List<TextSpan> spans() =>
-          (t.widget<Text>(find.byKey(const Key('active-lyric-words'))).textSpan!
-                  as TextSpan)
-              .children!
-              .cast<TextSpan>();
-      expect(spans()[0].style!.color, isNot(spans()[1].style!.color));
-      engine.clock.add(const Duration(milliseconds: 600));
+      KaraokeText words() => t.widget<KaraokeText>(find.byType(KaraokeText));
+      double first() =>
+          words().line.words.first.progressAt(words().clock.value);
+      expect(first(), 0);
+      engine.clock.add(const Duration(milliseconds: 250));
       await t.pump();
-      expect(spans()[0].style!.color, spans()[1].style!.color);
+      await t.pump(const Duration(milliseconds: 120));
+      expect(first(), closeTo(.5, .01));
+      engine.clock.add(const Duration(milliseconds: 600));
+      await t.pumpAndSettle();
+      expect(first(), 1);
+      expect(
+        words().line.words.last.progressAt(words().clock.value),
+        closeTo(.2, .01),
+      );
+      await engine.pause();
+      engine.clock.add(const Duration(milliseconds: 125));
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      expect(first(), closeTo(.25, .01));
       expect(find.text('Translation 0'), findsOneWidget);
       expect(find.text('Reading 0'), findsNothing);
       await t.tap(find.byKey(const Key('lyric-layers')));
@@ -267,6 +279,25 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('Reading 0'), findsOneWidget);
       expect(ids, hasLength(1));
+    },
+  );
+  testWidgets(
+    'instrumental and unknown empty lyrics are separate static, non-retry states',
+    (t) async {
+      reply = (_, _) async => TimedLyrics.instrumental();
+      await mount(t);
+      await tab(t, '歌词');
+      expect(find.text('纯音乐，无歌词'), findsOneWidget);
+      expect(find.byType(KaraokeText), findsNothing);
+      expect(find.text('重试'), findsNothing);
+      await tab(t, '封面');
+      await tab(t, '歌词');
+      expect(ids, hasLength(1));
+      reply = (_, _) async => TimedLyrics(const []);
+      await player.select(1);
+      await t.pumpAndSettle();
+      expect(find.text('暂无歌词'), findsOneWidget);
+      expect(find.text('纯音乐，无歌词'), findsNothing);
     },
   );
   testWidgets(
@@ -322,7 +353,10 @@ void main() {
       first.complete(sheet('stale'));
       await t.pumpAndSettle();
       expect(find.text('stale / 0', findRichText: true), findsNothing);
-      expect(find.text('second / 0', findRichText: true), findsOneWidget);
+      expect(
+        t.widget<KaraokeText>(find.byType(KaraokeText)).line.text,
+        'second / 0',
+      );
       first = Completer<TimedLyrics>();
       await player.previous();
       await t.pump();

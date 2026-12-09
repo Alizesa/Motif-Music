@@ -8,6 +8,7 @@ import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_track.dart';
 import 'lyric_timeline.dart';
+import 'lyric_ink.dart';
 
 typedef LoadTrackLyrics = Future<TimedLyrics> Function(
   QqTrack,
@@ -160,7 +161,11 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
                   size: 32,
                 ),
               const SizedBox(height: 12),
-              Text(text, textAlign: TextAlign.center),
+              Text(
+                text,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: LyricInk.of(context).rest),
+              ),
               if (retry)
                 TextButton.icon(
                   key: const Key('lyrics-retry'),
@@ -193,6 +198,7 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
     if (_error case final message?) return _message(message, retry: true);
     final doc = _lyrics;
     if (doc == null) return _message('正在加载歌词…', loading: true);
+    if (doc.instrumental) return _message('纯音乐，无歌词');
     if (doc.lines.isEmpty) return _message('暂无歌词');
     final theme = Theme.of(context);
     return Center(
@@ -212,7 +218,7 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelLarge?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                            color: LyricInk.of(context).rest,
                           ),
                         ),
                       ),

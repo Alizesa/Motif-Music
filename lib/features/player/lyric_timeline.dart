@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../lyrics/timed_lyrics.dart';
 import '../../online/application/online_playback_controller.dart';
+import 'lyric_ink.dart';
+import 'word_timed_lyric.dart';
 
 /// Two lazy slivers meet at the reading anchor. A far seek/reopen can put its
 /// target there immediately, without estimating the heights of unseen lyrics.
@@ -32,7 +34,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
   final _marks = <int, GlobalKey>{};
   GlobalKey _center = GlobalKey();
   (Size, TextScaler)? _viewport;
-  int _pivot = 0, _generation = 0, _line = -1, _word = -1;
+  int _pivot = 0, _generation = 0, _line = -1;
   bool _manual = false, _scheduled = false, _animate = false, _seekable = false;
   @override
   void initState() {
@@ -45,7 +47,6 @@ class _LyricTimelineState extends State<LyricTimeline> {
   void _readPosition() {
     final ms = widget.playback.position.inMilliseconds;
     _line = widget.lyrics.lineAt(ms);
-    _word = _line < 0 ? -1 : widget.lyrics.lines[_line].wordAt(ms);
     _seekable = widget.playback.canSeek;
   }
 
@@ -55,9 +56,9 @@ class _LyricTimelineState extends State<LyricTimeline> {
         widget.playback.isLoading) {
       return;
     }
-    final oldLine = _line, oldWord = _word, oldSeekable = _seekable;
+    final oldLine = _line, oldSeekable = _seekable;
     _readPosition();
-    if (oldLine == _line && oldWord == _word && oldSeekable == _seekable) {
+    if (oldLine == _line && oldSeekable == _seekable) {
       return;
     }
     setState(() {});
@@ -144,14 +145,16 @@ class _LyricTimelineState extends State<LyricTimeline> {
     if (index == _line) _focus();
   }
 
-  Widget _row(int index) {
+  Widget _row(int index, LyricInk ink) {
     final row = widget.lyrics.lines[index], active = index == _line;
-    final theme = Theme.of(context), colors = theme.colorScheme;
-    final style = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-      height: 1.35,
-      color: active ? colors.primary : colors.onSurfaceVariant,
-    );
+    final theme = Theme.of(context);
+    final style =
+        (theme.textTheme.headlineSmall ?? DefaultTextStyle.of(context).style)
+            .copyWith(
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              height: 1.35,
+              color: active ? ink.sung : ink.rest,
+            );
     final enabled =
         _seekable && row.startMs <= widget.playback.duration.inMilliseconds;
     return Padding(
@@ -170,29 +173,20 @@ class _LyricTimelineState extends State<LyricTimeline> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (active && row.words.isNotEmpty)
-                  Text.rich(
-                    TextSpan(
-                      children: [
-                        for (var i = 0; i < row.words.length; i++)
-                          TextSpan(
-                            text: row.words[i].text,
-                            style: TextStyle(
-                              color: i <= _word
-                                  ? colors.primary
-                                  : colors.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
+                  WordTimedLyric(
                     key: const Key('active-lyric-words'),
+                    line: row,
+                    playback: widget.playback,
+                    active: widget.active,
                     style: style,
+                    ink: ink,
                   )
                 else
                   Text(row.text, style: style),
                 if (widget.romanization && row.romanization != null)
-                  _layer(row.romanization!, theme),
+                  _layer(row.romanization!, theme, ink),
                 if (widget.translation && row.translation != null)
-                  _layer(row.translation!, theme),
+                  _layer(row.translation!, theme, ink),
               ],
             ),
           ),
@@ -201,13 +195,11 @@ class _LyricTimelineState extends State<LyricTimeline> {
     );
   }
 
-  Widget _layer(String text, ThemeData theme) => Padding(
+  Widget _layer(String text, ThemeData theme, LyricInk ink) => Padding(
     padding: const EdgeInsets.only(top: 4),
     child: Text(
       text,
-      style: theme.textTheme.bodyMedium?.copyWith(
-        color: theme.colorScheme.onSurfaceVariant,
-      ),
+      style: theme.textTheme.bodyMedium?.copyWith(color: ink.rest),
     ),
   );
   @override
@@ -220,6 +212,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
+      final ink = LyricInk.of(context);
       final viewport = (box.biggest, MediaQuery.textScalerOf(context));
       if (_viewport != null && _viewport != viewport) _focus();
       _viewport = viewport;
@@ -239,12 +232,12 @@ class _LyricTimelineState extends State<LyricTimeline> {
                 ),
                 SliverList.builder(
                   itemCount: _pivot,
-                  itemBuilder: (_, i) => _row(_pivot - 1 - i),
+                  itemBuilder: (_, i) => _row(_pivot - 1 - i, ink),
                 ),
                 SliverList.builder(
                   key: _center,
                   itemCount: widget.lyrics.lines.length - _pivot,
-                  itemBuilder: (_, i) => _row(_pivot + i),
+                  itemBuilder: (_, i) => _row(_pivot + i, ink),
                 ),
                 SliverToBoxAdapter(
                   child: SizedBox(height: box.maxHeight * (1 - _anchor)),
@@ -252,30 +245,6 @@ class _LyricTimelineState extends State<LyricTimeline> {
               ],
             ),
           ),
-          // Feather only the clipped edges. The overlay never intercepts lyric taps.
-          for (final top in [true, false])
-            Positioned(
-              left: 0,
-              right: 0,
-              top: top ? 0 : null,
-              bottom: top ? null : 0,
-              height: (box.maxHeight * .075).clamp(0.0, 24.0),
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: top ? Alignment.topCenter : Alignment.bottomCenter,
-                      end: top ? Alignment.bottomCenter : Alignment.topCenter,
-                      colors: [
-                        Theme.of(context).scaffoldBackgroundColor,
-                        Theme.of(context).scaffoldBackgroundColor
-                            .withValues(alpha: 0),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
           if (_manual)
             PositionedDirectional(
               end: 16,
