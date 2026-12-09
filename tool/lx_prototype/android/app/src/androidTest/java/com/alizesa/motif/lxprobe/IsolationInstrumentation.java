@@ -10,16 +10,22 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
+import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class IsolationInstrumentation extends Instrumentation {
+    private static final int LARGE_SCRIPT = -1; // Test driver only, dispatched with startScript().
+
     @Override
     public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -59,6 +65,7 @@ public final class IsolationInstrumentation extends Instrumentation {
                 runWorker(context, canary, port, ProbeService.RUN_FIXTURES, 0);
                 runWorker(context, canary, port, ProbeService.PLAYBACK_FIXTURE, 0);
                 runWorker(context, canary, port, ProbeService.PLAYBACK_TIMEOUT, ProbeService.PLAYBACK_TIMED_OUT);
+                runWorker(context, canary, port, LARGE_SCRIPT, 0);
             }
             verifyHostCanary(canary);
         } finally {
@@ -102,30 +109,35 @@ public final class IsolationInstrumentation extends Instrumentation {
                 final IProbe worker = IProbe.Stub.asInterface(binder);
                 final CompletableFuture<Integer> outcome = new CompletableFuture<>();
                 final AtomicInteger catalogUid = new AtomicInteger();
-                worker.start(fixture,
-                        canary.getAbsolutePath(), port, new IProbeResult.Stub() {
-                            @Override
-                            public void report(int code, int isolatedUid) {
-                                if (isolatedUid > 0 && isolatedUid != Process.myUid()
-                                        && isolatedUid == Binder.getCallingUid()
-                                        && (fixture != ProbeService.PLAYBACK_FIXTURE
-                                        || catalogUid.get() == isolatedUid)) {
-                                    outcome.complete(code);
-                                } else {
-                                    outcome.completeExceptionally(
-                                            new IllegalStateException("Worker ran under app UID"));
-                                }
-                            }
-                        }, new IFixtureCatalog.Stub() {
-                            @Override
-                            public int query(int request) {
-                                final int uid = Binder.getCallingUid();
-                                return fixture == ProbeService.PLAYBACK_FIXTURE && request == 1
-                                        && uid != Process.myUid() && uid > 0
-                                        && catalogUid.compareAndSet(0, uid) ? 1 : -1;
-                            }
-                        });
-                final int code = outcome.get(8, TimeUnit.SECONDS);
+                final LargeScriptBroker large = fixture == LARGE_SCRIPT ? new LargeScriptBroker(catalogUid) : null;
+                final IProbeResult reporter = new IProbeResult.Stub() {
+                    @Override
+                    public void report(int code, int isolatedUid) {
+                        if (isolatedUid > 0 && isolatedUid != Process.myUid()
+                                && isolatedUid == Binder.getCallingUid()
+                                && ((fixture != ProbeService.PLAYBACK_FIXTURE && large == null)
+                                || catalogUid.get() == isolatedUid)) {
+                            outcome.complete(code);
+                        } else {
+                            outcome.completeExceptionally(new IllegalStateException("Unverified worker UID"));
+                        }
+                    }
+                };
+                if (large != null) {
+                    worker.startScript(canary.getAbsolutePath(), port, reporter, large);
+                } else {
+                    worker.start(fixture, canary.getAbsolutePath(), port, reporter, new IFixtureCatalog.Stub() {
+                        @Override
+                        public int query(int request) {
+                            final int uid = Binder.getCallingUid();
+                            return fixture == ProbeService.PLAYBACK_FIXTURE && request == 1
+                                    && uid != Process.myUid() && uid > 0
+                                    && catalogUid.compareAndSet(0, uid) ? 1 : -1;
+                        }
+                    });
+                }
+                final int code = outcome.get(large == null ? 8 : ProbeService.SCRIPT_WATCHDOG_SECONDS + 2, TimeUnit.SECONDS);
+                if (large != null) require(large.verified, "Incomplete large-script reply");
                 require(code == expected,
                         "sandbox or fixed QuickJS test returned " + code);
                 if (fixture != ProbeService.STALL_FIXTURE) worker.stop();
@@ -136,6 +148,44 @@ public final class IsolationInstrumentation extends Instrumentation {
             }
         } finally {
             context.unbindService(connection);
+        }
+    }
+
+    /** Real isolated UID, Binder parts, JNI and QuickJS. The handler is at EOF. */
+    private static final class LargeScriptBroker extends IScriptBroker.Stub {
+        private final AtomicInteger uid;
+        private final byte[] script;
+        private volatile boolean verified;
+
+        LargeScriptBroker(AtomicInteger uid) throws IOException {
+            this.uid = uid;
+            final byte[] document = new byte[8 * 1024 * 1024];
+            final byte[] header = "/*! @name 大音源 */\n/*".getBytes(StandardCharsets.UTF_8);
+            final byte[] end = ("*/\nlx.on('request', async () => 'https://media.fixture.invalid/large');"
+                    + "lx.send('inited',{sources:{tx:{type:'music',actions:['musicUrl'],qualitys:['128k']}}});")
+                    .getBytes(StandardCharsets.UTF_8);
+            Arrays.fill(document, (byte) ' ');
+            System.arraycopy(header, 0, document, 0, header.length);
+            System.arraycopy(end, 0, document, document.length - end.length, end.length);
+            script = ScriptTransfer.read(new ByteArrayInputStream(document));
+        }
+
+        @Override public byte[] part(int index) {
+            final int caller = Binder.getCallingUid();
+            if (caller <= 0 || caller == Process.myUid()) return null;
+            if (index == -1 && uid.compareAndSet(0, caller)) {
+                return ("{\"env\":\"mobile\",\"info\":{},\"event\":{\"source\":\"tx\","
+                        + "\"action\":\"musicUrl\",\"info\":{\"type\":\"128k\",\"musicInfo\":{}}}}")
+                        .getBytes(StandardCharsets.UTF_8);
+            }
+            return caller == uid.get() ? ScriptTransfer.part(script, index) : null;
+        }
+
+        @Override public byte[] request(byte[] unused) { return null; }
+
+        @Override public void publish(byte[] reply) {
+            verified = Binder.getCallingUid() == uid.get() && Arrays.equals(reply,
+                    "{\"url\":\"https://media.fixture.invalid/large\"}".getBytes(StandardCharsets.UTF_8));
         }
     }
 

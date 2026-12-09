@@ -1,13 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
 import '../domain/playback_source.dart';
-import 'lx_native_worker.dart';
+import 'lx_script_file.dart';
 import 'lx_music_platform.dart';
+
+export 'lx_script_file.dart' show readLxScript;
 
 const lxSourceCountLimit = 12;
 final _digestPattern = RegExp(r'^[0-9a-f]{64}$');
@@ -28,9 +31,19 @@ final class LxScriptDocument {
   final Map<String, String> info;
 
   factory LxScriptDocument.parse(Uint8List bytes) {
-    if (bytes.isEmpty || bytes.length > lxScriptLimit) {
-      throw const FormatException('LX script size');
-    }
+    checkLxScriptSize(bytes.length);
+    return LxScriptDocument._parseOwned(Uint8List.fromList(bytes));
+  }
+
+  /// Hash and strictly decode larger bundles off the UI isolate. The worker
+  /// receives its own source bytes; keep the original bytes for integrity.
+  static Future<LxScriptDocument> verify(Uint8List bytes) async {
+    if (bytes.length < 512 * 1024) return LxScriptDocument.parse(bytes);
+    checkLxScriptSize(bytes.length);
+    return Isolate.run(() => LxScriptDocument._parseOwned(bytes));
+  }
+
+  factory LxScriptDocument._parseOwned(Uint8List bytes) {
     final script = utf8.decode(bytes);
     final end = script.indexOf('*/');
     if (!script.startsWith('/*') || end < 2 || end > 8192) {
@@ -53,7 +66,7 @@ final class LxScriptDocument {
     }
     if (info['name']!.isEmpty) info['name'] = '自定义音源';
     return LxScriptDocument._(
-      Uint8List.fromList(bytes),
+      bytes,
       sha256.convert(bytes).toString(),
       Map.unmodifiable(info),
     );
@@ -224,7 +237,7 @@ final class LxSourceStore {
     if (!_digestPattern.hasMatch(digest)) {
       throw const FormatException('LX digest');
     }
-    final document = LxScriptDocument.parse(
+    final document = await LxScriptDocument.verify(
       await _boundedRead(_member(root, '$digest.js'), lxScriptLimit),
     );
     if (document.digest != digest) {
@@ -272,24 +285,23 @@ final class LxSourceStore {
   }
 }
 
-/// Enforce the size while streaming, even when a picker/provider omits it.
-Future<Uint8List> readLxScript(Stream<List<int>> input) async {
-  final bytes = BytesBuilder(copy: false);
-  await for (final part in input) {
-    if (bytes.length + part.length > lxScriptLimit) {
-      throw const FormatException('LX script exceeds size limit');
-    }
-    bytes.add(part);
-  }
-  return bytes.takeBytes();
-}
-
 Future<Uint8List> _boundedRead(File file, int maximum) async {
   final input = await file.open();
   try {
-    final bytes = await input.read(maximum + 1);
-    if (bytes.isEmpty || bytes.length > maximum) {
+    // Do not reserve the entire script allowance to read a typical small file.
+    final length = await input.length();
+    if (length <= 0 || length > maximum) {
       throw const FormatException('LX file size');
+    }
+    final bytes = Uint8List(length);
+    var offset = 0;
+    while (offset < length) {
+      final n = await input.readInto(bytes, offset);
+      if (n == 0) throw const FormatException('Truncated LX file');
+      offset += n;
+    }
+    if (await input.readByte() != -1) {
+      throw const FormatException('Changed LX file size');
     }
     return bytes;
   } finally {

@@ -196,6 +196,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(find.textContaining('最大 8 MiB'), findsOneWidget);
         final id = managed.sources.single.id;
         await _choosePrimary(tester, id);
         await tester.pumpAndSettle();

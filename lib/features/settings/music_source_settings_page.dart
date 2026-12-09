@@ -6,11 +6,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../online/domain/music_source_registry.dart';
-import '../../online/lx/lx_native_worker.dart';
+import '../../online/lx/lx_native_worker.dart' show pickAndroidLxScript;
+import '../../online/lx/lx_script_file.dart';
 import '../../online/lx/lx_ordered_source.dart';
 import '../../online/lx/lx_music_platform.dart';
 import '../../online/lx/lx_source_manager.dart';
-import '../../online/lx/lx_source_store.dart';
+import '../../online/lx/lx_source_store.dart' show LxStoredSource;
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
 
@@ -73,7 +74,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
           allowedExtensions: const ['js'],
         );
         if (file != null && !file.name.toLowerCase().endsWith('.js')) {
-          throw const FormatException('LX extension');
+          throw LxScriptFileError.wrongExtension;
         }
         bytes = file == null
             ? null
@@ -81,11 +82,13 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
       }
       if (!mounted || bytes == null) return;
       await manager.import(bytes, replaceId: replace);
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('选取失败。请选择不超过 768 KiB 的 .js 文件。')),
-        );
+        final failure = error is LxScriptFileError
+            ? error
+            : LxScriptFileError.unreadable;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(failure.message)));
       }
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -124,6 +127,10 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
           icon: const Icon(Icons.file_upload_outlined),
           label: const Text('导入音源'),
         ),
+      ),
+      Text(
+        '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。',
+        style: Theme.of(context).textTheme.bodySmall,
       ),
       if (manager.busy || !manager.ready && manager.error == null)
         const LinearProgressIndicator(),

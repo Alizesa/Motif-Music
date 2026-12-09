@@ -12,7 +12,6 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
-import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.net.InetAddress;
 import java.net.SocketException;
@@ -36,9 +35,7 @@ public final class ProbeService extends Service {
     private static final int CANARY_ACCESS_UNVERIFIED = 12;
     private static final int LOOPBACK_ACCESS_UNVERIFIED = 13;
     private static final int NO_OWNER = -1;
-    private static final int SCRIPT_LIMIT = 768 * 1024;
     private static final int MESSAGE_LIMIT = 64 * 1024;
-    private static final int PART_BYTES = 32 * 1024;
 
     private final AtomicInteger owner = new AtomicInteger(NO_OWNER);
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor();
@@ -128,22 +125,10 @@ public final class ProbeService extends Service {
             if (code == 0) {
                 System.loadLibrary("motif_lx_probe");
                 final byte[] parameters = broker.part(-1);
-                final ByteArrayOutputStream script = new ByteArrayOutputStream();
-                boolean ended = false;
-                for (int index = 0; index <= SCRIPT_LIMIT / PART_BYTES; index++) {
-                    final byte[] part = broker.part(index);
-                    if (part == null || part.length > PART_BYTES
-                            || script.size() + part.length > SCRIPT_LIMIT) break;
-                    if (part.length == 0) {
-                        ended = true;
-                        break;
-                    }
-                    script.write(part, 0, part.length);
-                }
                 code = RUNNER_FAILURE;
-                if (ended && script.size() != 0 && parameters != null
-                        && parameters.length != 0 && parameters.length <= MESSAGE_LIMIT) {
-                    final byte[] reply = nativeScript(script.toByteArray(), parameters, broker);
+                if (parameters != null && parameters.length != 0 && parameters.length <= MESSAGE_LIMIT) {
+                    final byte[] script = ScriptTransfer.collect(broker::part);
+                    final byte[] reply = script == null ? null : nativeScript(script, parameters, broker);
                     if (reply != null && reply.length != 0 && reply.length <= MESSAGE_LIMIT) {
                         broker.publish(reply);
                         code = 0;

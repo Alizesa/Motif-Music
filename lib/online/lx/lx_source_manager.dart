@@ -23,6 +23,7 @@ import 'lx_network.dart';
 import 'lx_request_error.dart';
 import 'lx_address_resolver.dart';
 import 'lx_source_store.dart';
+import 'lx_script_file.dart' show LxScriptFileError;
 import 'lx_music_platform.dart';
 import 'lx_platform_catalog.dart';
 
@@ -143,7 +144,8 @@ final class LxSourceManager extends ChangeNotifier {
 
   Future<bool> import(Uint8List bytes, {String? replaceId}) => _change(
     () async {
-      final document = LxScriptDocument.parse(bytes);
+      final document = await LxScriptDocument.verify(bytes);
+      _closing.check();
       final previous = replaceId == null ? null : _byId(replaceId);
       if (_sources.any((item) => item.digest == document.digest)) {
         throw const _SourceChangeError('已导入相同内容的脚本。');
@@ -269,6 +271,9 @@ final class LxSourceManager extends ChangeNotifier {
       await change();
       return true;
     } on _SourceChangeError catch (error) {
+      _error = error.message;
+      return false;
+    } on LxScriptFileError catch (error) {
       _error = error.message;
       return false;
     } on FormatException {

@@ -76,7 +76,7 @@ std::string CopyMessage(JSContext* context, JSValueConst value) {
 }
 }  // namespace
 
-std::string RunLxScript(std::string_view script, std::string_view parameters,
+std::string RunLxScript(const std::string& script, std::string_view parameters,
                         ScriptRequest request, void* opaque) {
   if (script.empty() || script.size() > kLxScriptBytes ||
       parameters.empty() || parameters.size() > kLxMessageBytes || !request) return kError;
@@ -84,20 +84,20 @@ std::string RunLxScript(std::string_view script, std::string_view parameters,
   auto* context = runtime.context;
   if (!context) return kError;
 
-  // QuickJS's parsers require a NUL past the input length.
-  const std::string script_text(script);
+  // Both parsers require a NUL past the input. The caller already owns a
+  // terminated script; only copy the (small) parameter view.
   const std::string parameter_text(parameters);
   const Value configuration{context, JS_ParseJSON(context, parameter_text.c_str(),
       parameter_text.size(), "<lx-input>")};
   const Value make_runner{context, JS_Eval(context, kPrelude, sizeof(kPrelude) - 1,
       "<lx-prelude>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT)};
-  const Value source{context, JS_NewStringLen(context, script_text.data(), script_text.size())};
+  const Value source{context, JS_NewStringLen(context, script.data(), script.size())};
   if (JS_IsException(configuration.value) || !JS_IsFunction(context, make_runner.value) ||
       JS_IsException(source.value)) return kError;
   JSValue argv[]{configuration.value, source.value};
   const Value step{context, JS_Call(context, make_runner.value, JS_UNDEFINED, 2, argv)};
   if (!JS_IsFunction(context, step.value)) return kError;
-  const Value evaluated{context, JS_Eval(context, script_text.c_str(), script_text.size(),
+  const Value evaluated{context, JS_Eval(context, script.c_str(), script.size(),
       "<lx-script>", JS_EVAL_TYPE_GLOBAL)};
   if (JS_IsException(evaluated.value)) return kError;
 

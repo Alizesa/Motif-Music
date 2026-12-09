@@ -8,11 +8,12 @@ import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import 'lx_request_error.dart';
 import 'lx_script_exchange.dart';
+import 'lx_script_file.dart';
 import 'fixture/lx_fixture_runtime.dart';
 
 export 'lx_script_exchange.dart' show lxMessageLimit, lxScriptExchangeLimit;
+export 'lx_script_file.dart' show lxScriptLimit;
 
-const lxScriptLimit = 768 * 1024;
 const lxWorkerTimeout = Duration(seconds: 34);
 const _channel = MethodChannel('motif/lx_fixture');
 
@@ -207,5 +208,15 @@ final class _FrameReader {
   Future<void> close() => _chunks.cancel();
 }
 
-Future<Uint8List?> pickAndroidLxScript() =>
-    _channel.invokeMethod<Uint8List>('pickScript');
+Future<Uint8List?> pickAndroidLxScript() async {
+  try {
+    return await _channel.invokeMethod<Uint8List>('pickScript');
+  } on PlatformException catch (error) {
+    throw switch (error.code) {
+      'pick-too-large' => LxScriptFileError.tooLarge,
+      'pick-not-js' => LxScriptFileError.wrongExtension,
+      'pick-empty' => LxScriptFileError.empty,
+      _ => LxScriptFileError.unreadable,
+    };
+  }
+}

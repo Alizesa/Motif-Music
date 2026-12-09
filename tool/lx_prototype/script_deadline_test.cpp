@@ -52,7 +52,7 @@ bool ParallelContract() {
     if (n >= 15 && n < 28 && m == "X" + std::to_string(n - 14)) { ++n; return R"({"pending":true})"; }
     return {};
   };
-  constexpr std::string_view script = R"JS(
+  const std::string script = R"JS(
     lx.on('request', () => {
       const ask = path => new Promise((resolve,reject) => lx.request(
         'https://api.fixture.invalid/' + path, {}, (err,resp,body) => err ? reject(err) : resolve(body)));
@@ -71,7 +71,7 @@ int main() {
     std::fputs("FAIL multiplexed script requests\n", stderr);
     return 1;
   }
-  constexpr std::string_view script = R"JS(
+  const std::string script = R"JS(
     lx.on(lx.EVENT_NAMES.request, async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {

@@ -19,9 +19,9 @@ import com.alizesa.motif.lxprobe.IProbe;
 import com.alizesa.motif.lxprobe.IProbeResult;
 import com.alizesa.motif.lxprobe.IScriptBroker;
 import com.alizesa.motif.lxprobe.ProbeService;
+import com.alizesa.motif.lxprobe.ScriptTransfer;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodChannel;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -29,7 +29,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -38,9 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class LxFixtureBridge implements AutoCloseable {
-    private static final int SCRIPT_LIMIT = 768 * 1024;
     private static final int MESSAGE_LIMIT = 64 * 1024;
-    private static final int PART_BYTES = 32 * 1024;
     private static final int PICK_SCRIPT = 9413;
     private final Activity activity;
     private final Context context;
@@ -79,7 +76,7 @@ public final class LxFixtureBridge implements AutoCloseable {
                         final Map<?, ?> args = (Map<?, ?>) call.arguments;
                         final Object script = args.get("script");
                         final Object parameters = args.get("parameters");
-                        if (!validBytes(script, SCRIPT_LIMIT)
+                        if (!validBytes(script, ScriptTransfer.MAX_BYTES)
                                 || !validBytes(parameters, MESSAGE_LIMIT)) {
                             result.error("fixture-argument", null, null);
                         } else {
@@ -135,39 +132,41 @@ public final class LxFixtureBridge implements AutoCloseable {
         }
         new Thread(() -> {
             byte[] bytes = null;
+            String error = null;
             try {
                 bytes = readDocument(uri);
-            } catch (IOException | RuntimeException ignored) {}
+                if (bytes == null) error = "pick-not-js";
+                else if (bytes.length == 0) error = "pick-empty";
+            } catch (ScriptTransfer.TooLarge e) {
+                error = "pick-too-large";
+            } catch (IOException | RuntimeException e) {
+                error = "pick-unreadable";
+            }
             final byte[] document = bytes;
+            final String failure = error;
             main.post(() -> {
                 if (picking != result) return;
                 picking = null;
-                if (validBytes(document, SCRIPT_LIMIT)) result.success(document);
-                else result.error("pick-invalid", null, null);
+                if (failure == null) result.success(document);
+                else result.error(failure, null, null);
             });
         }, "motif-lx-import").start();
         return true;
     }
 
     private byte[] readDocument(Uri uri) throws IOException {
-        if (!"content".equals(uri.getScheme())) return null;
+        if (!"content".equals(uri.getScheme())) throw new IOException("Not a document URI");
         try (Cursor cursor = context.getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor == null || !cursor.moveToFirst()) return null;
+            if (cursor == null || !cursor.moveToFirst()) throw new IOException("Missing document name");
             final int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
             final String name = column < 0 ? null : cursor.getString(column);
-            if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(".js")) return null;
+            if (name == null) throw new IOException("Missing document name");
+            if (!name.toLowerCase(Locale.ROOT).endsWith(".js")) return null;
         }
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-            if (input == null) return null;
-            final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            final byte[] chunk = new byte[PART_BYTES];
-            int count;
-            while ((count = input.read(chunk)) > 0) {
-                if (bytes.size() + count > SCRIPT_LIMIT) return null;
-                bytes.write(chunk, 0, count);
-            }
-            return bytes.toByteArray();
+            if (input == null) throw new IOException("Cannot open document");
+            return ScriptTransfer.read(input);
         }
     }
 
@@ -285,10 +284,8 @@ public final class LxFixtureBridge implements AutoCloseable {
                     final int uid = Binder.getCallingUid();
                     if (!admitCatalog || uid <= 0 || uid == Process.myUid()) return null;
                     if (index == -1 && catalogUid.compareAndSet(0, uid)) return parameters;
-                    if (!fromWorker() || index < 0 || index > SCRIPT_LIMIT / PART_BYTES) return null;
-                    final int from = index * PART_BYTES;
-                    if (from >= script.length) return new byte[0];
-                    return Arrays.copyOfRange(script, from, Math.min(from + PART_BYTES, script.length));
+                    if (!fromWorker()) return null;
+                    return ScriptTransfer.part(script, index);
                 }
 
                 @Override
