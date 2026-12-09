@@ -606,6 +606,38 @@ void main() {
     expect(engine.disposeCount, 0);
   });
 
+  testWidgets(
+    'mini player to lyrics requests only the committed catalog song without reopening audio',
+    (tester) async {
+      await pumpHome(tester);
+      await selectSearchSong(tester);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mini-open-player')));
+      await tester.pumpAndSettle();
+      expect(transport.requests, hasLength(2));
+      transport.reply = (r) async {
+        final part = r.jsonBody!['lyric'] as Map;
+        expect((part['param'] as Map)['songMID'], 'songMid001');
+        return jsonResponse({
+          'code': 0,
+          'lyric': {
+            'code': 0,
+            'data': {'lyric': '[00:00]测试的第一句\n[00:03]测试的第二句'},
+          },
+        });
+      };
+      await tester.tap(find.widgetWithText(Tab, '歌词'));
+      await tester.pumpAndSettle();
+      expect(find.text('测试的第一句'), findsOneWidget);
+      expect(transport.requests, hasLength(3));
+      expect(engine.openCount, 1);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('catalog-mini-player')), findsOneWidget);
+    },
+  );
+
   testWidgets('editing the field does not change the active pagination query', (
     tester,
   ) async {

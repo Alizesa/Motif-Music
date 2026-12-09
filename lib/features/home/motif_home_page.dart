@@ -401,6 +401,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   Future<void> _openPlayer() => _push(
     CatalogPlayerPage(
       playback: _playback,
+      loadLyrics: widget.qqMusic.lyrics,
       onOpenSettings: _openSettings,
       onDownload: _download,
     ),

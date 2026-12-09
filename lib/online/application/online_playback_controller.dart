@@ -105,6 +105,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   Duration? _preloadLastPosition;
   Timer? _preloadPause;
   bool _catalogLocal = false;
+  bool _seekAllowed = true;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Future<void> _engineTail = Future.value();
   Future<bool> Function()? _retry;
@@ -131,8 +132,11 @@ class OnlinePlaybackController extends ChangeNotifier {
       (_loading ? _requested?.title : null);
   String get currentArtist =>
       _current?.artists.join('、') ??
+      _external?.artist ??
       (_external == null && _loading ? _requested?.artists.join('、') : null) ??
       '';
+  bool get canSeek =>
+      _seekAllowed && !_loading && hasMedia && _duration > Duration.zero;
   bool get isLoading => _loading;
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
@@ -351,14 +355,15 @@ class OnlinePlaybackController extends ChangeNotifier {
                 ? DiagnosticMedium.file
                 : DiagnosticMedium.directStream,
         };
+        final seekable = switch (input) {
+          ControlledPcmInput(:final seekable) => seekable,
+          ControlledEncodedInput(:final seekable) => seekable,
+          _ => null,
+        };
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: medium,
           DiagnosticField.quality: preferences.quality,
-          DiagnosticField.seekable: switch (input) {
-            ControlledPcmInput(:final seekable) => seekable,
-            ControlledEncodedInput(:final seekable) => seekable,
-            _ => null,
-          },
+          DiagnosticField.seekable: seekable,
         });
         if (managed case final stream?) {
           final player = engine;
@@ -407,6 +412,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         commitQueue();
         _current = track;
         _catalogLocal = resolved.localFile != null;
+        _seekAllowed = seekable ?? true;
         _external = null;
         _currentUri = resolved.uri;
         _playingTrace = trace;
@@ -416,6 +422,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             trace?.record(DiagnosticEvent.controlledRevoked);
             _suspendPreload();
             _completed = true;
+            _seekAllowed = false;
             _playing = false;
             _notify();
           });
@@ -493,6 +500,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _stopWatchingControlled();
         _current = null;
         _external = track;
+        _seekAllowed = true;
         _currentUri = track.uri;
         _playingTrace = trace;
         _position = Duration.zero;
@@ -689,6 +697,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       queue.clear();
       _current = null;
       _external = snapshot.currentTrack;
+      _seekAllowed = true;
       _playingTrace = null;
       _currentUri = snapshot.currentTrack?.uri;
     }

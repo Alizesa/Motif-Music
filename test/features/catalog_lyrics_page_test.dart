@@ -1,0 +1,457 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/audio/controlled_encoded.dart';
+import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/features/player/catalog_player_page.dart';
+import 'package:motif/features/player/track_lyrics_pane.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/lyrics/timed_lyrics.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/playback_source.dart';
+import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
+
+import '../online/playback_fakes.dart';
+import '../support/library_fixtures.dart';
+
+class _Engine extends FakeAudioEngine implements ControlledEncodedAudioEngine {
+  final clock = StreamController<Duration>.broadcast();
+  final total = StreamController<Duration>.broadcast();
+  final seeks = <Duration>[];
+  @override
+  Stream<Duration> get position => clock.stream;
+  @override
+  Stream<Duration> get duration => total.stream;
+  @override
+  Future<void> seek(Duration p) async {
+    seeks.add(p);
+    clock.add(p);
+  }
+
+  @override
+  Future<void> openControlledEncoded(
+    ControlledEncodedInput input, {
+    required String title,
+    required String identity,
+    String? artist,
+    String? album,
+    PcmCancellation? cancellation,
+    PcmCancellation? opening,
+  }) => openQueue([
+    AudioTrack(uri: identity, title: title, artist: artist, album: album),
+  ]);
+  @override
+  Future<void> dispose() async {
+    await clock.close();
+    await total.close();
+    await super.dispose();
+  }
+}
+
+class _Sequential implements ControlledEncodedInput {
+  @override
+  int get size => 128;
+  @override
+  bool get seekable => false;
+  @override
+  ControlledAudioFormat get format => ControlledAudioFormat.mp3;
+  @override
+  Future<ControlledPcmRead> openAt(int offset, PcmCancellation request) =>
+      throw UnimplementedError();
+  @override
+  void close() {}
+}
+
+void main() {
+  late _Engine engine;
+  late FakePlaybackSource source;
+  late OnlinePlaybackSettingsController settings;
+  late OnlinePlaybackController player;
+  late GlobalKey<NavigatorState> navigator;
+  late List<String> ids;
+  late List<PcmCancellation> owners;
+  late LoadTrackLyrics reply;
+  final tracks = [playbackTrack(1), playbackTrack(2)];
+  TimedLyrics sheet(String id) => TimedLyrics([
+    for (var i = 0; i < 110; i++)
+      LyricLine(
+        i * 1000,
+        '$id / $i',
+        translation: 'Translation $i',
+        romanization: 'Reading $i',
+        words: [
+          LyricWord(i * 1000, i * 1000 + 500, id),
+          LyricWord(i * 1000 + 500, i * 1000 + 1000, ' / $i'),
+        ],
+      ),
+  ]);
+  setUp(() {
+    source = FakePlaybackSource('qq');
+    navigator = GlobalKey<NavigatorState>();
+    ids = [];
+    owners = [];
+    reply = (track, _) async => sheet(track.mid);
+  });
+  tearDown(() async {
+    player.dispose();
+    player.resolver.sources.close();
+    settings.dispose();
+    await engine.dispose();
+  });
+  Future<TimedLyrics> load(QqTrack t, PcmCancellation c) {
+    ids.add(t.mid);
+    owners.add(c);
+    return reply(t, c);
+  }
+
+  Future<void> mount(
+    WidgetTester t, {
+    bool catalog = true,
+    Size size = const Size(390, 844),
+    double scale = 1,
+  }) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size;
+    addTearDown(t.view.reset);
+    engine = _Engine();
+    settings = OnlinePlaybackSettingsController(
+      MemoryPlaybackPreferencesStore(),
+    );
+    await settings.initialize();
+    player = OnlinePlaybackController(
+      engine: engine,
+      settings: settings,
+      resolver: TrackPlaybackResolver(
+        sources: MusicSourceRegistry(qq: source),
+        matchLocal: (_, _) async => LocalPlaybackResolution(
+          status: LocalPlaybackStatus.noMatch,
+          reason: LocalPlaybackReason.noCandidates,
+          candidates: [],
+        ),
+        prepareLocal: (f) async => f,
+      ),
+      confirmLocal: (_, _) async => null,
+    );
+    if (catalog) await player.playQueue(tracks);
+    await t.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigator,
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(ctx)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: CatalogPlayerPage(
+          playback: player,
+          loadLyrics: load,
+          onOpenSettings: () {
+            unawaited(
+              navigator.currentState!.push<void>(
+                MaterialPageRoute(
+                  builder: (_) => const Scaffold(body: Text('SettingsFixture')),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    engine.total.add(const Duration(minutes: 3));
+    await t.pumpAndSettle();
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  Future<void> tab(WidgetTester t, String name) async {
+    await t.tap(find.widgetWithText(Tab, name));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pump();
+  }
+
+  bool selected(WidgetTester t, int ms) => t
+      .widget<Semantics>(find.byKey(ValueKey('lyric-line-$ms')))
+      .properties
+      .selected!;
+  testWidgets(
+    'opens at the cover, swipes right to singers and left to lazily loaded lyrics',
+    (t) async {
+      await mount(t);
+      expect(t.widget<TabBar>(find.byType(TabBar)).controller!.index, 1);
+      expect(ids, isEmpty);
+      await t.drag(
+        find.byKey(const Key('play-detail-pages')),
+        const Offset(360, 0),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('本曲歌手'), findsOneWidget);
+      expect(ids, isEmpty);
+      await tab(t, '封面');
+      await t.drag(
+        find.byKey(const Key('play-detail-pages')),
+        const Offset(-360, 0),
+      );
+      await t.pumpAndSettle();
+      expect(ids, ['songMid1']);
+      expect(selected(t, 0), isTrue);
+      engine.clock.add(const Duration(milliseconds: 1500));
+      await t.pumpAndSettle();
+      expect(selected(t, 1000), isTrue);
+      await tab(t, '封面');
+      await tab(t, '歌词');
+      expect(ids, ['songMid1']);
+      expect(engine.openCount, 1);
+    },
+  );
+  testWidgets(
+    'word highlighting follows the engine clock and translation layers can be toggled',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      List<TextSpan> spans() =>
+          (t.widget<Text>(find.byKey(const Key('active-lyric-words'))).textSpan!
+                  as TextSpan)
+              .children!
+              .cast<TextSpan>();
+      expect(spans()[0].style!.color, isNot(spans()[1].style!.color));
+      engine.clock.add(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(spans()[0].style!.color, spans()[1].style!.color);
+      expect(find.text('Translation 0'), findsOneWidget);
+      expect(find.text('Reading 0'), findsNothing);
+      await t.tap(find.byKey(const Key('lyric-layers')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('译文'));
+      await t.pumpAndSettle();
+      expect(find.text('Translation 0'), findsNothing);
+      await t.tap(find.byKey(const Key('lyric-layers')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('音译'));
+      await t.pumpAndSettle();
+      expect(find.text('Reading 0'), findsOneWidget);
+      expect(ids, hasLength(1));
+    },
+  );
+  testWidgets(
+    'paused deep entry, manual browse, distant seek, refocus and exact tap without resuming',
+    (t) async {
+      await mount(t);
+      await engine.pause();
+      engine.clock.add(const Duration(seconds: 83));
+      await t.pump();
+      await tab(t, '歌词');
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('lyric-line-83000')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(selected(t, 83000), isTrue);
+      expect(find.byKey(const ValueKey('lyric-line-0')), findsNothing);
+      final view = find.byType(CustomScrollView);
+      await t.drag(view, const Offset(0, -230));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('lyric-refocus')), findsOneWidget);
+      expect(engine.seeks, isEmpty);
+      engine.clock.add(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('lyric-line-2000')), findsNothing);
+      await t.tap(find.byKey(const Key('lyric-refocus')));
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('lyric-line-2000')).hitTestable(),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const ValueKey('lyric-line-3000')));
+      await t.pumpAndSettle();
+      expect(engine.seeks, [const Duration(seconds: 3)]);
+      expect(player.isPlaying, isFalse);
+    },
+  );
+  testWidgets(
+    'late track completion cannot replace new lyrics, or appear after disposal',
+    (t) async {
+      var first = Completer<TimedLyrics>(), second = Completer<TimedLyrics>();
+      reply = (track, _) =>
+          track == tracks.first ? first.future : second.future;
+      await mount(t);
+      await tab(t, '歌词');
+      expect(ids, ['songMid1']);
+      await player.next();
+      await t.pump();
+      expect(owners.first.cancelled, isTrue);
+      expect(ids, ['songMid1', 'songMid2']);
+      second.complete(sheet('second'));
+      await t.pumpAndSettle();
+      first.complete(sheet('stale'));
+      await t.pumpAndSettle();
+      expect(find.text('stale / 0', findRichText: true), findsNothing);
+      expect(find.text('second / 0', findRichText: true), findsOneWidget);
+      first = Completer<TimedLyrics>();
+      await player.previous();
+      await t.pump();
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(owners.last.cancelled, isTrue);
+      first.complete(sheet('late'));
+      await t.pump();
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'settings covering a pending lyric request suspends work until the route is current',
+    (t) async {
+      final pending = Completer<TimedLyrics>();
+      reply = (_, _) => pending.future;
+      await mount(t);
+      await tab(t, '歌词');
+      await t.tap(find.byTooltip('设置'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.text('SettingsFixture'), findsOneWidget);
+      expect(owners.first.cancelled, isTrue);
+      await player.next();
+      await t.pump();
+      expect(ids, ['songMid1']);
+      reply = (t, _) async => sheet(t.mid);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(ids, ['songMid1', 'songMid2']);
+      pending.complete(sheet('obsolete'));
+      await t.pumpAndSettle();
+      expect(find.text('obsolete / 0', findRichText: true), findsNothing);
+    },
+  );
+  testWidgets(
+    'background cancels immediately and resume loads only the committed song',
+    (t) async {
+      final pending = Completer<TimedLyrics>();
+      reply = (_, _) => pending.future;
+      await mount(t);
+      await tab(t, '歌词');
+      try {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        expect(owners.single.cancelled, isTrue);
+        await player.next();
+        await t.pump();
+        expect(ids, ['songMid1']);
+        pending.complete(sheet('old'));
+        reply = (q, _) async => sheet(q.mid);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pumpAndSettle();
+        expect(ids, ['songMid1', 'songMid2']);
+        expect(find.text('old / 0', findRichText: true), findsNothing);
+      } finally {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+    },
+  );
+  testWidgets(
+    'lyrics have a separate safe failure, retry and empty state that do not disturb audio',
+    (t) async {
+      reply = (_, _) async => throw StateError('private fixture');
+      await mount(t);
+      await tab(t, '歌词');
+      expect(find.textContaining('private fixture'), findsNothing);
+      expect(find.byKey(const Key('lyrics-retry')), findsOneWidget);
+      expect(player.error, isNull);
+      expect(player.isPlaying, isTrue);
+      reply = (_, _) async => TimedLyrics([]);
+      await t.tap(find.byKey(const Key('lyrics-retry')));
+      await t.pumpAndSettle();
+      expect(find.text('暂无歌词'), findsOneWidget);
+      expect(engine.openCount, 1);
+    },
+  );
+  testWidgets('local-only media never guesses a QQ lyric by title', (t) async {
+    await mount(t, catalog: false);
+    await tab(t, '歌词');
+    expect(find.text('播放一首歌后，在这里看歌词'), findsOneWidget);
+    await engine.openQueue([
+      const AudioTrack(
+        uri: 'file:///other.flac',
+        title: 'Song 1',
+        artist: 'Local artist',
+      ),
+    ]);
+    await t.pumpAndSettle();
+    expect(find.text('当前曲目没有关联的在线歌词'), findsOneWidget);
+    expect(ids, isEmpty);
+    await tab(t, '歌手');
+    expect(find.text('Local artist'), findsOneWidget);
+  });
+  testWidgets(
+    'sequential-only checked audio can follow lyrics but cannot seek through them',
+    (t) async {
+      source.reply = (track, q) async => ControlledOnlineStream(
+        uri: Uri.parse('motif-controlled:fixture/song'),
+        sourceId: 'qq',
+        requestedQuality: q,
+        owner: PcmCancellation(),
+        input: _Sequential(),
+      );
+      await mount(t);
+      await tab(t, '歌词');
+      expect(
+        t.widget<Slider>(find.byKey(const Key('catalog-seek'))).onChanged,
+        isNull,
+      );
+      await t.tap(find.byKey(const ValueKey('lyric-line-1000')));
+      await t.pump();
+      expect(engine.seeks, isEmpty);
+      expect(player.error, isNull);
+    },
+  );
+  testWidgets(
+    'paused lyric remains in view when the window reflows multi-line rows',
+    (t) async {
+      reply = (_, _) async => TimedLyrics([
+        for (var i = 0; i < 80; i++)
+          LyricLine(i * 1000, '$i · ${'一行需要随窗口宽度换行的歌词' * 4}'),
+      ]);
+      await mount(t, size: const Size(1060, 700));
+      await tab(t, '歌词');
+      for (var i = 1; i <= 12; i++) {
+        engine.clock.add(Duration(seconds: i));
+        await t.pumpAndSettle();
+      }
+      await engine.pause();
+      await t.pump();
+      t.view.physicalSize = const Size(320, 600);
+      await t.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('lyric-line-12000')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(ids, hasLength(1));
+      expect(engine.seeks, isEmpty);
+    },
+  );
+  for (final size in [
+    const Size(320, 568),
+    const Size(720, 320),
+    const Size(1280, 720),
+  ]) {
+    testWidgets(
+      'three pages retain usable playback and lyric controls at $size',
+      (t) async {
+        await mount(t, size: size, scale: size.width == 320 ? 2 : 1);
+        await tab(t, '歌词');
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const Key('catalog-toggle-play')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('lyric-line-0')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+}
