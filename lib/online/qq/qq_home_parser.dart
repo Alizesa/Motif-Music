@@ -126,46 +126,6 @@ List<QqTrack> _parseTrackList(
   return List.unmodifiable(tracks.values);
 }
 
-List<QqPlaylist> parseQqPersonalizedPlaylists(Map<String, Object?> data) {
-  final values = _array(data['List']);
-  if (values == null) {
-    throw const OnlineException(OnlineErrorKind.malformedResponse);
-  }
-  final playlists = <String, QqPlaylist>{};
-  for (final raw in values.take(24)) {
-    final item = _object(raw);
-    final playlist = _object(item?['Playlist']) ?? _object(item?['playlist']);
-    final basic = _object(playlist?['basic']);
-    if (basic == null) continue;
-    final id = '${basic['tid'] ?? basic['dissid'] ?? basic['id'] ?? ''}';
-    final title =
-        qqText(basic['title']) ??
-        qqText(basic['dissname']) ??
-        qqText(basic['name']);
-    if (!RegExp(r'^\d{1,20}$').hasMatch(id) ||
-        int.tryParse(id) == null ||
-        int.parse(id) <= 0 ||
-        title == null) {
-      continue;
-    }
-    final creator = _object(basic['creator']);
-    final cover = _object(basic['cover']);
-    playlists[id] = QqPlaylist(
-      id: id,
-      title: title,
-      count: qqInt(basic['song_cnt']) ?? qqInt(basic['song_count']),
-      subtitle: qqText(creator?['nick']) ?? qqText(creator?['nickname']) ?? '',
-      artwork: qqAvatar(
-        cover?['medium_url'] ??
-            cover?['default_url'] ??
-            basic['diss_cover'] ??
-            basic['cover_url'],
-      ),
-    );
-  }
-  return List.unmodifiable(playlists.values);
-}
-
 const qqHeartRadarLimit = 50;
 
 ({List<QqTrack> tracks, bool hasMore}) parseQqHeartRadarPage(
@@ -198,27 +158,118 @@ const qqHeartRadarLimit = 50;
   );
 }
 
-QqHomeFeed parseQqHomeFeed(Map<String, Object?> data, {required int page}) {
+const _folderStyles = {1, 2, 5, 47, 54, 55, 84, 93, 201, 205, 210, 241};
+final _feedMarkup = RegExp(r'<[^<>]+>');
+final _spaces = RegExp(r'\s+');
+final _playlistId = RegExp(r'^\d{1,19}$');
+final _statLabel = RegExp(
+  r'^(?:评论|播放|收听|收藏|喜欢)?\s*\d+(?:\.\d+)?\s*(?:万|亿|w|k|m)?\+?\s*(?:评论|播放|收听|收藏|喜欢)?$',
+  caseSensitive: false,
+);
+
+String? _feedText(Object? raw) {
+  final text = qqText(raw)
+      ?.replaceAll(_feedMarkup, '')
+      .replaceAll(_spaces, ' ')
+      .trim();
+  return text == null || text.isEmpty ? null : text;
+}
+
+String? _feedCaption(Object? raw) {
+  final text = _feedText(raw)
+      ?.replaceAll(RegExp(r'^[“”" ]+|[>›→“”" ]+$'), '')
+      .trim();
+  return text == null ||
+          text.isEmpty ||
+          text == '为你推荐' ||
+          _statLabel.hasMatch(text)
+      ? null
+      : text;
+}
+
+QqPlaylist? _feedPlaylist(Map<String, Object?> card, String id, String title) {
+  if (!_playlistId.hasMatch(id) || (int.tryParse(id) ?? 0) <= 0) {
+    return null;
+  }
+  final misc = _object(card['miscellany']);
+  final subtitle = [
+    for (final key in [
+      'p_Template_setTitle',
+      'recommendationTitle',
+      'rcmd_reason',
+      'rec_reason',
+    ])
+      _feedCaption(misc?[key]),
+    for (final raw in (_array(card['v_user']) ?? []).take(8))
+      if (_object(raw) case final user?)
+        _feedCaption(user['nick']) ??
+            _feedCaption(user['nickname']) ??
+            _feedCaption(user['name']),
+    _feedCaption(card['subtitle']),
+  ].whereType<String>().firstOrNull;
+  return QqPlaylist(
+    id: id,
+    title: title.isEmpty ? '推荐歌单' : title,
+    artwork: qqAvatar(card['cover']),
+    count: qqInt(card['cnt']),
+    subtitle: subtitle ?? 'QQ 音乐推荐',
+  );
+}
+
+bool _isPlaylistCard(int style, int type, int subtype, int? jump) {
+  // An AI seed card does not carry a regular playlist ID.
+  if (type == 500 && subtype == 2001) return false;
+  if (style == 302) return true;
+  return jump == 10014 &&
+      (type == 500 || type == 0 && _folderStyles.contains(style));
+}
+
+// Only raw shelf 315 contributes v_uniq, even when some cards aren't shown.
+void _recordFeedKeys(List<Object?> niches, Set<String> keys) {
+  for (final niche in niches) {
+    for (final raw in _array(_object(niche)?['v_card']) ?? const <Object?>[]) {
+      final card = _object(raw);
+      if (card == null || card['type'] == null) continue;
+      keys.add(
+        '${qqInt(card['type']) ?? 0}_${qqInt(card['subtype']) ?? 0}_${card['id'] ?? ''}',
+      );
+    }
+  }
+}
+
+QqHomeFeed parseQqHomeFeed(
+  Map<String, Object?> data, {
+  required int page,
+  QqHomeFeed? previous,
+}) {
   final shelves = _array(data['v_shelf']) ?? _array(data['Shelfs']);
   if (shelves == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
-  final ids = <String>[];
-  final keys = <String>[];
-  final results = <QqSongShelf>[];
-  final playlists = <String, QqPlaylist>{};
-  for (final raw in shelves.take(40)) {
+  final ids = <String>{...?previous?.shelfIds};
+  final keys = <String>{...?previous?.uniqueKeys};
+  final results = <(String, String), QqSongShelf>{
+    for (final s in previous?.shelves ?? const <QqSongShelf>[])
+      (s.id, s.title): s,
+  };
+  final playlists = <String, QqPlaylist>{
+    for (final p in previous?.playlists ?? const <QqPlaylist>[]) p.id: p,
+  };
+  for (final (index, raw) in shelves.indexed) {
     final shelf = _object(raw);
     if (shelf == null) continue;
-    final id = '${shelf['id'] ?? ''}';
+    final id = '${shelf['id'] ?? ''}'.trim();
     if (id.isNotEmpty) ids.add(id);
+    final niches = _array(shelf['v_niche']) ?? const <Object?>[];
+    if (id == '315') _recordFeedKeys(niches, keys);
+    if (index >= 40) continue;
     final title =
         (qqText(shelf['title_template']) ?? qqText(shelf['title']) ?? '')
             .replaceAll('{String}', qqText(shelf['title_content']) ?? '')
             .replaceAll('{string}', qqText(shelf['title_content']) ?? '');
-    if (title.replaceAll(RegExp(r'\s+'), '') == '今日专属精彩节目') continue;
+    if (title.replaceAll(_spaces, '') == '今日专属精彩节目') continue;
     final pages = <List<QqRecommendedSong>>[];
-    for (final nicheRaw in (_array(shelf['v_niche']) ?? []).take(30)) {
+    for (final nicheRaw in niches.take(30)) {
       final niche = _object(nicheRaw);
       final songs = <QqRecommendedSong>[];
       for (final cardRaw in (_array(niche?['v_card']) ?? []).take(60)) {
@@ -228,12 +279,24 @@ QqHomeFeed parseQqHomeFeed(Map<String, Object?> data, {required int page}) {
         final type = qqInt(card['type']) ?? 0;
         final subType = qqInt(card['subtype']) ?? 0;
         final cardId = '${card['id'] ?? ''}';
-        if (id == '315' && card['type'] != null) {
-          keys.add('${type}_${subType}_$cardId');
-        }
         if (type == 1700 || type == 400 && subType == 410) continue;
-        final cardTitle = qqText(card['title']) ?? '';
-        if (cardTitle.contains('每日30') || cardTitle == '每日推荐') continue;
+        final cardTitle = _feedText(card['title']) ?? '';
+        if (style == 7 ||
+            type == 500 && subType == 510 ||
+            cardTitle.replaceAll(' ', '') == '每日30首' ||
+            cardTitle == '每日推荐') {
+          continue;
+        }
+        // A folder layout alone is not a playlist. Albums and AI seed cards
+        // may look the same, and a real playlist may include track previews.
+        if (_isPlaylistCard(style, type, subType, qqInt(card['jumptype']))) {
+          if (playlists.length < QqHomeFeed.playlistLimit &&
+              !playlists.containsKey(cardId)) {
+            final playlist = _feedPlaylist(card, cardId, cardTitle);
+            if (playlist != null) playlists[cardId] = playlist;
+          }
+          continue;
+        }
         final extra = _object(card['card_extra_info']);
         final values =
             _array(extra?['Tracks']) ??
@@ -260,31 +323,6 @@ QqHomeFeed parseQqHomeFeed(Map<String, Object?> data, {required int page}) {
             'subtitle': card['subtitle'],
           }, artwork: cover);
           if (song != null) songs.add(song);
-        } else if ((type == 500 ||
-                {
-                  1,
-                  2,
-                  5,
-                  47,
-                  54,
-                  55,
-                  84,
-                  93,
-                  201,
-                  205,
-                  210,
-                  241,
-                  302,
-                }.contains(style)) &&
-            (int.tryParse(cardId) ?? 0) > 0 &&
-            cardTitle.isNotEmpty) {
-          playlists[cardId] = QqPlaylist(
-            id: cardId,
-            title: cardTitle,
-            subtitle: qqText(card['subtitle']) ?? '',
-            count: qqInt(card['cnt']),
-            artwork: cover,
-          );
         }
       }
       final seen = <String>{};
@@ -297,16 +335,33 @@ QqHomeFeed parseQqHomeFeed(Map<String, Object?> data, {required int page}) {
       }
     }
     if (pages.isNotEmpty) {
-      results.add(QqSongShelf(id: id, title: title, pages: pages));
+      final key = (id, title);
+      final existing = results[key];
+      final seen = {
+        for (final group
+            in existing?.pages ?? const <List<QqRecommendedSong>>[])
+          for (final song in group) song.identity,
+      };
+      final additions = [
+        for (final group in pages)
+          group.where((song) => seen.add(song.identity)).toList(),
+      ]..removeWhere((group) => group.isEmpty);
+      if (additions.isNotEmpty) {
+        results[key] = QqSongShelf(
+          id: id,
+          title: title,
+          pages: [...?existing?.pages, ...additions],
+        );
+      }
     }
   }
   return QqHomeFeed(
-    shelves: results,
+    shelves: results.values.toList(),
     playlists: playlists.values.toList(),
-    shelfIds: ids,
-    uniqueKeys: keys.toSet().take(100).toList(),
-    shelfCount: shelves.length,
+    shelfIds: ids.toList(),
+    uniqueKeys: keys.skip(keys.length > 100 ? keys.length - 100 : 0).toList(),
+    shelfCount: (previous?.shelfCount ?? 0) + shelves.length,
     page: page,
-    hasMore: shelves.isNotEmpty,
+    hasMore: shelves.isNotEmpty && page < QqHomeFeed.maxPages,
   );
 }

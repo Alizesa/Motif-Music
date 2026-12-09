@@ -1085,9 +1085,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
       );
       try {
         final first = await _throws<OnlineException>(api.daily);
-        final second = await _throws<OnlineException>(
-          api.personalizedPlaylists,
-        );
+        final second = await _throws<OnlineException>(api.homeFeed);
         _check(
           first.kind == OnlineErrorKind.rateLimited &&
               first.toString().contains('顶层业务码 $code') &&
@@ -1139,12 +1137,13 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
             ? accountModuleResponse(request, {
                 'feedbackURL': 'https://ssl.captcha.qq.com/verify',
               }, code: 2001)
-            : accountModuleResponse(request, {'List': <Object?>[]});
+            : accountModuleResponse(request, {'v_shelf': <Object?>[]});
         var verifications = 0;
         final api =
             QqAccountApi(
                 sessions: session,
                 transport: transport,
+                now: () => DateTime.utc(2026),
                 coordinator: TestClock().coordinator(),
               )
               ..verify = (_) async {
@@ -1154,9 +1153,9 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
                 );
               };
         try {
-          await api.personalizedPlaylists();
-          await api.personalizedPlaylists();
-          await api.personalizedPlaylists();
+          await api.homeFeed();
+          await api.homeFeed();
+          await api.homeFeed();
           _check(
             verifications == 1 && transport.requests.length == 3,
             'An obsolete cached challenge reopened verification',
@@ -1515,52 +1514,13 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           client.close();
         }
       },
-  'personalized playlists request the reference offset and cap eight items':
-      () async {
-        final session = await signedSession(MemoryQqVault());
-        final transport = FakeQqAccountTransport()
-          ..reply = (request) async => accountModuleResponse(request, {
-            'List': List.generate(
-              12,
-              (i) => {
-                'Playlist': {
-                  'basic': {'tid': i + 1, 'title': 'Playlist $i'},
-                },
-              },
-            ),
-          });
-        final api = QqAccountApi(
-          sessions: session,
-          transport: transport,
-          coordinator: TestClock().coordinator(),
-        );
-        try {
-          final result = await api.personalizedPlaylists(page: 2);
-          final request = transport.requests.single.jsonBody!;
-          final comm = request['comm'] as Map;
-          final module = request['req_0'] as Map;
-          final params = module['param'] as Map;
-          _check(
-            result.length == 8 &&
-                params['From'] == 16 &&
-                params['Size'] == 8 &&
-                module['method'] == 'GetRecommendFeed' &&
-                comm['ct'] == 11 &&
-                comm['qq'] == '42',
-            'Personalized playlist request or response limit drifted',
-          );
-        } finally {
-          api.close();
-          await session.close();
-        }
-      },
   'a failed recommendation payload leaves other queued recommendations runnable':
       () async {
         final session = await signedSession(MemoryQqVault());
         final transport = FakeQqAccountTransport()
           ..reply = (request) async =>
               (request.jsonBody!['req_0'] as Map)['method'] ==
-                  'GetRecommendFeed'
+                  'get_recommend_feed'
               ? accountModuleResponse(request, {
                   'code': -300,
                   'msg': 'fixture-server-body',
@@ -1575,7 +1535,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
         );
         try {
           final results = await Future.wait<Object>([
-            _throws<OnlineException>(api.personalizedPlaylists),
+            _throws<OnlineException>(api.homeFeed),
             api.daily(),
           ]);
           final error = results[0] as OnlineException;

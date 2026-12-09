@@ -239,13 +239,22 @@ void main() {
 
   Map<String, Object?> homeData(String module, int version) => switch (module) {
     'music.srfDissInfo.DissInfo' => {'songlist': <Object?>[]},
-    'music.recommend.RecommendFeed' => {'v_shelf': <Object?>[]},
-    'music.playlist.PlaylistSquare' => {
-      'List': [
+    'music.recommend.RecommendFeed' => {
+      'v_shelf': [
         {
-          'Playlist': {
-            'basic': {'tid': '42', 'title': '推荐清单 $version'},
-          },
+          'id': '315',
+          'v_niche': [
+            {
+              'v_card': [
+                for (var i = 0; i < 8; i++)
+                  {
+                    'style': 302,
+                    'id': 42 + i,
+                    'title': i == 0 ? '推荐清单 $version' : '其它歌单 $i',
+                  },
+              ],
+            },
+          ],
         },
       ],
     },
@@ -271,7 +280,6 @@ void main() {
           unorderedEquals([
             'music.srfDissInfo.DissInfo',
             'music.recommend.RecommendFeed',
-            'music.playlist.PlaylistSquare',
           ]),
         );
         expect(counts.values, everyElement(1));
@@ -298,6 +306,118 @@ void main() {
       }, signedIn: true);
     },
   );
+  testWidgets(
+    'a playlist from the second mixed feed page opens its real QQ playlist',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        final calls = <String>[];
+        int? openedId;
+        catalog.reply = (r) async {
+          final slot = r.jsonBody!.entries.firstWhere((e) => e.key != 'comm');
+          final method = (slot.value as Map)['method'] as String;
+          calls.add(method);
+          final params = (slot.value as Map)['param'] as Map;
+          if (slot.key == 'playlist') {
+            openedId = params['disstid'] as int;
+            return accountModuleResponse(r, {
+              'songlist': [songJson()..['name'] = '清单里的歌'],
+            });
+          }
+          if (method != 'get_recommend_feed') {
+            return accountModuleResponse(r, {'songlist': []});
+          }
+          return accountModuleResponse(r, switch (params['page']) {
+            1 => {
+              'v_shelf': [
+                {
+                  'id': 'songs',
+                  'v_niche': [
+                    {
+                      'v_card': [
+                        {'type': 200, 'id': 100, 'title': '先到的歌曲'},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            2 => {
+              'Shelfs': [
+                {
+                  'id': 'folders',
+                  'v_niche': [
+                    {
+                      'v_card': [
+                        {
+                          'style': 54,
+                          'type': 500,
+                          'jumptype': 10014,
+                          'id': '776',
+                          'title': '专属的歌单',
+                          'miscellany': {'rcmd_reason': '因为你常听'},
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            _ => {'v_shelf': []},
+          });
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        expect(calls.where((c) => c == 'get_recommend_feed'), hasLength(3));
+        expect(calls, isNot(contains('GetRecommendFeed')));
+        await t.drag(
+          find.byKey(const PageStorageKey('home-scroll')),
+          const Offset(0, -680),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('因为你常听'), findsOneWidget);
+        await t.tap(find.text('专属的歌单'));
+        await t.pumpAndSettle();
+        expect(openedId, 776);
+        expect(find.text('清单里的歌'), findsOneWidget);
+      }, signedIn: true);
+    },
+  );
+
+  testWidgets(
+    'a shared feed failure gives one retry, not two empty sections; an empty success is not an error',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        var pages = 0;
+        catalog.reply = (r) async {
+          final rpc = r.jsonBody!['req_0'] as Map;
+          if (rpc['method'] == 'get_recommend_feed') {
+            pages++;
+            return accountModuleResponse(
+              r,
+              pages == 1 ? {'retcode': -300} : {'v_shelf': []},
+            );
+          }
+          return accountModuleResponse(r, {'songlist': []});
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.drag(
+          find.byKey(const PageStorageKey('home-scroll')),
+          const Offset(0, -460),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('重试'), findsOneWidget);
+        expect(find.text('暂无推荐歌单'), findsNothing);
+        expect(find.text('暂无歌曲推荐'), findsNothing);
+        await t.tap(find.text('重试'));
+        await t.pumpAndSettle();
+        expect(find.text('重试'), findsNothing);
+        expect(find.text('暂无推荐歌单'), findsOneWidget);
+        expect(pages, 2);
+      }, signedIn: true);
+    },
+  );
+
   Future<void> openRadar(WidgetTester t) async {
     await t.tap(find.byKey(const ValueKey('home-featured-dot-2')));
     await t.pumpAndSettle();
@@ -439,7 +559,7 @@ void main() {
                 r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
                     as Map;
             final module = rpc['module'] as String;
-            if (module == 'music.playlist.PlaylistSquare') pulls++;
+            if (module == 'music.recommend.RecommendFeed') pulls++;
             return accountModuleResponse(r, homeData(module, pulls));
           };
           await pumpHome(t, sessions: sessions, auth: auth);

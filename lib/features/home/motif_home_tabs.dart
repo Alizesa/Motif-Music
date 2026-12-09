@@ -51,9 +51,22 @@ class MotifHomeTab extends StatelessWidget {
         ),
         if (signedIn) ...[
           const SizedBox(height: 24),
+          if (home.loading('feed')) const LinearProgressIndicator(),
           _SongRecommendations(controller: home, onSong: onSong),
           const SizedBox(height: 24),
           _PlaylistRecommendations(controller: home, onPlaylist: onPlaylist),
+          if (home.error('feed') case final error?)
+            _RetryMessage(
+              message: error,
+              onRetry: () => unawaited(home.retry('feed')),
+            )
+          else if (home.feed?.hasMore == true)
+            TextButton(
+              onPressed: home.loading('feed')
+                  ? null
+                  : () => unawaited(home.moreFeed()),
+              child: const Text('更多推荐'),
+            ),
         ],
       ],
     );
@@ -230,13 +243,10 @@ class _SongRecommendations extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('歌曲推荐', style: Theme.of(context).textTheme.titleLarge),
-        if (controller.loading('feed')) const LinearProgressIndicator(),
-        if (controller.error('feed') case final error?)
-          _RetryMessage(
-            message: error,
-            onRetry: () => unawaited(controller.retry('feed')),
-          ),
-        if (shelves.isEmpty && !controller.loading('feed'))
+        if (controller.feed != null &&
+            shelves.isEmpty &&
+            !controller.loading('feed') &&
+            controller.error('feed') == null)
           const Padding(padding: EdgeInsets.all(16), child: Text('暂无歌曲推荐')),
         for (final shelf in shelves) ...[
           const SizedBox(height: 12),
@@ -278,13 +288,6 @@ class _SongRecommendations extends StatelessWidget {
             ),
           ),
         ],
-        if (controller.feed?.hasMore == true)
-          TextButton(
-            onPressed: controller.loading('feed')
-                ? null
-                : () => unawaited(controller.moreFeed()),
-            child: const Text('更多推荐'),
-          ),
       ],
     );
   }
@@ -296,27 +299,17 @@ class _PlaylistRecommendations extends StatelessWidget {
   final void Function(QqPlaylist)? onPlaylist;
   @override
   Widget build(BuildContext context) {
-    final unique = <String, QqPlaylist>{};
-    for (final playlist in [
-      ...controller.playlists,
-      ...?controller.feed?.playlists,
-    ]) {
-      unique.putIfAbsent(playlist.id, () => playlist);
-    }
-    final items = unique.values.toList();
+    final items = controller.playlists;
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('个性化歌单', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
-        if (controller.loading('playlists')) const LinearProgressIndicator(),
-        if (controller.error('playlists') case final error?)
-          _RetryMessage(
-            message: error,
-            onRetry: () => unawaited(controller.retry('playlists')),
-          ),
-        if (items.isEmpty && !controller.loading('playlists'))
+        if (controller.feed != null &&
+            items.isEmpty &&
+            !controller.loading('feed') &&
+            controller.error('feed') == null)
           const Padding(padding: EdgeInsets.all(16), child: Text('暂无推荐歌单')),
         if (items.isNotEmpty)
           SizedBox(

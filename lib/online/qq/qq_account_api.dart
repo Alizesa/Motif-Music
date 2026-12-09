@@ -560,23 +560,6 @@ class QqAccountApi {
     return List.unmodifiable(tracks.values);
   }
 
-  Future<List<QqPlaylist>> personalizedPlaylists({
-    int page = 0,
-    bool refresh = false,
-  }) async {
-    if (page < 0 || page > 10) {
-      throw ArgumentError('Invalid recommendation page');
-    }
-    final data = await _call(
-      'playlists:$page',
-      'music.playlist.PlaylistSquare',
-      'GetRecommendFeed',
-      {'From': page * 8, 'Size': 8},
-      refresh: refresh,
-    );
-    return parseQqPersonalizedPlaylists(data).take(8).toList();
-  }
-
   /// Radar belongs to the signed-in account. Its pages overlap; never fill
   /// missing rows from listening history, favorites or the radio endpoint.
   Future<List<QqTrack>> heartRadar({
@@ -618,10 +601,12 @@ class QqAccountApi {
 
   Future<QqHomeFeed> homeFeed({
     QqHomeFeed? previous,
+    PcmCancellation? cancellation,
     bool refresh = false,
   }) async {
     final page = (previous?.page ?? 0) + 1;
-    if (page > 10) throw ArgumentError('Invalid feed page');
+    if (page > QqHomeFeed.maxPages) throw ArgumentError('Invalid feed page');
+    final now = _now();
     final data = await _call(
       'feed:$page',
       'music.recommend.RecommendFeed',
@@ -630,7 +615,7 @@ class QqAccountApi {
         'direction': page == 1 ? 0 : 1,
         'page': page,
         's_num': previous?.shelfCount ?? 0,
-        'client_time': _now().millisecondsSinceEpoch ~/ 1000,
+        'client_time': now.millisecondsSinceEpoch ~/ 1000,
         'v_cache': previous?.shelfIds ?? <String>[],
         if (page > 1) 'v_uniq': previous?.uniqueKeys ?? <String>[],
         'ext': {
@@ -642,29 +627,27 @@ class QqAccountApi {
           'auto_folding_time': '0',
           'first_req_time': page == 1 ? '1' : '0',
           'is_20_style': '1',
-          'client_time_zone': 'Asia/Shanghai',
+          'client_time_zone': _feedTimeZone(now),
         },
       },
       shape: _ResponseShape.feed,
+      cancellation: cancellation,
       refresh: refresh,
     );
-    final parsed = parseQqHomeFeed(data, page: page);
-    final keys = <String>{
-      ...?previous?.uniqueKeys,
-      ...parsed.uniqueKeys,
-    }.toList();
-    return QqHomeFeed(
-      shelves: parsed.shelves,
-      playlists: parsed.playlists,
-      shelfIds: <String>{
-        ...?previous?.shelfIds,
-        ...parsed.shelfIds,
-      }.take(100).toList(),
-      uniqueKeys: keys.skip((keys.length - 100).clamp(0, keys.length)).toList(),
-      shelfCount: (previous?.shelfCount ?? 0) + parsed.shelfCount,
-      page: page,
-      hasMore: parsed.hasMore && page < 10,
-    );
+    return parseQqHomeFeed(data, page: page, previous: previous);
+  }
+
+  // Dart may expose an OS abbreviation rather than an IANA zone. In that
+  // case send a valid GMT offset instead of guessing the user's location.
+  static String _feedTimeZone(DateTime now) {
+    if (now.isUtc) return 'UTC';
+    final name = now.timeZoneName;
+    if (name.contains('/')) return name;
+    final minutes = now.timeZoneOffset.inMinutes;
+    if (minutes == 0) return 'GMT';
+    final h = (minutes.abs() ~/ 60).toString().padLeft(2, '0');
+    final m = (minutes.abs() % 60).toString().padLeft(2, '0');
+    return 'GMT${minutes < 0 ? '-' : '+'}$h:$m';
   }
 
   Future<QqPlaylistPage> playlistPage(

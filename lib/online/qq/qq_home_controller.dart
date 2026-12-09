@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import 'auth/qq_session_manager.dart';
 import 'qq_account_api.dart';
@@ -18,7 +19,7 @@ class QqHomeController extends ChangeNotifier {
         _refreshing = null;
         _daily = const [];
         _feed = null;
-        _playlists = const [];
+        _feedRequest?.cancel();
         _loading.clear();
         _errors.clear();
       }
@@ -35,13 +36,13 @@ class QqHomeController extends ChangeNotifier {
   Future<void>? _refreshing;
   List<QqTrack> _daily = const [];
   QqHomeFeed? _feed;
-  List<QqPlaylist> _playlists = const [];
+  PcmCancellation? _feedRequest;
   final _loading = <String>{};
   final _errors = <String, String>{};
 
   List<QqTrack> get daily => _daily;
   QqHomeFeed? get feed => _feed;
-  List<QqPlaylist> get playlists => _playlists;
+  List<QqPlaylist> get playlists => _feed?.playlists ?? const [];
   bool loading(String section) => _loading.contains(section);
   String? error(String section) => _errors[section];
 
@@ -64,89 +65,89 @@ class QqHomeController extends ChangeNotifier {
       return;
     }
     await Future.wait([
-      _load(
-        'daily',
-        generation,
-        () => api.daily(refresh: force),
-        (value) => _daily = value,
-      ),
-      _load(
-        'feed',
-        generation,
-        () => api.homeFeed(refresh: force),
-        (value) => _feed = value,
-      ),
-      _load(
-        'playlists',
-        generation,
-        () => api.personalizedPlaylists(refresh: force),
-        (value) => _playlists = value,
-      ),
+      _loadDaily(generation, refresh: force),
+      _loadFeed(generation, restart: true),
     ]);
     if (generation == _generation) _refreshing = null;
+  }
+
+  Future<void> _loadDaily(int generation, {bool refresh = false}) =>
+      _load('daily', generation, () async {
+        final value = await api.daily(refresh: refresh);
+        if (_current(generation)) _daily = value;
+      });
+
+  /// One signed cursor for both home sections. Publish each successful page
+  /// before probing again so an empty or failed later page can't erase it.
+  Future<void> _loadFeed(
+    int generation, {
+    bool restart = false,
+    bool probe = true,
+  }) async {
+    _feedRequest?.cancel();
+    final owner = _feedRequest = PcmCancellation();
+    if (restart) _feed = null;
+    try {
+      await _load('feed', generation, () async {
+        do {
+          final next = await api.homeFeed(previous: _feed, cancellation: owner);
+          if (!_current(generation) || owner.cancelled) return;
+          _feed = next;
+          _notify();
+          if (!probe ||
+              !next.hasMore ||
+              next.page >= 3 ||
+              next.playlists.length >= QqHomeFeed.playlistLimit) {
+            return;
+          }
+        } while (_current(generation) && !owner.cancelled);
+      });
+    } finally {
+      if (identical(_feedRequest, owner)) _feedRequest = null;
+    }
   }
 
   Future<void> retry(String section) async {
     if (_closed || sessions.account == null || _loading.contains(section)) {
       return;
     }
-    final generation = _generation;
     switch (section) {
       case 'daily':
-        await _load(section, generation, api.daily, (value) => _daily = value);
+        await _loadDaily(_generation);
       case 'feed':
-        await _load(
-          section,
-          generation,
-          api.homeFeed,
-          (value) => _feed = value,
-        );
-      case 'playlists':
-        await _load(
-          section,
-          generation,
-          api.personalizedPlaylists,
-          (value) => _playlists = value,
-        );
+        await _loadFeed(_generation);
     }
   }
 
   Future<void> moreFeed() async {
-    if (_closed ||
-        _feed == null ||
-        !_feed!.hasMore ||
-        _loading.contains('feed')) {
-      return;
-    }
-    final previous = _feed!;
-    await _load(
-      'feed',
-      _generation,
-      () => api.homeFeed(previous: previous),
-      (value) => _feed = value,
-    );
+    if (_closed || _feed?.hasMore != true || _loading.contains('feed')) return;
+    await _loadFeed(_generation, probe: false);
   }
 
-  Future<void> _load<T>(
+  bool _current(int generation) =>
+      !_closed &&
+      generation == _generation &&
+      _epoch == sessions.epoch &&
+      sessions.account != null;
+
+  Future<void> _load(
     String section,
     int generation,
-    Future<T> Function() work,
-    void Function(T) commit,
+    Future<void> Function() work,
   ) async {
     _loading.add(section);
     _errors.remove(section);
     _notify();
     try {
-      final value = await work();
-      if (!_closed && generation == _generation) commit(value);
+      await work();
     } catch (error) {
-      if (!_closed && generation == _generation) {
+      if (_current(generation)) {
         _errors[section] = error is OnlineException
             ? error.toString()
             : '推荐获取失败，请重试。';
       }
     } finally {
-      if (!_closed && generation == _generation) {
+      if (_current(generation)) {
         _loading.remove(section);
         _notify();
       }
@@ -162,6 +163,7 @@ class QqHomeController extends ChangeNotifier {
     if (_closed) return;
     _closed = true;
     _generation++;
+    _feedRequest?.cancel();
     unawaited(_subscription.cancel());
     super.dispose();
   }
