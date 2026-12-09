@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -12,7 +13,6 @@ class MotifHomeTab extends StatelessWidget {
     super.key,
     required this.onOpenSearch,
     this.controller,
-    this.onLogin,
     this.onDaily,
     this.onRadio,
     this.onRedHeart,
@@ -21,7 +21,6 @@ class MotifHomeTab extends StatelessWidget {
   });
   final VoidCallback onOpenSearch;
   final QqHomeController? controller;
-  final VoidCallback? onLogin;
   final VoidCallback? onDaily;
   final VoidCallback? onRadio;
   final VoidCallback? onRedHeart;
@@ -29,88 +28,68 @@ class MotifHomeTab extends StatelessWidget {
   final void Function(QqRecommendedSong)? onSong;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Motif'),
-      actions: [
-        IconButton(
-          tooltip: '账号',
-          onPressed: onLogin,
-          icon: const Icon(Icons.person_outline_rounded),
+  Widget build(BuildContext context) {
+    final home = controller;
+    final signedIn = home != null && home.sessions.account != null;
+    final list = ListView(
+      key: const PageStorageKey('home-scroll'),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        8,
+        20,
+        28 + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        Text('为你推荐', style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 12),
+        _FeaturedCarousel(
+          controller: home,
+          onDaily: onDaily,
+          onRadio: onRadio,
+          onRedHeart: onRedHeart,
         ),
-        if (controller?.sessions.account != null)
-          IconButton(
-            tooltip: '刷新推荐',
-            onPressed: () => unawaited(controller!.refresh()),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
+        if (signedIn) ...[
+          const SizedBox(height: 24),
+          _SongRecommendations(controller: home, onSong: onSong),
+          const SizedBox(height: 24),
+          _PlaylistRecommendations(controller: home, onPlaylist: onPlaylist),
+        ],
       ],
-    ),
-    body: Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1080),
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8,
-            20,
-            28 + MediaQuery.paddingOf(context).bottom,
+    );
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Motif'),
+        actions: [
+          IconButton(
+            key: const Key('home-search-entry'),
+            tooltip: '搜索',
+            onPressed: onOpenSearch,
+            icon: const Icon(Icons.search_rounded),
           ),
-          children: [
-            Material(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(18),
-              child: InkWell(
-                key: const Key('home-search-entry'),
-                borderRadius: BorderRadius.circular(18),
-                onTap: onOpenSearch,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                  child: Row(
-                    children: [
-                      Icon(Icons.search_rounded),
-                      SizedBox(width: 12),
-                      Expanded(child: Text('搜索歌曲、歌手或专辑')),
-                      Icon(Icons.chevron_right_rounded),
-                    ],
-                  ),
-                ),
-              ),
+        ],
+      ),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1080),
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(
+              dragDevices: {
+                ...ScrollConfiguration.of(context).dragDevices,
+                PointerDeviceKind.mouse,
+              },
             ),
-            const SizedBox(height: 28),
-            Text('为你推荐', style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            _FeaturedCarousel(
-              controller: controller,
-              onDaily: onDaily,
-              onRadio: onRadio,
-              onRedHeart: onRedHeart,
+            child: RefreshIndicator(
+              onRefresh: () =>
+                  home?.refresh(force: true) ?? Future<void>.value(),
+              child: list,
             ),
-            const SizedBox(height: 24),
-            if (controller?.sessions.account != null)
-              _SongRecommendations(controller: controller!, onSong: onSong)
-            else
-              const _EmptyRecommendationShelf(
-                title: '歌曲推荐',
-                icon: Icons.music_note_rounded,
-              ),
-            const SizedBox(height: 24),
-            if (controller?.sessions.account != null)
-              _PlaylistRecommendations(
-                controller: controller!,
-                onPlaylist: onPlaylist,
-              )
-            else
-              const _EmptyRecommendationShelf(
-                title: '个性化歌单',
-                icon: Icons.queue_music_rounded,
-              ),
-          ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _FeaturedCarousel extends StatefulWidget {
@@ -133,7 +112,7 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
   int _page = 0;
   static const _cards = [
     ('每日推荐', '30 首', Icons.today_rounded, '每天为你精选'),
-    ('猜你喜欢', '每批 20 首', Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
+    ('猜你喜欢', null, Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
     ('红心歌单', '50 首', Icons.favorite_rounded, '收藏此刻的心动'),
   ];
   @override
@@ -183,7 +162,8 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
                             ),
                           ],
                         ),
-                        Text(count, style: theme.textTheme.headlineSmall),
+                        if (count != null)
+                          Text(count, style: theme.textTheme.headlineSmall),
                         Text(subtitle),
                         Text(
                           loggedIn ? '查看歌曲' : '登录后查看',
@@ -203,6 +183,7 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
           children: [
             for (var index = 0; index < _cards.length; index++)
               Semantics(
+                key: ValueKey('home-featured-dot-$index'),
                 label: '${_cards[index].$1}，第 ${index + 1} 页',
                 selected: _page == index,
                 button: true,
@@ -429,43 +410,6 @@ class _RetryMessage extends StatelessWidget {
   );
 }
 
-class _EmptyRecommendationShelf extends StatelessWidget {
-  const _EmptyRecommendationShelf({required this.title, required this.icon});
-  final String title;
-  final IconData icon;
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(title, style: Theme.of(context).textTheme.titleLarge),
-      const SizedBox(height: 12),
-      SizedBox(
-        height: 120 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5),
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          children: [
-            SizedBox(
-              width: 280,
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Icon(icon, size: 30),
-                      const SizedBox(width: 14),
-                      const Expanded(child: Text('登录后查看为你推荐的音乐')),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ],
-  );
-}
-
 class MotifMyTab extends StatelessWidget {
   const MotifMyTab({
     super.key,
@@ -486,7 +430,17 @@ class MotifMyTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final account = sessions?.account;
     return Scaffold(
-      appBar: AppBar(title: const Text('我的')),
+      appBar: AppBar(
+        title: const Text('我的'),
+        actions: [
+          IconButton(
+            key: const Key('my-settings'),
+            tooltip: '设置',
+            onPressed: onOpenSettings,
+            icon: const Icon(Icons.settings_outlined),
+          ),
+        ],
+      ),
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
@@ -545,21 +499,12 @@ class MotifMyTab extends StatelessWidget {
                     const Divider(height: 1),
                     ListTile(
                       leading: const Icon(Icons.play_circle_outline_rounded),
+                      key: const Key('my-player'),
                       title: const Text('播放器'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: onOpenPlayer,
                     ),
                   ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Card(
-                child: ListTile(
-                  key: const Key('my-settings'),
-                  leading: const Icon(Icons.settings_outlined),
-                  title: const Text('设置'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: onOpenSettings,
                 ),
               ),
             ],

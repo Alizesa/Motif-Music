@@ -10,6 +10,36 @@ Matcher kind(OnlineErrorKind value) =>
     isA<OnlineException>().having((error) => error.kind, 'kind', value);
 
 void main() {
+  test('manual refresh replaces a positive cache entry, joins a pending refresh and respects cached failures', () async {
+    final clock = TestClock();
+    final gate = clock.coordinator();
+    addTearDown(gate.close);
+    var calls = 0;
+    Future<int> run({bool refresh = false, bool reject = false}) => gate.run(
+      'feed',
+      ttl: const Duration(minutes: 5),
+      refresh: refresh,
+      request: () async {
+        calls++;
+        if (reject) throw const OnlineException(OnlineErrorKind.rateLimited);
+        return calls;
+      },
+    );
+    expect(await run(), 1);
+    expect(await run(), 1);
+    expect(await Future.wait([run(refresh: true), run(refresh: true)]), [2, 2]);
+    expect(await run(), 2);
+    await expectLater(
+      run(refresh: true, reject: true),
+      throwsA(kind(OnlineErrorKind.rateLimited)),
+    );
+    await expectLater(
+      run(refresh: true),
+      throwsA(kind(OnlineErrorKind.rateLimited)),
+    );
+    expect(calls, 3);
+  });
+
   test(
     'speculative errors do not negative-cache ordinary transport misses',
     () async {

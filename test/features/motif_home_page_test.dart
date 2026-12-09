@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
@@ -13,6 +14,8 @@ import 'package:motif/library/data/library_database.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/network/qq_account_transport.dart'
+    show QqAccountResponse;
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
@@ -197,20 +200,222 @@ void main() {
       expect(find.byType(NavigationBar), findsOneWidget);
       expect(find.byType(NavigationRail), findsNothing);
       expect(find.text('每日推荐'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('个性化歌单'),
-        250,
-        scrollable: find.byType(Scrollable).first,
+      expect(find.text('个性化歌单'), findsNothing);
+      expect(find.text('歌曲推荐'), findsNothing);
+      expect(find.text('登录后查看为你推荐的音乐'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byTooltip('搜索'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('刷新推荐'), findsNothing);
+      expect(find.byTooltip('账号'), findsNothing);
+      expect(find.text('搜索歌曲、歌手或专辑'), findsNothing);
+      final list = find.byKey(const PageStorageKey('home-scroll'));
+      await tester.dragFrom(
+        tester.getTopLeft(list) + const Offset(30, 8),
+        const Offset(0, 380),
       );
       await tester.pumpAndSettle();
-      expect(find.text('个性化歌单'), findsOneWidget);
+      expect(transport.requests, isEmpty);
 
       await tester.tap(find.text('我的').last);
       await tester.pumpAndSettle();
       expect(find.text('QQ 音乐账号'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byKey(const Key('my-settings')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ListTile, '设置'), findsNothing);
       expect(find.byKey(const Key('my-local-library')), findsOneWidget);
     });
   });
+
+  Map<String, Object?> homeData(String module, int version) => switch (module) {
+    'music.srfDissInfo.DissInfo' => {'songlist': <Object?>[]},
+    'music.recommend.RecommendFeed' => {'v_shelf': <Object?>[]},
+    'music.playlist.PlaylistSquare' => {
+      'List': [
+        {
+          'Playlist': {
+            'basic': {'tid': '42', 'title': '推荐清单 $version'},
+          },
+        },
+      ],
+    },
+    _ => {'geDanList': <Object?>[]},
+  };
+  testWidgets(
+    'signed-in pull refresh updates cached homepage sections; guest shelves stay hidden after logout',
+    (t) async {
+      setPhoneView(t, const Size(390, 800));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        final counts = <String, int>{};
+        catalog.reply = (r) async {
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          final module = rpc['module'] as String;
+          final n = counts.update(module, (v) => v + 1, ifAbsent: () => 1);
+          return accountModuleResponse(r, homeData(module, n));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        expect(counts.length, 4);
+        expect(counts.values, everyElement(1));
+        expect(find.byTooltip('刷新推荐'), findsNothing);
+        expect(find.text('歌曲推荐'), findsOneWidget);
+        final scroll = find.byKey(const PageStorageKey('home-scroll'));
+        await t.dragFrom(
+          t.getTopLeft(scroll) + const Offset(30, 10),
+          const Offset(0, 420),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        await t.pumpAndSettle();
+        expect(counts.values, everyElement(2));
+        await t.dragFrom(const Offset(90, 475), const Offset(0, -520));
+        await t.pumpAndSettle();
+        expect(find.text('推荐清单 2'), findsOneWidget);
+        await sessions.logout();
+        await t.pumpAndSettle();
+        expect(find.text('歌曲推荐'), findsNothing);
+        expect(find.text('个性化歌单'), findsNothing);
+        expect(find.text('推荐清单 2'), findsNothing);
+        expect(counts.values, everyElement(2));
+      }, signedIn: true);
+    },
+  );
+  testWidgets(
+    'guess card opens the collected MusicOne radio list, not just the first five rows',
+    (t) async {
+      setPhoneView(t, const Size(390, 800));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        var reads = 0;
+        catalog.reply = (r) async {
+          if (r.jsonBody!.containsKey('songlist')) {
+            final first = reads++ * 5;
+            return accountModuleResponse(r, {
+              'tracks': [
+                for (var i = first; i < first + 5; i++)
+                  {'track': songJson(mid: 'radio$i')..['name'] = '电台曲目 $i'},
+              ],
+            });
+          }
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        expect(reads, 0);
+        await t.drag(
+          find.byKey(const Key('home-featured-carousel')),
+          const Offset(-300, 0),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('每批 20 首'), findsNothing);
+        await t.tap(find.byKey(const ValueKey('home-featured-1')));
+        await t.pumpAndSettle();
+        expect(reads, 4);
+        expect(find.text('已加载 20 首'), findsOneWidget);
+        await t.scrollUntilVisible(
+          find.text('电台曲目 19'),
+          360,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.text('电台曲目 19'), findsOneWidget);
+        expect(engine.openCount, 0);
+      }, signedIn: true);
+    },
+  );
+
+  testWidgets(
+    'Windows mouse drag refreshes the homepage without a toolbar refresh button',
+    (t) async {
+      await _withTargetPlatform(TargetPlatform.windows, () async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(1100, 720);
+        addTearDown(t.view.reset);
+        await withSearchAccount(t, (sessions, auth, catalog) async {
+          int pulls = 0;
+          catalog.reply = (r) async {
+            final rpc =
+                r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                    as Map;
+            final module = rpc['module'] as String;
+            if (module == 'music.playlist.PlaylistSquare') pulls++;
+            return accountModuleResponse(r, homeData(module, pulls));
+          };
+          await pumpHome(t, sessions: sessions, auth: auth);
+          expect(pulls, 1);
+          expect(find.byType(NavigationRail), findsOneWidget);
+          final start =
+              t.getTopLeft(find.byKey(const PageStorageKey('home-scroll'))) +
+              const Offset(36, 12);
+          final drag = await t.startGesture(
+            start,
+            kind: PointerDeviceKind.mouse,
+          );
+          for (var i = 0; i < 6; i++) {
+            await drag.moveBy(const Offset(0, 65));
+            await t.pump(const Duration(milliseconds: 16));
+          }
+          await drag.up();
+          await t.pumpAndSettle();
+          expect(pulls, 2);
+        }, signedIn: true);
+      });
+    },
+  );
+  testWidgets(
+    'leaving the radio list cancels a pending fill and does not request the next round',
+    (t) async {
+      setPhoneView(t, const Size(390, 800));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        final gate = Completer<QqAccountResponse>();
+        var draws = 0;
+        catalog.reply = (r) async {
+          if (r.jsonBody!.containsKey('songlist')) {
+            if (++draws == 2) return gate.future;
+            return accountModuleResponse(r, {
+              'tracks': [songJson(mid: 'first')],
+            });
+          }
+          final rpc =
+              r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
+                  as Map;
+          return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.drag(
+          find.byKey(const Key('home-featured-carousel')),
+          const Offset(-300, 0),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('home-featured-1')));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 400));
+        expect(draws, 2);
+        final stalled = catalog.requests.last;
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(stalled.cancellation!.cancelled, isTrue);
+        gate.complete(
+          accountModuleResponse(stalled, {
+            'tracks': [songJson(mid: 'late')],
+          }),
+        );
+        await t.pumpAndSettle();
+        expect(draws, 2);
+        expect(engine.openCount, 0);
+      }, signedIn: true);
+    },
+  );
 
   testWidgets(
     'compact Home/My bar keeps both labels, tap targets and the system inset',
@@ -319,8 +524,8 @@ void main() {
         final nav = find.byType(NavigationBar);
         // Scroll the actual primary page, rather than assuming a fixed footer height.
         for (final (tab, last) in [
-          ('首页', find.widgetWithText(Card, '登录后查看为你推荐的音乐').last),
-          ('我的', find.byKey(const Key('my-settings'))),
+          ('首页', find.byKey(const ValueKey('home-featured-dot-2'))),
+          ('我的', find.byKey(const Key('my-player'))),
         ]) {
           await tester.tap(find.descendant(of: nav, matching: find.text(tab)));
           await tester.pumpAndSettle();

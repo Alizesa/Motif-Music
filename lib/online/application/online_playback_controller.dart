@@ -261,7 +261,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<bool> playQueue(
     List<QqTrack> tracks, {
     int startIndex = 0,
-    Future<List<QqTrack>> Function()? nextRecommendationBatch,
+    NextRecommendationBatch? nextRecommendationBatch,
   }) async {
     final draft = RecommendationQueue();
     try {

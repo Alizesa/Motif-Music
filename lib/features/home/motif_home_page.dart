@@ -556,7 +556,6 @@ class _MotifHomePageState extends State<MotifHomePage>
       MotifHomeTab(
         onOpenSearch: _openSearch,
         controller: _home,
-        onLogin: _openAccount,
         onDaily: () => _openList(QqTrackListKind.daily),
         onRadio: () => _openList(QqTrackListKind.radio),
         onRedHeart: _openRedHeart,

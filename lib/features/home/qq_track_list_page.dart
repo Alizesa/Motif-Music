@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../audio/controlled_pcm.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
@@ -40,6 +41,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   bool _hasMore = false;
   int _offset = 0;
   int _generation = 0;
+  PcmCancellation? _radioRequest;
   String? _error;
   @override
   void initState() {
@@ -48,6 +50,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     _subscription = widget.api.sessions.changes.listen((_) {
       if (!widget.api.sessions.isCurrent(_session) && mounted) {
         _generation++;
+        _radioRequest?.cancel();
         setState(() {
           _tracks = const [];
           _loading = false;
@@ -62,6 +65,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   @override
   void dispose() {
     _generation++;
+    _radioRequest?.cancel();
     unawaited(_subscription.cancel());
     super.dispose();
   }
@@ -69,6 +73,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   Future<void> _load({int? requestedOffset}) async {
     if (!widget.api.sessions.isCurrent(_session)) return;
     final generation = ++_generation;
+    _radioRequest?.cancel();
     setState(() {
       _loading = true;
       _error = null;
@@ -81,7 +86,10 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         case QqTrackListKind.daily:
           tracks = await widget.api.daily();
         case QqTrackListKind.radio:
-          tracks = await widget.api.radio(session: _session);
+          tracks = await widget.api.radioBatch(
+            session: _session,
+            cancellation: _radioRequest = PcmCancellation(),
+          );
         case QqTrackListKind.playlist:
         case QqTrackListKind.redHeart:
           final page = await widget.api.playlistPage(
@@ -111,6 +119,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       }
     } finally {
       if (mounted && generation == _generation) {
+        _radioRequest = null;
         setState(() => _loading = false);
       }
     }
@@ -118,12 +127,19 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
 
   void _play(int index) {
     if (!widget.api.sessions.isCurrent(_session) || _tracks.isEmpty) return;
+    // The playing queue outlives this route; never capture its State/widget
+    // in the continuation. Only the account snapshot and queue own future draws.
+    final api = widget.api, session = _session;
     unawaited(
       widget.playback.playQueue(
         _tracks,
         startIndex: index,
         nextRecommendationBatch: widget.kind == QqTrackListKind.radio
-            ? () => widget.api.radio(session: _session)
+            ? (seen, owner) => api.radioBatch(
+                session: session,
+                existingMids: seen,
+                cancellation: owner,
+              )
             : null,
       ),
     );
@@ -166,6 +182,14 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
               ],
             ),
           ),
+          if (widget.kind == QqTrackListKind.radio &&
+              !_loading &&
+              _error == null &&
+              _tracks.isNotEmpty)
+            Text(
+              '已加载 ${_tracks.length} 首',
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
           if (_error case final error?)
             Padding(
               padding: const EdgeInsets.all(16),

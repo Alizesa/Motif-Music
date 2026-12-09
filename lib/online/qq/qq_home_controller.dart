@@ -53,26 +53,42 @@ class QqHomeController extends ChangeNotifier {
     if (!_closed && sessions.account != null) await refresh();
   }
 
-  Future<void> refresh() {
+  Future<void> refresh({bool force = false}) {
     if (_closed || sessions.account == null) return Future.value();
-    return _refreshing ??= Future<void>.microtask(_refresh);
+    if (_refreshing case final pending?) return pending;
+    final generation = ++_generation;
+    return _refreshing = Future<void>.microtask(
+      () => _refresh(generation, force),
+    );
   }
 
-  Future<void> _refresh() async {
-    final generation = ++_generation;
+  Future<void> _refresh(int generation, bool force) async {
+    if (_closed || generation != _generation || sessions.account == null) {
+      return;
+    }
     await Future.wait([
-      _load('daily', generation, api.daily, (value) => _daily = value),
-      _load('feed', generation, api.homeFeed, (value) => _feed = value),
+      _load(
+        'daily',
+        generation,
+        () => api.daily(refresh: force),
+        (value) => _daily = value,
+      ),
+      _load(
+        'feed',
+        generation,
+        () => api.homeFeed(refresh: force),
+        (value) => _feed = value,
+      ),
       _load(
         'playlists',
         generation,
-        api.personalizedPlaylists,
+        () => api.personalizedPlaylists(refresh: force),
         (value) => _playlists = value,
       ),
       _load(
         'recent',
         generation,
-        api.recentPlaylists,
+        () => api.recentPlaylists(refresh: force),
         (value) => _recent = value,
       ),
     ]);

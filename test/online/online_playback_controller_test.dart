@@ -229,7 +229,7 @@ void main() {
       await playback.playQueue(
         List.generate(20, (i) => playbackTrack(i + 1)),
         startIndex: 14,
-        nextRecommendationBatch: () => batch.future,
+        nextRecommendationBatch: (_, _) => batch.future,
       );
       final loading = playback.continuation.check();
       await Future<void>.delayed(Duration.zero);
@@ -284,7 +284,7 @@ void main() {
       final batch = Completer<List<QqTrack>>();
       await playback.playQueue([
         playbackTrack(1),
-      ], nextRecommendationBatch: () => batch.future);
+      ], nextRecommendationBatch: (_, _) => batch.future);
       final moving = playback.next();
       await Future<void>.delayed(Duration.zero);
       await playback.playQueue([playbackTrack(100), playbackTrack(101)]);

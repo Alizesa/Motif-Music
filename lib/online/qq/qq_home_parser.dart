@@ -82,13 +82,27 @@ QqRecommendedSong? parseQqRecommendedSong(
   }
 }
 
-List<QqTrack> parseQqTrackList(Object? value, {required int limit}) {
+const qqRadioBatchSize = 20;
+List<QqTrack> parseQqRadioTracks(Map<String, Object?> data) => _parseTrackList(
+  _array(data['tracks']) ?? _array(data['track_list']),
+  limit: qqRadioBatchSize,
+  radio: true,
+);
+
+List<QqTrack> parseQqTrackList(Object? value, {required int limit}) =>
+    _parseTrackList(value, limit: limit);
+
+List<QqTrack> _parseTrackList(
+  Object? value, {
+  required int limit,
+  bool radio = false,
+}) {
   final values = _array(value);
   if (values == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
   final tracks = <String, QqTrack>{};
-  for (final raw in values.take(limit)) {
+  for (final raw in values.take(radio ? 100 : limit)) {
     final item = _object(raw);
     if (item == null) continue;
     try {
@@ -100,7 +114,8 @@ List<QqTrack> parseQqTrackList(Object? value, {required int limit}) {
             _object(item['data']) ??
             item,
       );
-      tracks.putIfAbsent(track.identity, () => track);
+      tracks.putIfAbsent(radio ? track.mid : track.identity, () => track);
+      if (tracks.length == limit) break;
     } on OnlineException {
       // Preserve valid siblings without inventing missing catalog identities.
     }

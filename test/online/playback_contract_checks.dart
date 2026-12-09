@@ -422,7 +422,7 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
           queue: queue,
           onChanged: () {},
         );
-        continuation.begin(() {
+        continuation.begin((_, _) {
           calls++;
           return batch.future;
         });
@@ -449,7 +449,7 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
       queue: queue,
       onChanged: () {},
     );
-    continuation.begin(() => batch.future);
+    continuation.begin((_, _) => batch.future);
     final loading = continuation.check();
     await Future<void>.delayed(Duration.zero);
     continuation.stop();
@@ -468,7 +468,7 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
       queue: queue,
       onChanged: () {},
     );
-    continuation.begin(() async {
+    continuation.begin((_, _) async {
       calls++;
       return [playbackTrack(2)];
     });
@@ -487,7 +487,7 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
       queue: queue,
       onChanged: () {},
     );
-    continuation.begin(() {
+    continuation.begin((_, _) {
       calls++;
       if (calls == 1) throw const OnlineException(OnlineErrorKind.transport);
       return Future.value([playbackTrack(2)]);
@@ -509,7 +509,7 @@ Map<String, Future<void> Function()> playbackContractChecks() => {
       queue: queue,
       onChanged: () {},
     );
-    continuation.begin(() async {
+    continuation.begin((_, _) async {
       calls++;
       return [playbackTrack(1)];
     });

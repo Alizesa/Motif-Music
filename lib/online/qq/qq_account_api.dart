@@ -65,7 +65,6 @@ class QqAccountApi {
   late int _epoch;
   bool _closed = false;
   String _verifiedCookie = '';
-  int _radioSequence = 0;
   int _verificationSequence = 0;
   Future<void>? _renewing;
   int? _renewingEpoch;
@@ -151,11 +150,14 @@ class QqAccountApi {
     _Comm comm = _Comm.playback,
     _ResponseShape shape = _ResponseShape.standard,
     Duration ttl = const Duration(minutes: 5),
+    bool refresh = false,
     QqSessionSnapshot? captured,
     PcmCancellation? speculative,
+    PcmCancellation? cancellation,
   }) async {
     final snapshot = captured ?? await _prepare();
     _active(snapshot);
+    cancellation?.check();
     if (snapshot.credential == null) {
       throw const OnlineException(OnlineErrorKind.authenticationRequired);
     }
@@ -165,21 +167,31 @@ class QqAccountApi {
       key,
       params,
     ]);
-    final first = await _coordinator.run<_RpcOutcome>(
-      cacheKey,
-      ttl: ttl,
+    Future<_RpcOutcome> send({String? cookie}) => _post(
+      snapshot,
+      module,
+      method,
+      params,
+      requestKey,
+      comm,
+      shape,
       speculative: speculative,
-      request: () => _post(
-        snapshot,
-        module,
-        method,
-        params,
-        requestKey,
-        comm,
-        shape,
-        speculative: speculative,
-      ),
+      cancellation: cancellation,
+      cookie: cookie,
     );
+    final first = cancellation == null
+        ? await _coordinator.run<_RpcOutcome>(
+            cacheKey,
+            ttl: ttl,
+            refresh: refresh,
+            speculative: speculative,
+            request: send,
+          )
+        : await _coordinator.runTransient(
+            cancellation: cancellation,
+            request: send,
+          );
+    cancellation?.check();
     _active(snapshot);
     speculative?.check();
     if (first.challenge == null) return first.data!;
@@ -190,7 +202,9 @@ class QqAccountApi {
     }
     final verifier = verify;
     if (verifier == null) throw const OnlineException(OnlineErrorKind.rejected);
-    final result = await verifier(first.challenge!);
+    final verification = verifier(first.challenge!);
+    final result = await (cancellation?.until(verification) ?? verification);
+    cancellation?.check();
     _active(snapshot);
     if (result == null) {
       throw const OnlineException(OnlineErrorKind.sessionChanged);
@@ -200,20 +214,23 @@ class QqAccountApi {
         snapshot.credential!.accountId) {
       throw const OnlineException(OnlineErrorKind.rejected);
     }
-    final verified = await _coordinator.run<_RpcOutcome>(
-      jsonEncode([snapshot.epoch, key, 'verified', ++_verificationSequence]),
-      ttl: Duration.zero,
-      request: () => _post(
-        snapshot,
-        module,
-        method,
-        params,
-        requestKey,
-        comm,
-        shape,
-        cookie: cookie,
-      ),
-    );
+    final verifiedKey = jsonEncode([
+      snapshot.epoch,
+      key,
+      'verified',
+      ++_verificationSequence,
+    ]);
+    final verified = cancellation == null
+        ? await _coordinator.run<_RpcOutcome>(
+            verifiedKey,
+            ttl: Duration.zero,
+            request: () => send(cookie: cookie),
+          )
+        : await _coordinator.runTransient(
+            cancellation: cancellation,
+            request: () => send(cookie: cookie),
+          );
+    cancellation?.check();
     _active(snapshot);
     if (verified.challenge != null) {
       throw const OnlineException(OnlineErrorKind.rejected);
@@ -232,7 +249,9 @@ class QqAccountApi {
     _ResponseShape shape, {
     String? cookie,
     PcmCancellation? speculative,
+    PcmCancellation? cancellation,
   }) async {
+    cancellation?.check();
     _active(snapshot);
     final credential = snapshot.credential!;
     final header = switch (comm) {
@@ -264,7 +283,7 @@ class QqAccountApi {
               ? 'https://y.qq.com'
               : null,
           cookie: sentCookie,
-          cancellation: speculative,
+          cancellation: cancellation ?? speculative,
           jsonBody: {
             'comm': header,
             requestKey: {'module': module, 'method': method, 'param': params},
@@ -278,6 +297,7 @@ class QqAccountApi {
             : OnlineErrorKind.transport,
       );
     }
+    cancellation?.check();
     speculative?.check();
     _active(snapshot);
     if (response.status == 429 || response.status == 503) {
@@ -320,19 +340,32 @@ class QqAccountApi {
     );
     if (topFailure != null) return topFailure;
     final requested = root[requestKey];
-    final sub = qqObject(
+    var sub = qqObject(
       shape == _ResponseShape.radio && requested is! Map<String, Object?>
           ? root['request']
           : requested,
     );
-    final subFailure = await _businessFailure(
-      sub,
-      snapshot,
-      merged,
-      _RpcLevel.module,
-      speculative: speculative,
-    );
+    Future<_RpcOutcome?> moduleFailure(Map<String, Object?> slot) =>
+        _businessFailure(
+          slot,
+          snapshot,
+          merged,
+          _RpcLevel.module,
+          speculative: speculative,
+        );
+    final subFailure = await moduleFailure(sub);
     if (subFailure != null) return subFailure;
+    // Like MusicOne, fall back on the *data object*. Always check the named
+    // slot's refusal first and validate the alternate slot before reading it.
+    if (shape == _ResponseShape.radio &&
+        identical(sub, requested) &&
+        sub['data'] is! Map<String, Object?>) {
+      if (root['request'] case final Map<String, Object?> alternate) {
+        sub = alternate;
+        final other = await moduleFailure(sub);
+        if (other != null) return other;
+      }
+    }
     final data = qqObject(sub['data']);
     for (final field in [
       'code',
@@ -440,7 +473,7 @@ class QqAccountApi {
     return parseQqSearchPage(data, page, pageSize);
   }
 
-  Future<List<QqTrack>> daily() async {
+  Future<List<QqTrack>> daily({bool refresh = false}) async {
     final snapshot = await _prepare();
     final credential = snapshot.credential!;
     final data = await _call(
@@ -463,26 +496,70 @@ class QqAccountApi {
         'update_rtime': 0,
       },
       captured: snapshot,
+      refresh: refresh,
     );
     return parseQqTrackList(data['songlist'], limit: 30);
   }
 
-  Future<List<QqTrack>> radio({QqSessionSnapshot? session}) async {
+  /// One MusicOne-compatible signed radio page. `num` is a request, not
+  /// a guarantee of how many rows the service will return.
+  Future<List<QqTrack>> radio({
+    QqSessionSnapshot? session,
+    PcmCancellation? cancellation,
+  }) async {
     final data = await _call(
-      'radio:${++_radioSequence}',
+      'radio',
       'music.radioProxy.MbTrackRadioSvr',
       'get_radio_track',
-      {'id': 99, 'num': 20, 'from': 0, 'scene': 0, 'song_ids': <int>[]},
+      {
+        'id': 99,
+        'num': qqRadioBatchSize,
+        'from': 0,
+        'scene': 0,
+        'song_ids': <int>[],
+      },
       requestKey: 'songlist',
       comm: _Comm.personalized,
       shape: _ResponseShape.radio,
-      ttl: Duration.zero,
       captured: session,
+      cancellation: cancellation ?? PcmCancellation(),
     );
-    return parseQqTrackList(data['tracks'] ?? data['track_list'], limit: 20);
+    return parseQqRadioTracks(data);
   }
 
-  Future<List<QqPlaylist>> personalizedPlaylists({int page = 0}) async {
+  /// Like the QQ pack's QqRadioRepository: at most four sequential draws for
+  /// one batch. Keep seen identities local; the wire `song_ids` stays empty.
+  Future<List<QqTrack>> radioBatch({
+    required QqSessionSnapshot session,
+    required PcmCancellation cancellation,
+    Set<String> existingMids = const {},
+  }) async {
+    final tracks = <String, QqTrack>{};
+    for (
+      var round = 0;
+      round < 4 && tracks.length < qqRadioBatchSize;
+      round++
+    ) {
+      cancellation.check();
+      _active(session);
+      final page = await radio(session: session, cancellation: cancellation);
+      cancellation.check();
+      _active(session);
+      if (page.isEmpty) break;
+      for (final track in page) {
+        if (!existingMids.contains(track.mid)) {
+          tracks.putIfAbsent(track.mid, () => track);
+        }
+        if (tracks.length == qqRadioBatchSize) break;
+      }
+    }
+    return List.unmodifiable(tracks.values);
+  }
+
+  Future<List<QqPlaylist>> personalizedPlaylists({
+    int page = 0,
+    bool refresh = false,
+  }) async {
     if (page < 0 || page > 10) {
       throw ArgumentError('Invalid recommendation page');
     }
@@ -491,11 +568,12 @@ class QqAccountApi {
       'music.playlist.PlaylistSquare',
       'GetRecommendFeed',
       {'From': page * 8, 'Size': 8},
+      refresh: refresh,
     );
     return parseQqPersonalizedPlaylists(data).take(8).toList();
   }
 
-  Future<List<QqPlaylist>> recentPlaylists() async {
+  Future<List<QqPlaylist>> recentPlaylists({bool refresh = false}) async {
     final data = await _call(
       'recent-folders',
       'music.musicasset.PlayRecentlyRead',
@@ -503,11 +581,15 @@ class QqAccountApi {
       {'type': 4, 'updateTime': 0, 'requestCnt': 500},
       requestKey: 'req_1',
       shape: _ResponseShape.recentPlaylists,
+      refresh: refresh,
     );
     return parseQqRecentPlaylists(data);
   }
 
-  Future<QqHomeFeed> homeFeed({QqHomeFeed? previous}) async {
+  Future<QqHomeFeed> homeFeed({
+    QqHomeFeed? previous,
+    bool refresh = false,
+  }) async {
     final page = (previous?.page ?? 0) + 1;
     if (page > 10) throw ArgumentError('Invalid feed page');
     final data = await _call(
@@ -534,6 +616,7 @@ class QqAccountApi {
         },
       },
       shape: _ResponseShape.feed,
+      refresh: refresh,
     );
     final parsed = parseQqHomeFeed(data, page: page);
     final keys = <String>{

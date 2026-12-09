@@ -1,3 +1,4 @@
+import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import '../qq/qq_track.dart';
 
@@ -11,7 +12,9 @@ class RecommendationQueue {
 
   final int maxTracks;
   final int maxSeenIdentities;
-  final _seen = <String>{};
+  // Keep bounded full identities for queue dedup, and their real source MIDs
+  // for the radio provider. No URLs or full history tracks are retained.
+  final _seen = <String, String>{};
   List<QqTrack> _tracks = const [];
   int _index = 0;
 
@@ -34,7 +37,7 @@ class RecommendationQueue {
     _tracks = List.unmodifiable(unique.values);
     _index = _tracks.indexWhere((track) => track.identity == selected);
     _seen.clear();
-    _seen.addAll(unique.keys);
+    _seen.addEntries(unique.entries.map((e) => MapEntry(e.key, e.value.mid)));
   }
 
   void select(int index) {
@@ -47,7 +50,7 @@ class RecommendationQueue {
   int append(List<QqTrack> incoming) {
     final unique = <String, QqTrack>{};
     for (final track in incoming) {
-      if (!_seen.contains(track.identity)) {
+      if (!_seen.containsKey(track.identity)) {
         unique.putIfAbsent(track.identity, () => track);
       }
     }
@@ -58,9 +61,9 @@ class RecommendationQueue {
     final added = unique.values.take(maxTracks - retained.length).toList();
     _tracks = List.unmodifiable([...retained, ...added]);
     _index -= trim;
-    _seen.addAll(added.map((track) => track.identity));
+    _seen.addEntries(added.map((track) => MapEntry(track.identity, track.mid)));
     while (_seen.length > maxSeenIdentities) {
-      _seen.remove(_seen.first);
+      _seen.remove(_seen.keys.first);
     }
     return added.length;
   }
@@ -72,13 +75,19 @@ class RecommendationQueue {
   }
 }
 
+typedef NextRecommendationBatch = Future<List<QqTrack>> Function(
+  Set<String> existingMids,
+  PcmCancellation cancellation,
+);
+
 /// Only an explicitly started recommendation flow can append more batches.
 class RecommendationContinuation {
   RecommendationContinuation({required this.queue, required this.onChanged});
 
   final RecommendationQueue queue;
   final void Function() onChanged;
-  Future<List<QqTrack>> Function()? _next;
+  NextRecommendationBatch? _next;
+  PcmCancellation? _request;
   Future<void>? _pending;
   int _generation = 0;
   bool _active = false;
@@ -88,7 +97,7 @@ class RecommendationContinuation {
   bool get isLoading => _pending != null;
   OnlineException? get error => _error;
 
-  void begin(Future<List<QqTrack>> Function() nextBatch) {
+  void begin(NextRecommendationBatch nextBatch) {
     stop();
     _next = nextBatch;
     _active = true;
@@ -106,7 +115,10 @@ class RecommendationContinuation {
     final generation = _generation;
     final next = _next!;
     _error = null;
-    final pending = Future<void>.microtask(() => _load(generation, next));
+    final request = _request = PcmCancellation();
+    final pending = Future<void>.microtask(
+      () => _load(generation, next, request),
+    );
     _pending = pending;
     onChanged();
     return pending;
@@ -114,11 +126,14 @@ class RecommendationContinuation {
 
   Future<void> _load(
     int generation,
-    Future<List<QqTrack>> Function() next,
+    NextRecommendationBatch next,
+    PcmCancellation request,
   ) async {
     if (generation != _generation) return;
     try {
-      final incoming = await next();
+      final incoming = await request.until(
+        next(Set.unmodifiable(queue._seen.values), request),
+      );
       if (generation != _generation) return;
       if (queue.append(incoming.take(20).toList()) == 0) _active = false;
     } on OnlineException catch (error) {
@@ -129,6 +144,7 @@ class RecommendationContinuation {
       }
     } finally {
       if (generation == _generation) {
+        _request = null;
         _pending = null;
         onChanged();
       }
@@ -137,6 +153,8 @@ class RecommendationContinuation {
 
   void stop() {
     _generation++;
+    _request?.cancel();
+    _request = null;
     _next = null;
     _active = false;
     _error = null;

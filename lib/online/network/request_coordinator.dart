@@ -46,6 +46,7 @@ class RequestCoordinator {
     required Duration ttl,
     required Future<T> Function() request,
     PcmCancellation? speculative,
+    bool refresh = false,
   }) {
     if (_closed) {
       return Future.error(const OnlineException(OnlineErrorKind.closed));
@@ -56,7 +57,10 @@ class RequestCoordinator {
     }
     if (speculative != null && _isBlocked) return Future.error(_blockedError);
     final cached = _cache.remove(key);
-    if (cached != null && _now().isBefore(cached.until)) {
+    // User refresh bypasses a positive result, never a cached refusal/cooldown.
+    if (cached != null &&
+        _now().isBefore(cached.until) &&
+        (!refresh || cached.error != null)) {
       _cache[key] = cached;
       return cached.error != null
           ? Future.error(cached.error!)
