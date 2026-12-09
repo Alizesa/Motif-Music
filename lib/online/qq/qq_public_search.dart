@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Public request checksum adapted from LX Music Desktop (lyswhut),
 // src/renderer/utils/musicSdk/tx/utils/crypto.js. Modified for Dart and
-// restricted to anonymous song search. See licenses/lx-music-qq-search/LICENSE.
+// restricted to anonymous catalog search. See licenses/lx-music-qq-search/LICENSE.
 
 import 'dart:convert';
 import 'dart:math';
@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../network/qq_http_transport.dart';
+import 'qq_catalog_item.dart';
 
 const qqPublicSearchModule = 'music.search.SearchCgiService';
 const _anonymousProfile = {
@@ -40,6 +41,7 @@ QqHttpRequest qqPublicSearchRequest(
   int page,
   int pageSize, {
   required String searchId,
+  QqSearchKind kind = QqSearchKind.song,
 }) {
   // Immutable down to the scalar parameter values: the transport's JSON is
   // exactly the same representation used to derive the query checksum.
@@ -54,7 +56,7 @@ QqHttpRequest qqPublicSearchRequest(
         'page_num': page,
         'query': query,
         'remoteplace': 'txt.newclient.top',
-        'search_type': 0,
+        'search_type': kind.wireType,
         'searchid': searchId,
       }),
     }),

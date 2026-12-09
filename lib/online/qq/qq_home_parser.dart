@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import '../domain/online_error.dart';
-import 'auth/qq_credential.dart' show qqAvatar;
+import 'qq_artwork_uri.dart';
 import 'qq_home_models.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
@@ -30,18 +30,6 @@ List<Object?>? _array(Object? value) {
     }
   }
   return null;
-}
-
-// The feed still advertises some QQ CDN covers as http. Upgrade the URI,
-// never the transport policy, and apply the same checks as other QQ images.
-Uri? _feedArtwork(Object? raw) {
-  if (raw is! String || raw.length > 2048) return null;
-  final text = raw.trim();
-  if (!text.toLowerCase().startsWith('http://')) return qqAvatar(text);
-  final http = Uri.tryParse(text);
-  return http == null
-      ? null
-      : qqAvatar(http.replace(scheme: 'https').toString());
 }
 
 QqRecommendedSong? parseQqRecommendedSong(
@@ -73,7 +61,7 @@ QqRecommendedSong? parseQqRecommendedSong(
       album: track.album,
       track: track,
       songId: track.songId,
-      artwork: _feedArtwork(item['Cover']) ?? artwork,
+      artwork: qqArtworkUri(item['Cover']) ?? artwork,
     );
   } on OnlineException {
     final id = qqInt(item['ID']) ?? qqInt(item['id']) ?? qqInt(item['songid']);
@@ -89,7 +77,7 @@ QqRecommendedSong? parseQqRecommendedSong(
       artists: artist == null ? [] : [artist],
       songId: id,
       album: qqText(item['AlbumName']) ?? '',
-      artwork: _feedArtwork(item['Cover']) ?? artwork,
+      artwork: qqArtworkUri(item['Cover']) ?? artwork,
     );
   }
 }
@@ -280,7 +268,7 @@ QqPlaylist? _feedPlaylist(Map<String, Object?> card, String id, String title) {
   return QqPlaylist(
     id: id,
     title: title.isEmpty ? '推荐歌单' : title,
-    artwork: _feedArtwork(card['cover']),
+    artwork: qqArtworkUri(card['cover']),
     count: qqInt(card['cnt']),
     subtitle: subtitle ?? 'QQ 音乐推荐',
   );
@@ -376,7 +364,7 @@ QqHomeFeed parseQqHomeFeed(
                 : _object(card['Track']) != null
                 ? [card['Track']]
                 : []);
-        final cover = _feedArtwork(card['cover']);
+        final cover = qqArtworkUri(card['cover']);
         final tracks = <QqRecommendedSong>[];
         for (final value in values.take(3)) {
           final track = parseQqRecommendedSong(value, artwork: cover);

@@ -11,11 +11,13 @@ import 'auth/qq_auth_error.dart';
 import 'auth/qq_credential.dart';
 import 'auth/qq_login_protocol.dart';
 import 'auth/qq_session_manager.dart';
+import 'qq_catalog_collection.dart';
+import 'qq_catalog_item.dart';
 import 'qq_home_models.dart';
 import 'qq_home_parser.dart';
+import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
-import 'qq_request_protocol.dart';
 
 enum _Comm { playback, personalized, playlist, search, web, signedApp }
 
@@ -463,13 +465,15 @@ class QqAccountApi {
     String query, {
     int page = 1,
     int pageSize = 30,
+    QqSearchKind kind = QqSearchKind.song,
   }) async {
     final text = qqSearchQuery(query, page: page, pageSize: pageSize);
+    if (kind == QqSearchKind.singer && pageSize > 20) pageSize = 20;
     final data = await _call(
-      'search:$text:$page:$pageSize',
+      'search:${kind.name}:$text:$page:$pageSize',
       'music.search.SearchCgiService',
       'DoSearchForQQMusicDesktop',
-      qqSearchParameters(text, page, pageSize),
+      qqSearchParameters(text, page, pageSize, kind: kind),
       requestKey: 'SONG',
       comm: _Comm.search,
       ttl: const Duration(minutes: 10),
@@ -478,7 +482,7 @@ class QqAccountApi {
         (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0) {
       throw const OnlineException(OnlineErrorKind.rejected);
     }
-    return parseQqSearchPage(data, page, pageSize);
+    return parseQqSearchPage(data, page, pageSize, kind: kind);
   }
 
   Future<List<QqTrack>> daily({bool refresh = false}) async {
@@ -689,22 +693,33 @@ class QqAccountApi {
       'playlist:$dissId:$dirId:$offset:$size',
       'music.srfDissInfo.DissInfo',
       'CgiGetDiss',
-      {
-        'disstid': dissId,
-        'dirid': dirId,
-        'song_begin': offset,
-        'song_num': size,
-        'tag': true,
-        'userinfo': true,
-        'orderlist': true,
-        'onlysonglist': false,
-      },
+      qqDissParameters(dissId, dirId, offset, size),
       requestKey: 'playlist',
       comm: comm,
       captured: session,
       cancellation: cancellation,
     );
     return parseQqPlaylistPage(data, offset: offset, size: size);
+  }
+
+  Future<QqPlaylistPage> collectionTracks(
+    QqCatalogItem item, {
+    required int offset,
+    required int size,
+    required PcmCancellation cancellation,
+  }) async {
+    final rpc = qqCollectionRpc(item, offset: offset, size: size);
+    final playlist = item.kind == QqSearchKind.playlist;
+    final data = await _call(
+      'collection:${item.kind.name}:${item.id}:$offset',
+      rpc.module,
+      rpc.method,
+      rpc.params,
+      requestKey: playlist ? 'playlist' : 'req_0',
+      comm: playlist ? _Comm.playlist : _Comm.signedApp,
+      cancellation: cancellation,
+    );
+    return parseQqCollectionPage(item.kind, data, offset, size);
   }
 
   Future<QqTrack> songDetail(QqRecommendedSong reference) async {

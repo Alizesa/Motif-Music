@@ -6,9 +6,8 @@ import 'dart:math';
 import '../../audio/controlled_audio_lease.dart';
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
-import '../../lyrics/timed_lyrics.dart';
-import 'qq_lyric_source.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
+import '../../lyrics/timed_lyrics.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../lx/fixture/lx_fixture_wave.dart';
@@ -19,13 +18,17 @@ import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
 import '../network/qq_http_transport.dart';
 import '../network/request_coordinator.dart';
+import 'auth/qq_login_protocol.dart';
+import 'auth/qq_session_manager.dart';
+import 'qq_account_api.dart';
+import 'qq_catalog_collection.dart';
+import 'qq_catalog_item.dart';
+import 'qq_home_models.dart';
+import 'qq_lyric_source.dart';
 import 'qq_public_search.dart';
+import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
-import 'qq_account_api.dart';
-import 'auth/qq_session_manager.dart';
-import 'auth/qq_login_protocol.dart';
-import 'qq_request_protocol.dart';
 
 /// QQ catalog and playback, with signed operations delegated to the account
 /// API. The public transport never receives account cookies.
@@ -66,12 +69,27 @@ class QqMusicClient
   String get sourceId => 'qq';
   static final _musicUri = Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg');
 
-  Future<QqSearchPage> search(String query, {int page = 1, int pageSize = 30}) {
+  Future<QqSearchPage> search(
+    String query, {
+    int page = 1,
+    int pageSize = 30,
+    QqSearchKind kind = QqSearchKind.song,
+  }) {
     final text = qqSearchQuery(query, page: page, pageSize: pageSize);
-    return _search(text, page, pageSize);
+    return _search(
+      text,
+      page,
+      kind == QqSearchKind.singer ? min(20, pageSize) : pageSize,
+      kind,
+    );
   }
 
-  Future<QqSearchPage> _search(String text, int page, int pageSize) async {
+  Future<QqSearchPage> _search(
+    String text,
+    int page,
+    int pageSize,
+    QqSearchKind kind,
+  ) async {
     final account = accountApi;
     final sessions = account?.sessions;
     // Startup restores the vault asynchronously. A fast search must not be
@@ -82,7 +100,7 @@ class QqMusicClient
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);
     final snapshot = sessions?.snapshot;
     if (snapshot?.credential != null) {
-      return account!.search(text, page: page, pageSize: pageSize);
+      return account!.search(text, page: page, pageSize: pageSize, kind: kind);
     }
     // A failed signed search is not replayed automatically. A new user
     // search with no credential can still use the public catalog.
@@ -94,7 +112,14 @@ class QqMusicClient
 
     try {
       final result = await _coordinator.run(
-        jsonEncode(['search', snapshot?.epoch, text, page, pageSize]),
+        jsonEncode([
+          'search',
+          snapshot?.epoch,
+          kind.name,
+          text,
+          page,
+          pageSize,
+        ]),
         ttl: const Duration(minutes: 10),
         request: () async {
           checkSession();
@@ -104,6 +129,7 @@ class QqMusicClient
               page,
               pageSize,
               searchId: newQqSearchId(),
+              kind: kind,
             ),
           );
           checkSession();
@@ -117,7 +143,7 @@ class QqMusicClient
               (qqInt((data['meta'] as Map)['is_filter']) ?? 0) < 0) {
             throw const OnlineException(OnlineErrorKind.rejected);
           }
-          return parseQqSearchPage(data, page, pageSize);
+          return parseQqSearchPage(data, page, pageSize, kind: kind);
         },
       );
       checkSession();
@@ -131,6 +157,56 @@ class QqMusicClient
       }
       rethrow;
     }
+  }
+
+  Future<QqPlaylistPage> collectionTracks(
+    QqCatalogItem item, {
+    required int offset,
+    int size = 30,
+    required PcmCancellation cancellation,
+  }) async {
+    final rpc = qqCollectionRpc(item, offset: offset, size: size);
+    final account = accountApi, sessions = account?.sessions;
+    if (sessions?.status == QqSessionStatus.loading) {
+      await sessions!.initialize();
+    }
+    final owner = sessions?.snapshot;
+    cancellation.check();
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    if (owner?.credential != null) {
+      return account!.collectionTracks(
+        item,
+        offset: offset,
+        size: size,
+        cancellation: cancellation,
+      );
+    }
+    void check() {
+      cancellation.check();
+      if (owner != null && !sessions!.isCurrent(owner)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+    }
+
+    final result = await _coordinator.runTransient(
+      cancellation: cancellation,
+      request: () async {
+        check();
+        final data = await _module(
+          rpc.module,
+          rpc.method,
+          rpc.params,
+          cancellation: cancellation,
+        );
+        check();
+        for (final field in ['code', 'subcode']) {
+          if (data.containsKey(field)) _checkCode(data, field: field);
+        }
+        return parseQqCollectionPage(item.kind, data, offset, size);
+      },
+    );
+    check();
+    return result;
   }
 
   late final _lyrics = QqLyricSource(_readLyrics, _now);

@@ -1,8 +1,9 @@
 import '../domain/playback_source.dart';
 import 'auth/qq_credential.dart';
 import 'auth/qq_login_protocol.dart';
-import 'qq_track.dart';
+import 'qq_catalog_item.dart';
 import 'qq_response_parser.dart';
+import 'qq_track.dart';
 
 const qqCredentialExpiredCodes = {301, 401, 1000, 104400, 104401};
 const qqBusinessRateLimitCodes = {429, 100001, 104604};
@@ -46,22 +47,26 @@ String qqSearchQuery(String query, {required int page, required int pageSize}) {
   return text;
 }
 
-Map<String, Object?> qqSearchParameters(String query, int page, int pageSize) =>
-    {
-      'query': query,
-      'search_type': 0,
-      'page_num': page,
-      'num_per_page': pageSize,
-      'sin': (page - 1) * pageSize,
-      'ein': page * pageSize,
-      'highlight': 0,
-      'cat': 2,
-      'grp': 1,
-      'nqc_flag': 0,
-      'remoteplace': 'txt.mqq.all',
-      'multi_zhida': 0,
-      'sem': 0,
-    };
+Map<String, Object?> qqSearchParameters(
+  String query,
+  int page,
+  int pageSize, {
+  QqSearchKind kind = QqSearchKind.song,
+}) => {
+  'query': query,
+  'search_type': kind.wireType,
+  'page_num': page,
+  'num_per_page': pageSize,
+  'sin': (page - 1) * pageSize,
+  'ein': page * pageSize,
+  'highlight': 0,
+  'cat': 2,
+  'grp': 1,
+  'nqc_flag': 0,
+  'remoteplace': 'txt.mqq.all',
+  'multi_zhida': 0,
+  'sem': 0,
+};
 
 (String, String) _qualitySpec(OnlineQuality quality) => switch (quality) {
   OnlineQuality.standard => ('M500', 'mp3'),

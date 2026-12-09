@@ -1,5 +1,6 @@
 import '../../library/domain/library_models.dart';
 import '../domain/playback_source.dart';
+import 'qq_catalog_item.dart';
 
 class QqTrack {
   QqTrack({
@@ -7,6 +8,7 @@ class QqTrack {
     required this.title,
     required List<String> artists,
     required this.album,
+    Map<String, String> artistMids = const {},
     this.songId,
     this.albumMid,
     this.mediaMid,
@@ -14,6 +16,7 @@ class QqTrack {
     this.songType = 0,
     Map<OnlineQuality, int> qualitySizes = const {},
   }) : artists = List.unmodifiable(artists),
+       artistMids = Map.unmodifiable(artistMids),
        qualitySizes = Map.unmodifiable(qualitySizes);
 
   final String mid;
@@ -21,6 +24,7 @@ class QqTrack {
   final String title;
   final List<String> artists;
   final String album;
+  final Map<String, String> artistMids;
   final String? albumMid;
   final String? mediaMid;
   final int? durationMs;
@@ -43,10 +47,13 @@ class QqTrack {
 class QqSearchPage {
   QqSearchPage({
     required List<QqTrack> tracks,
+    List<QqCatalogItem> items = const [],
     required this.page,
     required this.hasMore,
     this.total,
-  }) : tracks = List.unmodifiable(tracks);
+  }) : tracks = List.unmodifiable(tracks),
+       items = List.unmodifiable(items);
+  final List<QqCatalogItem> items;
   final List<QqTrack> tracks;
   final int page;
   final bool hasMore;

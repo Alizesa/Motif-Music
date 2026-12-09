@@ -1,5 +1,7 @@
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
+import 'qq_artwork_uri.dart';
+import 'qq_catalog_item.dart';
 import 'qq_track.dart';
 
 Map<String, Object?> qqObject(Object? value) {
@@ -68,11 +70,16 @@ QqTrack parseQqTrack(Object? value) {
       ? qqObject(item['file'])
       : const <String, Object?>{};
   final artists = <String>[];
+  final artistMids = <String, String>{};
   if (item['singer'] case final List singers) {
     for (final singer in singers.take(100)) {
       if (singer is Map<String, Object?>) {
         final name = qqText(singer['name']);
-        if (name != null && !artists.contains(name)) artists.add(name);
+        if (name != null && !artists.contains(name)) {
+          artists.add(name);
+          final mid = qqText(singer['mid']);
+          if (mid != null && validQqMid(mid)) artistMids[name] = mid;
+        }
       }
     }
   }
@@ -97,6 +104,7 @@ QqTrack parseQqTrack(Object? value) {
     songId: songId != null && songId > 0 ? songId : null,
     title: title,
     artists: artists,
+    artistMids: artistMids,
     album: qqText(item['albumname']) ?? qqText(album['name']) ?? '',
     albumMid: rawAlbumMid != null && validQqMid(rawAlbumMid)
         ? rawAlbumMid
@@ -128,10 +136,11 @@ QqTrack parseQqSongDetail(
 QqSearchPage parseQqSearchPage(
   Map<String, Object?> root,
   int page,
-  int pageSize,
-) {
+  int pageSize, {
+  QqSearchKind kind = QqSearchKind.song,
+}) {
   final body = qqObject(root['body']);
-  final song = body['song'];
+  final song = body[kind.field];
   final Object? raw = song is List
       ? song
       : song is Map
@@ -141,7 +150,13 @@ QqSearchPage parseQqSearchPage(
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
   final tracks = <String, QqTrack>{};
+  final items = <String, QqCatalogItem>{};
   for (final item in raw.take(pageSize)) {
+    if (kind != QqSearchKind.song) {
+      final entry = _catalogItem(kind, item);
+      if (entry != null) items.putIfAbsent(entry.id, () => entry);
+      continue;
+    }
     try {
       final track = parseQqTrack(item);
       tracks.putIfAbsent(track.mid, () => track);
@@ -149,7 +164,7 @@ QqSearchPage parseQqSearchPage(
       // A malformed item must not erase usable siblings or fabricate identity.
     }
   }
-  if (raw.isNotEmpty && tracks.isEmpty) {
+  if (raw.isNotEmpty && tracks.isEmpty && items.isEmpty) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
   final meta = root['meta'] is Map<String, Object?>
@@ -159,6 +174,7 @@ QqSearchPage parseQqSearchPage(
   final next = qqInt(meta['nextpage']);
   return QqSearchPage(
     tracks: tracks.values.toList(),
+    items: items.values.toList(),
     page: page,
     total: total != null && total >= 0 ? total : null,
     hasMore:
@@ -168,5 +184,56 @@ QqSearchPage parseQqSearchPage(
             : total != null && total >= 0
             ? page * pageSize < total
             : raw.length >= pageSize),
+  );
+}
+
+QqCatalogItem? _catalogItem(QqSearchKind kind, Object? raw) {
+  if (raw is! Map<String, Object?>) return null;
+  String? text(List<String> fields) {
+    for (final key in fields) {
+      final value = qqText(raw[key])?.replaceAll(RegExp(r'<[^>]*>'), '').trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
+  final (id, title, subtitle) = switch (kind) {
+    QqSearchKind.singer => (
+      text(['singerMID', 'singerMid', 'mid']),
+      text(['singerName', 'name']),
+      '',
+    ),
+    QqSearchKind.album => (
+      text(['albumMID', 'albumMid', 'albummid', 'mid']),
+      text(['albumName', 'name']),
+      text(['singerName', 'singer']) ?? '',
+    ),
+    QqSearchKind.playlist => (
+      (qqInt(raw['dissid']) ?? qqInt(raw['dissID']) ?? qqInt(raw['id']))
+          ?.toString(),
+      text(['dissname', 'dissName', 'name']),
+      text(['creatorName', 'nickname', 'creator']) ??
+          (raw['creator'] is Map
+              ? qqText((raw['creator'] as Map)['name'])
+              : null) ??
+          '',
+    ),
+    QqSearchKind.song => throw StateError('Expected a collection'),
+  };
+  if (id == null ||
+      title == null ||
+      !validQqMid(id) ||
+      id == '0' ||
+      (kind == QqSearchKind.playlist && (int.tryParse(id) ?? 0) <= 0)) {
+    return null;
+  }
+  return QqCatalogItem(
+    kind,
+    id,
+    title,
+    subtitle: subtitle,
+    cover: qqArtworkUri(
+      text(['imgurl', 'imgUrl', 'diss_cover', 'logo', 'pic']),
+    ),
   );
 }
