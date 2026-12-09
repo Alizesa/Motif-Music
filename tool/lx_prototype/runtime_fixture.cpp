@@ -146,7 +146,7 @@ std::string SimulateScriptHost(void* opaque, std::string_view message) {
 }
 
 RuntimeResult CheckScriptContract() {
-  constexpr std::string_view script = R"JS(
+  const std::string script = R"JS(
     const {request, send, on, EVENT_NAMES, utils} = globalThis.lx;
     if (lx.version !== '2.0.0' || !lx.currentScriptInfo.rawScript.includes('fixture')) throw 1;
     on(EVENT_NAMES.request, ({source, action, info}) => new Promise((resolve, reject) => {
