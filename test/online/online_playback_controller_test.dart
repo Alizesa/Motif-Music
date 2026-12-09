@@ -265,6 +265,104 @@ void main() {
     expect(log, isNot(contains('custom')));
   });
 
+  test('local-only repeat keeps a queued catalog song, and list loop hands off to it', () async {
+    await playback.playLocal(playbackFile(1));
+    final local = playback.localQueueTrack!;
+    await playback.cycleMode();
+    playback.append([playbackTrack(2)]);
+    for (var i = 0; i < 2; i++) {
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.localQueueTrack?.uri, local.uri);
+      expect(playback.queue.tracks.single.mid, 'songMid2');
+    }
+    expect(engine.openCount, 3);
+    expect(qq.calls, isEmpty);
+    await playback.cycleMode();
+    await playback.cycleMode();
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack?.mid, 'songMid2');
+    expect(playback.localQueueTrack, isNull);
+  });
+  test('list loop wraps in both directions, repeat-one applies to EOF but not media keys', () async {
+    final tracks = [playbackTrack(1), playbackTrack(2), playbackTrack(3)];
+    await playback.playQueue(tracks);
+    expect(playback.mode, PlaybackMode.listLoop);
+    expect(await playback.previous(), isTrue);
+    expect(playback.currentTrack, tracks.last);
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack, tracks.first);
+    expect(await playback.cycleMode(), isTrue);
+    expect(playback.mode, PlaybackMode.repeatOne);
+    final opens = engine.openCount;
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack, tracks.first);
+    expect(engine.openCount, opens + 1);
+    engine.requestNavigation(AudioQueueNavigation.next);
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack, tracks[1]);
+    await playback.previous();
+    expect(playback.currentTrack, tracks.first);
+  });
+  test('shuffle visits each identity once, previous retraces next, and keeps the displayed queue intact', () async {
+    final tracks = List.generate(8, (i) => playbackTrack(i + 1));
+    await playback.playQueue(tracks, startIndex: 2);
+    await playback.cycleMode();
+    await playback.cycleMode();
+    expect(playback.mode, PlaybackMode.shuffle);
+    final visited = <String>{playback.currentTrack!.mid};
+    for (var i = 1; i < tracks.length; i++) {
+      final from = playback.currentTrack;
+      await playback.next();
+      final to = playback.currentTrack;
+      expect(visited.add(to!.mid), isTrue);
+      await playback.previous();
+      expect(playback.currentTrack, from);
+      await playback.next();
+      expect(playback.currentTrack, to);
+    }
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.currentTrack, tracks[2]);
+    expect(playback.queue.tracks, tracks);
+    expect(
+      OnlinePlaybackPreferences.fromJson(settings.value.toJson()).mode,
+      PlaybackMode.shuffle,
+    );
+    expect(
+      settings.value.copyWith(preloadNext: false).mode,
+      PlaybackMode.shuffle,
+    );
+    await playback.cycleMode();
+    expect(playback.mode, PlaybackMode.listLoop);
+    expect(
+      OnlinePlaybackPreferences.fromJson({
+        ...settings.value.toJson(),
+        'mode': 'future',
+      }).mode,
+      PlaybackMode.listLoop,
+    );
+  });
+  test('selecting a previous entry while an append trims the queue commits the selected identity', () async {
+    final original = List.generate(200, (i) => playbackTrack(i + 1));
+    await playback.playQueue(original, startIndex: 195);
+    final lookup = Completer<LocalPlaybackResolution>();
+    match = (_) => lookup.future;
+    final selecting = playback.select(1);
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      playback.append(List.generate(10, (i) => playbackTrack(201 + i))),
+      1,
+    );
+    lookup.complete(noMatch());
+    expect(await selecting, isTrue);
+    expect(playback.currentTrack, original[1]);
+    expect(playback.queue.tracks[playback.queue.currentIndex], original[1]);
+    expect(playback.queue.tracks, hasLength(200));
+  });
   test('each native completion lazily advances one catalog entry', () async {
     await playback.playQueue(List.generate(3, (i) => playbackTrack(i + 1)));
     engine.completeTrack();
@@ -385,12 +483,12 @@ void main() {
   );
 
   test(
-    'replaying the completed last song resolves its playback URL again',
+    'a one-item list loops at EOF and resolves its playback URL again',
     () async {
       await playback.playQueue([playbackTrack(1)]);
       engine.completeTrack();
       await Future<void>.delayed(Duration.zero);
-      await playback.togglePlay();
+      expect(playback.currentTrack?.mid, 'songMid1');
       expect(qq.calls, hasLength(2));
       expect(engine.openCount, 2);
     },

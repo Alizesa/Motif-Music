@@ -17,6 +17,21 @@ class RecommendationQueue {
   final _seen = <String, String>{};
   List<QqTrack> _tracks = const [];
   int _index = 0;
+  (String, Object)? _pin;
+
+  /// Appending a radio page can trim played entries. Keep the foreground
+  /// selection alive until its async media open either commits or fails.
+  Future<T> retainSelection<T>(
+    String identity,
+    Future<T> Function() open,
+  ) async {
+    final pin = _pin = (identity, Object());
+    try {
+      return await open();
+    } finally {
+      if (_pin == pin) _pin = null;
+    }
+  }
 
   List<QqTrack> get tracks => _tracks;
   int get currentIndex => _index;
@@ -56,7 +71,14 @@ class RecommendationQueue {
     }
     if (unique.isEmpty) return 0;
     final overflow = _tracks.length + unique.length - maxTracks;
-    final trim = overflow.clamp(0, _index);
+    final pin = _pin;
+    final pinnedIndex = pin == null
+        ? -1
+        : _tracks.indexWhere((t) => t.identity == pin.$1);
+    final trim = overflow.clamp(
+      0,
+      pinnedIndex < 0 || _index < pinnedIndex ? _index : pinnedIndex,
+    );
     final retained = _tracks.skip(trim).toList();
     final added = unique.values.take(maxTracks - retained.length).toList();
     _tracks = List.unmodifiable([...retained, ...added]);
@@ -82,10 +104,15 @@ typedef NextRecommendationBatch = Future<List<QqTrack>> Function(
 
 /// Only an explicitly started recommendation flow can append more batches.
 class RecommendationContinuation {
-  RecommendationContinuation({required this.queue, required this.onChanged});
+  RecommendationContinuation({
+    required this.queue,
+    required this.onChanged,
+    this.remaining,
+  });
 
   final RecommendationQueue queue;
   final void Function() onChanged;
+  final int Function()? remaining;
   NextRecommendationBatch? _next;
   PcmCancellation? _request;
   Future<void>? _pending;
@@ -107,7 +134,7 @@ class RecommendationContinuation {
     if (!_active ||
         _next == null ||
         queue.tracks.isEmpty ||
-        queue.remaining > 5 ||
+        (remaining?.call() ?? queue.remaining) > 5 ||
         (_error != null && !retry)) {
       return Future.value();
     }

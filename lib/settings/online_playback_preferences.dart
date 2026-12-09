@@ -1,11 +1,22 @@
 import '../online/domain/playback_source.dart';
 import '../online/lx/lx_ordered_source.dart' show lxOrderedSourceId;
 
+enum PlaybackMode {
+  listLoop('列表循环'),
+  repeatOne('单曲循环'),
+  shuffle('随机播放');
+
+  const PlaybackMode(this.label);
+  final String label;
+  PlaybackMode get next => values[(index + 1) % values.length];
+}
+
 class OnlinePlaybackPreferences {
   static const _maxBackups = 32;
   static const preloadCacheOptions = [0, 16, 32, 64];
 
   const OnlinePlaybackPreferences({
+    this.mode = PlaybackMode.listLoop,
     this.quality = OnlineQuality.standard,
     this.preloadNext = true,
     this.preloadCacheMiB = 0,
@@ -15,6 +26,7 @@ class OnlinePlaybackPreferences {
     this.fallbackOrder,
   });
 
+  final PlaybackMode mode;
   final OnlineQuality quality;
   final bool preloadNext;
   final int preloadCacheMiB;
@@ -49,6 +61,7 @@ class OnlinePlaybackPreferences {
 
   Map<String, Object?> toJson() => {
     'quality': quality.name,
+    if (mode != PlaybackMode.listLoop) 'mode': mode.name,
     if (!preloadNext) 'preloadNext': false,
     if (preloadCacheMiB > 0) 'preloadCacheMiB': preloadCacheMiB,
     'preferredSourceId': preferredSourceId,
@@ -94,6 +107,11 @@ class OnlinePlaybackPreferences {
     if (qualities.length != 1) throw const FormatException('Invalid quality');
     final capacity = json['preloadCacheMiB'];
     return OnlinePlaybackPreferences(
+      mode:
+          PlaybackMode.values
+              .where((m) => m.name == json['mode'])
+              .firstOrNull ??
+          PlaybackMode.listLoop,
       quality: qualities.single,
       preloadCacheMiB: capacity is int && preloadCacheOptions.contains(capacity)
           ? capacity
@@ -112,6 +130,7 @@ class OnlinePlaybackPreferences {
 
   OnlinePlaybackPreferences copyWith({
     OnlineQuality? quality,
+    PlaybackMode? mode,
     bool? preloadNext,
     int? preloadCacheMiB,
     String? preferredSourceId,
@@ -143,6 +162,7 @@ class OnlinePlaybackPreferences {
         throw ArgumentError('Invalid backup source selection');
       }
       return OnlinePlaybackPreferences(
+        mode: mode ?? this.mode,
         quality: quality ?? this.quality,
         preloadNext: preloadNext ?? this.preloadNext,
         preloadCacheMiB: capacity,
@@ -155,6 +175,7 @@ class OnlinePlaybackPreferences {
         ? null
         : fallbackSourceId ?? this.fallbackSourceId;
     return OnlinePlaybackPreferences(
+      mode: mode ?? this.mode,
       quality: quality ?? this.quality,
       preloadNext: preloadNext ?? this.preloadNext,
       preloadCacheMiB: capacity,

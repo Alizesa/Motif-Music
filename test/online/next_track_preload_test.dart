@@ -160,6 +160,25 @@ void main() {
     expect(qq.calls, isEmpty);
   });
 
+  test('changing modes cancels the old preload; shuffle EOF opens the exact warmed identity', () async {
+    await start();
+    await endWindow();
+    final old = source.lastWarm!;
+    await playback.cycleMode();
+    expect(old.owner.cancelled, isTrue);
+    await endWindow();
+    expect(source.warmed, hasLength(1));
+    await playback.cycleMode();
+    await endWindow();
+    expect(source.warmed, hasLength(2));
+    final planned = source.warmed.last;
+    expect(planned, isNot(playback.currentTrack));
+    final ready = source.lastWarm!;
+    engine.completeTrack();
+    await _flush();
+    expect(playback.currentTrack, planned);
+    expect(engine.controlled, same(ready.input));
+  });
   test('an explicit off never runs speculation', () async {
     expect(
       await settings.save(settings.value.copyWith(preloadNext: false)),

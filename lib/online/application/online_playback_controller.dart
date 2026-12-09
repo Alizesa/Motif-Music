@@ -30,7 +30,11 @@ class OnlinePlaybackController extends ChangeNotifier {
     this.diagnostics,
     this.preloadCache,
   }) {
-    continuation = RecommendationContinuation(queue: queue, onChanged: _notify);
+    continuation = RecommendationContinuation(
+      queue: queue,
+      onChanged: _notify,
+      remaining: () => _remaining,
+    );
     _preloader = NextTrackPreloader(
       prepare: resolver.preload,
       diagnostics: diagnostics,
@@ -68,8 +72,12 @@ class OnlinePlaybackController extends ChangeNotifier {
       engine.queue.listen(_onNativeQueue),
       engine.completed.distinct().listen((value) {
         _completed = value;
-        if (value && !_loading && _current != null && !_engineFailed) {
-          unawaited(next());
+        if (value && !_loading && !_engineFailed) {
+          if (_current != null) {
+            unawaited(_advance(automatic: true));
+          } else if (_localFile != null) {
+            unawaited(_completeLocal());
+          }
         }
       }),
       engine.errors.listen((_) {
@@ -120,6 +128,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<void> _engineTail = Future.value();
   Future<bool> Function()? _retry;
   QqTrack? _current;
+  LocalAudioFile? _localFile;
+  final _shuffle = _ShuffleOrder();
   QqTrack? _requested;
   AudioTrack? _external;
   String? _currentUri;
@@ -157,12 +167,26 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool get canRetry => !_closed && !_loading && _retry != null && error != null;
   Duration get position => _position;
   Duration get duration => _duration;
+  PlaybackMode get mode => settings.value.mode;
+  bool get canChangeMode => !_closed && settings.isReady && !settings.isSaving;
+  Future<bool> cycleMode() =>
+      settings.save(settings.value.copyWith(mode: mode.next));
+  String? get currentAlbum => _current?.album ?? _external?.album;
+  AudioTrack? get localQueueTrack => _localFile == null ? null : _external;
   bool get canNext => _current != null
-      ? queue.currentIndex + 1 < queue.tracks.length || continuation.isActive
+      ? queue.tracks.length > 1 || continuation.isActive
       : queue.tracks.isNotEmpty ||
             _nativeQueue.currentIndex + 1 < _nativeQueue.tracks.length;
-  bool get canPrevious =>
-      _current != null ? queue.currentIndex > 0 : _nativeQueue.currentIndex > 0;
+  bool get canPrevious => _current != null
+      ? queue.tracks.length > 1
+      : _nativeQueue.currentIndex > 0;
+
+  int get _remaining => mode == PlaybackMode.shuffle && queue.tracks.isNotEmpty
+      ? _shuffle.remaining(queue)
+      : queue.remaining;
+  int _neighbor({bool previous = false}) => mode == PlaybackMode.shuffle
+      ? _shuffle.neighbor(queue, previous: previous)
+      : (queue.currentIndex + (previous ? -1 : 1)) % queue.tracks.length;
 
   DiagnosticFacts diagnosticSnapshot() => {
     DiagnosticField.loading: _loading,
@@ -180,9 +204,14 @@ class OnlinePlaybackController extends ChangeNotifier {
   };
 
   void _preloadSettingsChanged() {
-    if (identical(_preloadPreferences, settings.value)) return;
+    if (identical(_preloadPreferences, settings.value)) {
+      _notify(); // Saving/initialization state also drives the mode button.
+      return;
+    }
+    if (_preloadPreferences.mode != mode) _shuffle.reset();
     _preloadPreferences = settings.value;
     _resetPreload();
+    _notify();
   }
 
   void _resetPreload() {
@@ -265,8 +294,12 @@ class OnlinePlaybackController extends ChangeNotifier {
       _preloader.cancel(pendingOnly: true);
       return;
     }
-    final index = queue.currentIndex + 1;
-    if (index >= queue.tracks.length) return;
+    if (mode == PlaybackMode.repeatOne ||
+        queue.tracks.length < 2 ||
+        (_remaining == 0 && continuation.isActive)) {
+      return;
+    }
+    final index = _neighbor();
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
     _preloader.start(next, settings.value);
@@ -292,6 +325,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       nextRecommendationBatch: nextRecommendationBatch,
     );
     return _load(draft.tracks[draft.currentIndex], () {
+      _shuffle.reset();
       queue.replace(draft.tracks, startIndex: draft.currentIndex);
       if (nextRecommendationBatch != null) {
         continuation.begin(nextRecommendationBatch);
@@ -307,7 +341,16 @@ class OnlinePlaybackController extends ChangeNotifier {
     _retry = () => select(
       queue.tracks.indexWhere((item) => item.identity == track.identity),
     );
-    return _load(track, () => queue.select(index));
+    // A recommendation append may trim the front while resolution is pending.
+    return queue.retainSelection(
+      track.identity,
+      () => _load(
+        track,
+        () => queue.select(
+          queue.tracks.indexWhere((t) => t.identity == track.identity),
+        ),
+      ),
+    );
   }
 
   Future<bool> _load(QqTrack track, void Function() commitQueue) async {
@@ -427,6 +470,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _stopWatchingControlled();
         commitQueue();
         _error = null;
+        _localFile = null;
         _current = track;
         _catalogLocal = resolved.localFile != null;
         _seekAllowed = seekable ?? true;
@@ -452,7 +496,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         committed = true;
       });
       if (!isCurrent()) return false;
-      unawaited(continuation.check());
+      if (mode != PlaybackMode.repeatOne) unawaited(continuation.check());
       return true;
     } on PlaybackCancelled {
       return false;
@@ -483,7 +527,9 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   /// The library route has already verified this file using playFile.
-  Future<void> playLocal(LocalAudioFile file) async {
+  Future<void> playLocal(LocalAudioFile file) => _openLocal(file);
+
+  Future<void> _openLocal(LocalAudioFile file, {bool repeat = false}) async {
     if (_closed) throw const PlaybackCancelled();
     _resetPreload();
     final generation = ++_generation;
@@ -492,7 +538,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       DiagnosticField.medium: DiagnosticMedium.file,
     });
     _intent?.cancel();
-    continuation.stop();
+    if (!repeat) continuation.stop();
     _retry = null;
     _requested = null;
     _loading = true;
@@ -518,11 +564,15 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();
         }
-        queue.clear();
+        if (!repeat) {
+          queue.clear();
+          _shuffle.reset();
+        }
         _error = null;
         _completed = false;
         _stopWatchingControlled();
         _current = null;
+        _localFile = file;
         _external = track;
         _seekAllowed = true;
         _currentUri = track.uri;
@@ -577,6 +627,8 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_current != null && _currentUri != null) {
       _external = AudioTrack(uri: _currentUri!, title: _current!.title);
     }
+    _localFile = null;
+    _shuffle.reset();
     _current = null;
     _requested = null;
     _loading = false;
@@ -586,20 +638,41 @@ class OnlinePlaybackController extends ChangeNotifier {
     _notify();
   }
 
-  Future<bool> next() async {
+  Future<void> _completeLocal() async {
+    if (mode != PlaybackMode.repeatOne && queue.tracks.isNotEmpty) {
+      await select(0);
+    } else {
+      final generation = _generation + 1;
+      try {
+        await _openLocal(_localFile!, repeat: true);
+      } on PlaybackCancelled {
+        return;
+      } catch (error) {
+        if (!_closed && generation == _generation) _report(error);
+      }
+    }
+  }
+
+  Future<bool> next() => _advance(automatic: false);
+
+  Future<bool> _advance({required bool automatic}) async {
     if (_closed || _loading) return false;
     _action(DiagnosticAction.next);
     final generation = _generation;
     if (_current == null && queue.tracks.isNotEmpty) return select(0);
     if (_current != null) {
-      if (queue.currentIndex + 1 >= queue.tracks.length) {
+      if (automatic && mode == PlaybackMode.repeatOne) {
+        return select(queue.currentIndex);
+      }
+      if (_remaining == 0 && continuation.isActive) {
         await continuation.check();
         if (_closed || _loading || generation != _generation) return false;
       }
-      if (queue.currentIndex + 1 < queue.tracks.length) {
-        return select(queue.currentIndex + 1);
+      if (automatic && mode == PlaybackMode.repeatOne) {
+        return select(queue.currentIndex);
       }
-      return false;
+      if (!automatic && queue.tracks.length == 1) return false;
+      return select(_neighbor());
     }
     try {
       var moved = false;
@@ -619,7 +692,9 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading) return false;
     _action(DiagnosticAction.previous);
     if (_current != null) {
-      return queue.currentIndex > 0 ? select(queue.currentIndex - 1) : false;
+      return queue.tracks.length > 1
+          ? select(_neighbor(previous: true))
+          : false;
     }
     final generation = _generation;
     try {
@@ -725,6 +800,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       _stopWatchingControlled();
       continuation.stop();
       queue.clear();
+      _localFile = null;
+      _shuffle.reset();
       _current = null;
       _external = snapshot.currentTrack;
       _error = null;
@@ -784,5 +861,38 @@ class OnlinePlaybackController extends ChangeNotifier {
       unawaited(subscription.cancel());
     }
     super.dispose();
+  }
+}
+
+/// A permutation of catalog identities, not native URLs. Peeking for preload,
+/// advancing and stepping back all consult the same order. Appends retain the
+/// relative order of existing tracks; a replacement starts a new shuffle.
+class _ShuffleOrder {
+  List<QqTrack>? _snapshot;
+  final _order = <String>[];
+  void reset() {
+    _snapshot = null;
+    _order.clear();
+  }
+
+  int _position(RecommendationQueue queue) {
+    final tracks = queue.tracks;
+    if (!identical(_snapshot, tracks)) {
+      final ids = tracks.map((t) => t.identity).toSet();
+      _order.removeWhere((id) => !ids.contains(id));
+      if (_order.isEmpty) _order.add(tracks[queue.currentIndex].identity);
+      _order.addAll(ids.difference(_order.toSet()).toList()..shuffle());
+      _snapshot = tracks;
+    }
+    return _order.indexOf(tracks[queue.currentIndex].identity);
+  }
+
+  int remaining(RecommendationQueue queue) =>
+      queue.tracks.length - 1 - _position(queue);
+  int neighbor(RecommendationQueue queue, {required bool previous}) {
+    final tracks = queue.tracks;
+    final i = _position(queue);
+    final id = _order[(i + (previous ? -1 : 1)) % _order.length];
+    return tracks.indexWhere((t) => t.identity == id);
   }
 }
