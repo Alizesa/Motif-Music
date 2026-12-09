@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
@@ -172,7 +173,31 @@ void main() {
         final transport = EncodedFixtureTransport(
           format == ControlledAudioFormat.mp3
               ? mp3Fixture()
-              : flacFixture(withVerbatimFrames: true),
+              : Uint8List.fromList([
+                  73,
+                  68,
+                  51,
+                  4,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  12,
+                  84,
+                  73,
+                  84,
+                  50,
+                  0,
+                  0,
+                  0,
+                  2,
+                  0,
+                  0,
+                  3,
+                  65,
+                  ...flacFixture(withVerbatimFrames: true),
+                ]),
         );
         final input = await openLxAudio(
           transport,

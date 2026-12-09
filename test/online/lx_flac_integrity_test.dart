@@ -155,21 +155,21 @@ void main() {
     expect(wire.readers.every((reader) => reader.closed), isTrue);
   });
 
-  test(
-    'large FLAC with no eligible end probe keeps the original stream',
-    () async {
-      for (final missingFrameSize in [true, false]) {
-        final wire = EncodedFixtureTransport(
-          flacFixture(withVerbatimFrames: true, frameSizes: !missingFrameSize),
-        );
-        if (!missingFrameSize) wire.tag = 'W/"weak"';
-        final input = await _play(wire);
-        expect(input.seekable, missingFrameSize);
-        expect(wire.opens, [(0, null)]);
-        input.close();
-      }
-    },
-  );
+  test('unknown maximum frame size uses a bounded tail; weak identity stays sequential', () async {
+    for (final missingFrameSize in [true, false]) {
+      final wire = EncodedFixtureTransport(
+        flacFixture(withVerbatimFrames: true, frameSizes: !missingFrameSize),
+      );
+      if (!missingFrameSize) wire.tag = 'W/"weak"';
+      final input = await _play(wire);
+      expect(input.seekable, missingFrameSize);
+      expect(wire.opens, [
+        (0, null),
+        if (missingFrameSize) (58, '"same-file"'),
+      ]);
+      input.close();
+    }
+  });
 
   test(
     'an unproven tail is closed, never substituted, and disables seeking',

@@ -1,7 +1,13 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'lx_audio_check.dart';
 
+part 'lx_flac_tail.dart';
+
+typedef LxFlacStart = ({bool variable, int block});
+
+const _unproven = LxAudioCheckFailure(LxAudioCheckIssue.unprovenFlacEnd);
 const _incomplete = LxAudioCheckFailure(LxAudioCheckIssue.incompleteFlac);
 
 /// Bounded structural evidence, not a decoder or a stream MD5 check. See
@@ -41,57 +47,110 @@ final class LxFlacIntegrity {
     if (audioBytes < frames * minimum) throw _incomplete;
   }
 
-  bool verifyStart(Uint8List prefix, int audioBytes) {
+  LxFlacStart verifyStart(Uint8List prefix, int audioBytes) {
     final frame = _header(prefix, 0);
     if (frame == null ||
         frame.number != 0 ||
-        frame.samples > samples ||
-        (frame.samples < samples &&
-            (frame.samples < minBlock ||
-                !frame.variable && frame.samples != maxBlock)) ||
+        (samples > 0 &&
+            (frame.samples > samples ||
+                (frame.samples < samples &&
+                    (frame.samples < minBlock ||
+                        !frame.variable && frame.samples != maxBlock)))) ||
         audioBytes < frame.headerBytes + channels + 2) {
       throw _incomplete;
     }
-    return frame.variable;
+    return (variable: frame.variable, block: frame.samples);
   }
 
-  /// The window either holds all audio or covers the largest declared frame.
-  /// Verify the real final sample and its frame CRC, not just sync bytes or
-  /// the duration the first metadata block claims.
-  void verifyEnd(Uint8List tail, {required bool variable}) {
-    final end = tail.length;
-    if (_hasEnd(tail, end, variable)) return;
-    // Some tagged resources append ID3v1 after the native FLAC stream.
-    if (end > 128 &&
-        tail[end - 128] == 84 &&
-        tail[end - 127] == 65 &&
-        tail[end - 126] == 71 &&
-        _hasEnd(tail, end - 128, variable)) {
-      return;
+  static const _normalWindow = 256 * 1024, _largeWindow = 512 * 1024;
+  static const sequentialInferenceLimit = _normalWindow;
+  int probeBytes(int audioBytes) => math.min(
+    audioBytes,
+    128 + (maxFrame == 0 ? _normalWindow : math.min(maxFrame, _largeWindow)),
+  );
+
+  /// A rolling window also works for sequential transfers without another
+  /// HTTP request. Feed raw or decoder bytes: both have the same audio tail.
+  Sink<Uint8List> completion(
+    LxFlacStart start,
+    int audioBytes,
+    int expectedSamples,
+  ) => _TailCollector(
+    math.min(
+      audioBytes,
+      128 + (maxFrame > _normalWindow ? _largeWindow : _normalWindow),
+    ),
+    (tail) {
+      if (verifyEnd(tail, start, audioBytes) != expectedSamples) {
+        throw _incomplete;
+      }
+    },
+  );
+
+  int verifyEnd(Uint8List tail, LxFlacStart start, int audioBytes) {
+    final boundary = _audioEnd(tail);
+    var attempts = 0;
+    bool damaged = false, trailerTooLong = false;
+    int? search(int logicalEnd, {int? cross}) {
+      for (
+        var at = math.min(
+          logicalEnd - 9,
+          cross == null ? logicalEnd : cross - 1,
+        );
+        at >= 0;
+        at--
+      ) {
+        if (tail[at] != 255) continue;
+        final h = _header(tail, at);
+        if (h == null || h.variable != start.variable) continue;
+        var endSample =
+            (start.variable ? h.number : h.number * start.block) + h.samples;
+        if (samples != 0 && endSample != samples) {
+          // Some old encoders write sample numbers under the fixed-block flag.
+          if (start.variable ||
+              minBlock == maxBlock ||
+              h.number + h.samples != samples) {
+            continue;
+          }
+          endSample = samples;
+        }
+        if (endSample <= 0 || endSample > 0xfffffffff) continue;
+        if (++attempts > 8) throw _unproven;
+        final end = _frameEnd(tail, at, logicalEnd, h, depth, maxFrame);
+        if (end == null || end - at < minFrame) {
+          damaged = true;
+          continue;
+        }
+        final trailing = logicalEnd - end;
+        if (trailing > (samples == 0 || cross != null ? 0 : 128)) {
+          trailerTooLong = true;
+          continue;
+        }
+        if (samples == 0 &&
+            !start.variable &&
+            h.number != 0 &&
+            minBlock != maxBlock) {
+          throw _unproven;
+        }
+        return endSample;
+      }
+      return null;
+    }
+
+    final last = search(boundary);
+    if (last != null) return last;
+    // A literal TAG can be PCM inside the final frame, not a trailing ID3v1.
+    if (boundary == tail.length - 128) {
+      final crossing = search(tail.length, cross: boundary);
+      if (crossing != null) return crossing;
+    }
+    if (trailerTooLong ||
+        (!damaged &&
+            tail.length < audioBytes &&
+            (maxFrame == 0 || boundary < maxFrame))) {
+      throw _unproven;
     }
     throw _incomplete;
-  }
-
-  bool _hasEnd(Uint8List tail, int end, bool variable) {
-    var crcAttempts = 0;
-    for (var start = end - (8 + channels); start >= 0; start--) {
-      if (tail[start] != 255) continue;
-      final frame = _header(tail, start);
-      if (frame == null || frame.variable != variable) continue;
-      final sampleStart = variable ? frame.number : frame.number * maxBlock;
-      final bytes = end - start;
-      if (sampleStart + frame.samples != samples ||
-          bytes < frame.headerBytes + channels + 2 ||
-          bytes < minFrame ||
-          (maxFrame != 0 && bytes > maxFrame)) {
-        continue;
-      }
-      // A malicious tail can't turn the linear search into a quadratic CRC
-      // walk by embedding plausible headers at many offsets.
-      if (++crcAttempts > 8) break;
-      if (_crc(tail, start, end, width: 16, poly: 0x8005) == 0) return true;
-    }
-    return false;
   }
 
   _FlacFrame? _header(Uint8List bytes, int start) {

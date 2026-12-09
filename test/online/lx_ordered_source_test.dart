@@ -757,12 +757,13 @@ void main() {
     test(
       'manual LX download checks ${preview ? "duration" : "quality"} before writing',
       () async {
-        if (preview)
+        if (preview) {
           media['A'] = Uint8List.sublistView(
             mp3Fixture(id3: false),
             0,
             417 * 100,
           );
+        }
         await expectLater(
           download(
             source: ids['A']!,
@@ -798,6 +799,24 @@ void main() {
       expect(saved.length, 0);
     },
   );
+  test('an ordered download with a bad last FLAC frame never appends or retries a backup after writing', () async {
+    final bytes = media['A'] = flacFixture(withVerbatimFrames: true);
+    bytes[bytes.length - 1] ^= 1;
+    media['B'] = flacFixture();
+    await expectLater(
+      download(quality: OnlineQuality.lossless),
+      throwsA(
+        isA<LxAudioCheckFailure>().having(
+          (e) => e.issue,
+          'issue',
+          LxAudioCheckIssue.incompleteFlac,
+        ),
+      ),
+    );
+    expect(totals, [bytes.length]);
+    expect(opens, ['A']);
+    expect(saved.length, bytes.length); // temporary destination only
+  });
   test('manual single source does not inherit the ordered scripts', () async {
     unavailable.addAll(['tx/A', 'kw/A']);
     await expectLater(

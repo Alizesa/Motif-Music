@@ -231,11 +231,16 @@ final class CachedPreloadInput implements ControlledEncodedInput {
           _source.openAt(0, _lifetime),
           discard: (late) => late.close(),
         );
+        final proof = CompletionCheckedAudio.start(_source);
         while (!_stop && _written < size) {
           final limit = min(32 * 1024, size - _written);
           final chunk = await _lifetime.until(_cursor!.read(limit));
           if (chunk.isEmpty || chunk.length > limit) {
             throw const FormatException('Truncated preload');
+          }
+          proof?.add(chunk);
+          if (_written + chunk.length == size) {
+            proof?.close(); // Before exposing complete/seekable.
           }
           _spill = chunk;
           try {

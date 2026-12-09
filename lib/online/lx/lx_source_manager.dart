@@ -613,6 +613,14 @@ final class _ManagedLxSource implements LxPreloadSource {
         DiagnosticField.platform: platform,
         ...diagnosticFailure(error),
       });
+      if (preloadBudget != null &&
+          const {
+            LxAudioCheckIssue.unknownDuration,
+            LxAudioCheckIssue.unknownVbrDuration,
+            LxAudioCheckIssue.unprovenFlacEnd,
+          }.contains(error.issue)) {
+        throw const LxPreloadLimit();
+      }
       rethrow;
     } on FixtureMediaException catch (error) {
       trace?.record(DiagnosticEvent.lxMediaFailure, {

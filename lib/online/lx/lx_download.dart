@@ -42,7 +42,8 @@ Future<String> downloadLxAudio(
     }
     onTotal(total);
     final body = tap.body!;
-    await body.flushProbe();
+    final proof = CompletionCheckedAudio.start(checked);
+    await body.flushProbe(proof);
     while (body.count < total) {
       cancellation.check();
       final part = await cancellation.until(
@@ -56,6 +57,7 @@ Future<String> downloadLxAudio(
     if ((await cancellation.until(body.read(1))).isNotEmpty) {
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
+    proof?.close();
     return extension;
   } finally {
     checked?.close();
@@ -150,7 +152,10 @@ final class _DownloadBody implements ControlledPcmRead {
   }) : _prefix = holdProbe ? BytesBuilder(copy: true) : null;
   BytesBuilder? _prefix;
 
+  Sink<Uint8List>? _proof;
+
   Future<void> _save(Uint8List bytes) async {
+    _proof?.add(bytes);
     _writing = Future.microtask(() {
       cancellation.check();
       return write(bytes);
@@ -162,7 +167,8 @@ final class _DownloadBody implements ControlledPcmRead {
     }
   }
 
-  Future<void> flushProbe() async {
+  Future<void> flushProbe(Sink<Uint8List>? proof) async {
+    _proof = proof;
     final bytes = _prefix?.takeBytes();
     _prefix = null;
     if (bytes == null) return;

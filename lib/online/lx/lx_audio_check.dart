@@ -61,6 +61,7 @@ enum LxAudioCheckIssue {
   unknownVbrDuration,
   wrongDuration,
   incompleteFlac,
+  unprovenFlacEnd,
   wrongQuality,
   wrongCodec,
 }
@@ -87,6 +88,7 @@ final class LxAudioCheckFailure extends OnlineException {
     LxAudioCheckIssue.unknownDuration => '无法核实音频时长。',
     LxAudioCheckIssue.unknownVbrDuration => '无法核实变码率音频时长。',
     LxAudioCheckIssue.wrongDuration => '音频时长与原曲不符，可能是试听片段或其他版本。',
+    LxAudioCheckIssue.unprovenFlacEnd => '无法在限定的探测范围内核实无损音频末帧。',
     LxAudioCheckIssue.incompleteFlac => '无损音频的帧与声明的长度不符，可能已截断或损坏。',
     LxAudioCheckIssue.wrongCodec => '实际音频格式与请求的音质不符。',
     LxAudioCheckIssue.wrongQuality => '实际音频与所选下载音质不符。',

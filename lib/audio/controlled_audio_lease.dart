@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'controlled_encoded.dart';
 import 'controlled_pcm.dart';
 
@@ -33,12 +35,15 @@ final class _OwnedPcmInput implements ControlledPcmInput {
   }
 }
 
-final class _OwnedEncodedInput implements ControlledEncodedInput {
+final class _OwnedEncodedInput
+    implements ControlledEncodedInput, CompletionCheckedAudio {
   _OwnedEncodedInput(this.input, this.release);
   final ControlledEncodedInput input;
   final void Function() release;
   @override
   ControlledAudioFormat get format => input.format;
+  @override
+  Sink<Uint8List>? checkCompleteBytes() => CompletionCheckedAudio.start(input);
   @override
   int get size => input.size;
   @override

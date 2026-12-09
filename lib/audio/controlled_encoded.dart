@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../diagnostics/diagnostic_failure.dart';
 import '../diagnostics/diagnostic_recorder.dart';
@@ -15,6 +16,14 @@ abstract interface class ControlledEncodedInput
   int get size;
   bool get seekable;
   Future<ControlledPcmRead> openAt(int offset, PcmCancellation cancellation);
+}
+
+/// Optional format-specific proof for a consumer that has received the entire
+/// representation. Feed in order and close before publishing a complete file.
+abstract interface class CompletionCheckedAudio {
+  Sink<Uint8List>? checkCompleteBytes();
+  static Sink<Uint8List>? start(Object? input) =>
+      input is CompletionCheckedAudio ? input.checkCompleteBytes() : null;
 }
 
 /// A private, read-only bridge for the decoder. It has no URL forwarding API.

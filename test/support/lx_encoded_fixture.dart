@@ -24,6 +24,7 @@ Uint8List flacFixture({
   int samples = 44100 * 12,
   bool variable = false,
   bool withVerbatimFrames = false,
+  int verbatimFrames = 3,
   bool frameSizes = true,
 }) {
   final frames = BytesBuilder();
@@ -41,7 +42,7 @@ Uint8List flacFixture({
       if (block != 4096) ...[(block - 1) >> 8, (block - 1) & 255],
     ];
     header.add(_crc(header, 8, 7));
-    final verbatim = withVerbatimFrames && frame < 3;
+    final verbatim = withVerbatimFrames && frame < verbatimFrames;
     final channelBytes = (verbatim ? block : 1) * (depth ~/ 8);
     final encoded = <int>[
       ...header,

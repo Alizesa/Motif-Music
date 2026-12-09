@@ -39,8 +39,10 @@ Future<ControlledAudioInput> openLxAudio(
       limit: preload == null ? null : _preloadFirstResponseLimit,
       budget: preload,
     );
-    final magic = await probe.read(4);
+    final magic = await _audioMagic(probe);
+    Sink<Uint8List> Function()? completion;
     if (_text(magic) == 'RIFF') {
+      if (probe.offset != 4) throw _formatError;
       // The WAV reader checks a fixed header; its first four bytes have
       // already been read and charged by the probe above.
       if (preload?.reserveMedia(FixtureWave.headerBytes - magic.length) ==
@@ -100,69 +102,72 @@ Future<ControlledAudioInput> openLxAudio(
         audio = await probe.read(4);
         if (audio[0] != 255 || (audio[1] & 0xfe) != 0xf8) throw _formatError;
       } else {
-        check.verify(
+        void checkDuration(int samples) => check.verify(
           'flac',
-          flac.samples * 1000 / flac.rate,
+          samples * 1000 / flac.rate,
           depth: flac.depth,
           rate: flac.rate,
         );
+        if (flac.samples > 0) {
+          checkDuration(
+            flac.samples,
+          ); // Reject a known mismatch before a tail request.
+        }
         flac.verifySize(audioBytes);
-        final small = audioBytes <= _flacEndBudget;
+        // Some stream encoders leave the total unset. A modest sequential
+        // response can prove it in one pass *before* any download write.
+        // Keep the existing metadata + lookahead ceiling, even with huge tags.
+        final whole =
+            audioBytes <= _flacEndBudget ||
+            (flac.samples == 0 &&
+                (sequential || !seekable) &&
+                audioBytes <= LxFlacIntegrity.sequentialInferenceLimit &&
+                envelope.size <= lxMaximumAudioMetadata + _flacEndBudget);
+
         audio = await probe.read(
-          small ? audioBytes : LxFlacIntegrity.maxHeaderBytes,
+          whole ? audioBytes : LxFlacIntegrity.maxHeaderBytes,
         );
-        final variable = flac.verifyStart(audio, audioBytes);
-        // A tiny FLAC can be proved using the original response alone. For
-        // larger seekable files, spend at most one bounded, identity-pinned
-        // request, and never use its bytes as input to the player.
-        if (small) {
-          flac.verifyEnd(audio, variable: variable);
-        } else if (!sequential &&
-            seekable &&
-            flac.maxFrame > 0 &&
-            flac.maxFrame + 128 <= _flacEndBudget) {
-          final tailBytes = flac.maxFrame + 128;
-          // Reserve the tail even if the range later proves unusable. A warm
-          // candidate cannot skip a check just because earlier sources failed.
-          if (preload?.reserveMedia(tailBytes) == false) {
+        final start = flac.verifyStart(audio, audioBytes);
+        int samples = flac.samples;
+        if (whole) {
+          samples = flac.verifyEnd(audio, start, audioBytes);
+        } else if (!sequential && seekable) {
+          final count = flac.probeBytes(audioBytes);
+          if (preload != null &&
+              (count > _flacEndBudget || !preload.reserveMedia(count))) {
             throw const LxPreloadLimit();
           }
           final tail = await _readFlacTail(
             transport,
             envelope.size,
-            tailBytes,
+            count,
             envelope.tag!,
             cancellation,
           );
           if (tail == null) {
             seekable = false;
           } else {
-            flac.verifyEnd(tail, variable: variable);
+            try {
+              samples = flac.verifyEnd(tail, start, audioBytes);
+            } on LxAudioCheckFailure catch (e) {
+              if (e.issue != LxAudioCheckIssue.unprovenFlacEnd) rethrow;
+              if (preload != null) throw const LxPreloadLimit();
+              if (samples == 0) rethrow;
+              seekable = false; // Only play the original sequential response.
+            }
           }
         }
+        if (flac.samples == 0) checkDuration(samples);
+        // A separately probed tail is never proof that a completed download
+        // or scratch file actually received those bytes.
+        completion = () => flac.completion(start, audioBytes, samples);
       }
       // Drop optional tags, artwork and reference metadata. The decoder only
       // needs STREAMINFO and the audio frames, all read from this one resource.
       header = Uint8List.fromList([...magic, 0x80, 0, 0, 34, ...info]);
     } else {
       format = ControlledAudioFormat.mp3;
-      var frame = magic;
-      if (_text(magic.sublist(0, 3)) == 'ID3') {
-        final rest = await probe.read(6);
-        if (!const {2, 3, 4}.contains(magic[3]) ||
-            rest[0] == 255 ||
-            rest.skip(2).any((byte) => byte & 0x80 != 0)) {
-          throw _formatError;
-        }
-        final size = rest
-            .skip(2)
-            .fold<int>(0, (size, byte) => (size << 7) | byte);
-        if (size > lxMaximumAudioMetadata) throw _formatError;
-        await probe.skip(
-          size + (magic[3] == 4 && rest[1] & 0x10 != 0 ? 10 : 0),
-        );
-        frame = await probe.read(4);
-      }
+      final frame = magic;
       dataOffset = probe.offset - 4;
       final firstFrame = _Mp3Frame.parse(frame);
       final following = await probe.read(firstFrame.size);
@@ -204,6 +209,7 @@ Future<ControlledAudioInput> openLxAudio(
       header,
       envelope.tag,
       seekable,
+      completion,
       _PrefixRead(
         Uint8List.fromList([...header, ...audio, ...extra]),
         first.body,
@@ -213,6 +219,39 @@ Future<ControlledAudioInput> openLxAudio(
     first.body.close();
     rethrow;
   }
+}
+
+/// Leading ID3 tags describe metadata, not the audio codec. Keep both the
+/// total metadata cap and the smaller speculative read budget in force.
+Future<Uint8List> _audioMagic(_Probe probe) async {
+  var magic = await probe.read(4);
+  for (var n = 0; _text(magic.sublist(0, 3)) == 'ID3'; n++) {
+    final version = magic[3];
+    if (n >= 8 || version < 2 || version > 4) throw _formatError;
+    final rest = await probe.read(6);
+    if (rest[0] == 255 ||
+        rest[1] & (0xff >> version) != 0 ||
+        rest.skip(2).any((b) => b >= 128)) {
+      throw _formatError;
+    }
+    final size = rest.skip(2).fold<int>(0, (s, b) => (s << 7) | b);
+    final footer = version == 4 && rest[1] & 16 != 0;
+    if (probe.offset + size + (footer ? 10 : 0) > lxMaximumAudioMetadata) {
+      throw _formatError;
+    }
+    await probe.skip(size);
+    if (footer) {
+      final end = await probe.read(10);
+      if (_text(end.sublist(0, 3)) != '3DI' || end[3] != version) {
+        throw _formatError;
+      }
+      for (var i = 0; i < rest.length; i++) {
+        if (end[4 + i] != rest[i]) throw _formatError;
+      }
+    }
+    magic = await probe.read(4);
+  }
+  return magic;
 }
 
 void _requireMediaStatus(int status, {required bool checked}) {
@@ -485,7 +524,8 @@ Future<Uint8List> _checkMp3(
   );
 }
 
-final class _EncodedAudio implements ControlledEncodedInput {
+final class _EncodedAudio
+    implements ControlledEncodedInput, CompletionCheckedAudio {
   _EncodedAudio(
     this._transport,
     this.format,
@@ -494,11 +534,15 @@ final class _EncodedAudio implements ControlledEncodedInput {
     this._header,
     this._tag,
     this.seekable,
+    this._completion,
     this._initial,
   );
   final FixtureRangeTransport _transport;
   @override
   final ControlledAudioFormat format;
+  final Sink<Uint8List> Function()? _completion;
+  @override
+  Sink<Uint8List>? checkCompleteBytes() => _completion?.call();
   final int _remoteSize, _dataOffset;
   final Uint8List _header;
   final String? _tag;
