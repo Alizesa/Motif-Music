@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import '../../audio/controlled_pcm.dart';
 import 'fixture/lx_fixture_wave.dart';
 import 'lx_request_error.dart';
+import '../domain/online_error.dart';
+import '../network/source_tls_failure.dart';
 
 const lxWireTimeout = Duration(seconds: 6);
 typedef LxWireResponse = ({
@@ -129,7 +131,7 @@ Future<LxWireResponse> openLxHttps(
     body?.close();
     unlisten();
     cancellation.check();
-    if (error is LxRequestException) rethrow;
+    if (error is OnlineException) rethrow;
     if (error is FixtureMediaException &&
         error.kind == FixtureMediaFailure.denied) {
       rethrow;
@@ -160,59 +162,18 @@ Future<RawSecureSocket> secureLxSocket(
       },
     );
   } on HandshakeException catch (error) {
-    final cert = rejected;
-    if (cert == null) throw const LxRequestException(LxRequestFailure.tls);
-    throw LxRequestException.certificate(
-      rejectedLxCertificateHint(error, cert, DateTime.now()),
-    );
+    final hint = SourceTlsFailure.fromHandshake(error, rejected: rejected).hint;
+    if (hint == null) throw const LxRequestException(LxRequestFailure.tls);
+    throw LxRequestException.certificate(hint);
   }
 }
 
-// Match only the TLS library's explicit verification reason. Native text may
-// contain paths or host names: never save it or parse a subject/CN as a SAN.
-final _verificationReason = RegExp(
-  r'\bCERTIFICATE_VERIFY_FAILED:[ \t]*([a-z -]+)(?=[(\r\n]|$)',
-  caseSensitive: false,
-);
+/// Backwards-compatible diagnostic vocabulary for an already rejected LX peer.
 LxCertificateHint rejectedLxCertificateHint(
   HandshakeException error,
   X509Certificate cert,
   DateTime now,
-) {
-  for (final message in [error.osError?.message, error.message]) {
-    if (message == null || message.length > 4096) continue;
-    final reason = _verificationReason
-        .firstMatch(message)?[1]
-        ?.trim()
-        .toLowerCase();
-    switch (reason) {
-      case 'certificate has expired':
-        return LxCertificateHint.expired;
-      case 'certificate is not yet valid':
-        return LxCertificateHint.notYetValid;
-      case 'hostname mismatch' || 'ip address mismatch':
-        return LxCertificateHint.hostnameMismatch;
-      case 'unable to get local issuer certificate' ||
-          'unable to get issuer certificate' ||
-          'unable to verify the first certificate' ||
-          'self signed certificate' ||
-          'self-signed certificate' ||
-          'self signed certificate in certificate chain' ||
-          'self-signed certificate in certificate chain' ||
-          'certificate not trusted':
-        return LxCertificateHint.untrustedIssuer;
-    }
-  }
-  // Some backends report only a generic rejection. The presented cert's
-  // dates can establish a time-window problem, but not a trust/hostname cause.
-  try {
-    if (now.isBefore(cert.startValidity)) return LxCertificateHint.notYetValid;
-    if (now.isAfter(cert.endValidity)) return LxCertificateHint.expired;
-  } catch (_) {
-    // Introspection must never replace the original certificate denial.
-  }
-  return LxCertificateHint.unknown;
-}
+) => SourceTlsFailure.fromHandshake(error, rejected: cert, now: now).hint!;
 
 InternetAddress selectLxPublicAddress(List<InternetAddress> addresses) {
   if (addresses.isEmpty || addresses.length > 32) {

@@ -1,5 +1,5 @@
 import '../../../audio/controlled_pcm.dart';
-import '../lx_http_connection.dart';
+import '../lx_network.dart' show openManagedHttps;
 import 'lx_fixture_wave.dart';
 
 /// The built-in test only opens its pinned HTTPS asset.
@@ -22,7 +22,7 @@ final class LxFixtureHttpsTransport implements FixtureRangeTransport {
                 !RegExp(r'^"[\x21\x23-\x7e]{1,126}"$').hasMatch(validator)))) {
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
-    final wire = await openLxHttps(
+    final wire = await openManagedHttps(
       _asset,
       'GET',
       {

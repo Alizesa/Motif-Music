@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/online/lx/lx_http_connection.dart';
+import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/diagnostics/diagnostic_failure.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
@@ -72,6 +74,9 @@ policy=policy
 x509_extensions=server
 [policy]
 commonName=supplied
+[issuing_ca]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
 [server]
 basicConstraints=critical,CA:FALSE
 extendedKeyUsage=serverAuth
@@ -148,16 +153,118 @@ subjectAltName=DNS:$host
         expired ? 'expired.pem' : 'leaf.pem',
       ]);
     }
+    await run([
+      'req',
+      '-config',
+      'ca.cnf',
+      '-new',
+      ...key,
+      '-subj',
+      '/CN=Fixture issuing CA',
+      '-keyout',
+      'issuing.key',
+      '-out',
+      'issuing.csr',
+    ]);
+    await run([
+      'x509',
+      '-req',
+      '-in',
+      'issuing.csr',
+      '-CA',
+      'ca.pem',
+      '-CAkey',
+      'ca.key',
+      '-set_serial',
+      '101',
+      '-days',
+      '1',
+      '-extfile',
+      'ca.cnf',
+      '-extensions',
+      'issuing_ca',
+      '-out',
+      'issuing.pem',
+    ]);
+    await run([
+      'x509',
+      '-req',
+      '-in',
+      'leaf.csr',
+      '-CA',
+      'issuing.pem',
+      '-CAkey',
+      'issuing.key',
+      '-set_serial',
+      '102',
+      '-days',
+      '1',
+      '-extfile',
+      'ca.cnf',
+      '-extensions',
+      'server',
+      '-out',
+      'without-intermediate.pem',
+    ]);
+    await file('full-chain.pem').writeAsString(
+      [
+        for (final name in [
+          'without-intermediate.pem',
+          'issuing.pem',
+          'ca.pem',
+        ])
+          await file(name).readAsString(),
+      ].join('\n'),
+    );
+    if (Platform.environment['MOTIF_TEST_SOURCE_JDK'] == 'true') {
+      await run([
+        'ca',
+        '-config',
+        'ca.cnf',
+        '-batch',
+        '-notext',
+        '-in',
+        'issuing.csr',
+        '-extensions',
+        'issuing_ca',
+        '-startdate',
+        '200101000000Z',
+        '-enddate',
+        '200102000000Z',
+        '-out',
+        'expired-ca.pem',
+      ]);
+      await run([
+        'req',
+        '-config',
+        'ca.cnf',
+        '-x509',
+        ...key,
+        '-days',
+        '1',
+        '-subj',
+        '/CN=Non signing fixture',
+        '-addext',
+        'basicConstraints=critical,CA:TRUE',
+        '-addext',
+        'keyUsage=critical,digitalSignature',
+        '-keyout',
+        'wrong-usage.key',
+        '-out',
+        'wrong-usage.pem',
+      ]);
+    }
   });
 
   Future<void> exchange(
     SecurityContext? context, {
     String name = host,
     bool expired = false,
+    String chain = 'leaf.pem',
   }) async {
     final identity = SecurityContext()
       ..useCertificateChainBytes(
-        await file(expired ? 'expired.pem' : 'leaf.pem').readAsBytes(),
+        await file(expired ? 'expired.pem' : chain).readAsBytes(),
       )
       ..usePrivateKeyBytes(await file('leaf.key').readAsBytes());
     final server = await SecureServerSocket.bind(
@@ -188,28 +295,87 @@ subjectAltName=DNS:$host
   );
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-  test('installed root works on the managed connection only; removal takes effect on the next handshake', () async {
-    var installed = <Uint8List>[];
+  test('active system CA from the native snapshot verifies a full chain; OS removal takes effect on a new connection', () async {
+    // Java/JKS exercises the production filter and revision protocol. The
+    // Flutter channel is mocked; this does not substitute for AndroidCAStore on a device.
+    final compiled = await Process.run('javac', [
+      '--release',
+      '17',
+      '-encoding',
+      'UTF-8',
+      '-d',
+      dir.path,
+      'android/app/src/main/java/com/alizesa/motif/network/SourceTrustStore.java',
+      'test/support/java/SourceTrustStoreContract.java',
+    ]);
+    expect(compiled.exitCode, 0, reason: '${compiled.stderr}');
+    final result = await Process.run('java', [
+      '-cp',
+      dir.path,
+      'com.alizesa.motif.network.SourceTrustStoreContract',
+      for (final name in [
+        'ca.pem',
+        'unrelated.pem',
+        'leaf.pem',
+        'expired-ca.pem',
+        'wrong-usage.pem',
+      ])
+        file(name).path,
+    ]);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    final lines = const LineSplitter().convert(result.stdout as String);
+    expect(lines, hasLength(3));
+    var installed = true;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'userRoots');
-      expect(call.arguments, isNull);
-      return installed;
+      final revision = installed ? lines[0] : lines[2];
+      return {
+        'revision': revision,
+        if (call.arguments != revision)
+          'roots': [if (installed) base64Decode(lines[1])],
+      };
+    });
+    final active = await androidSourceTlsContext();
+    await exchange(active, chain: 'full-chain.pem');
+    expect(await androidSourceTlsContext(), same(active));
+    installed = false;
+    await expectLater(
+      exchange(await androidSourceTlsContext(), chain: 'full-chain.pem'),
+      rejected,
+    );
+  }, skip: Platform.environment['MOTIF_TEST_SOURCE_JDK'] != 'true');
+
+  test('installed root works on the managed connection only; removal takes effect on the next handshake', () async {
+    var installed = <Uint8List>[], rev = '0' * 64, transfers = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'sourceAnchors');
+      if (call.arguments == rev) return {'revision': rev};
+      transfers++;
+      return {'revision': rev, 'roots': installed};
     });
     await expectLater(exchange(await androidSourceTlsContext()), rejected);
+    rev = '1' * 64;
     installed = [unrelated, ca];
     final first = await androidSourceTlsContext();
     expect(await androidSourceTlsContext(), same(first));
+    expect(transfers, 2);
     await exchange(first);
     await expectLater(
       exchange(null),
       rejected,
     ); // default context was not mutated
+    rev = '2' * 64;
     installed = [unrelated];
     await expectLater(exchange(await androidSourceTlsContext()), rejected);
   });
 
   test('installed CA cannot validate the wrong host or an expired server certificate', () async {
-    messenger.setMockMethodCallHandler(channel, (_) async => [ca]);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'revision': '3' * 64,
+        'roots': [ca],
+      },
+    );
     final context = await androidSourceTlsContext();
     await expectLater(exchange(context, name: 'wrong.motif.test'), rejected);
     await expectLater(
@@ -228,14 +394,115 @@ subjectAltName=DNS:$host
     );
   });
 
-  test('unavailable Android store still uses strict default trust', () async {
+  final unavailable = throwsA(
+    isA<OnlineException>().having(
+      (e) => e.kind,
+      'kind',
+      OnlineErrorKind.trustStoreUnavailable,
+    ),
+  );
+  test('missing intermediate and untrusted root are distinguishable from a client-side trust-store read failure', () async {
+    var roots = [ca];
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'revision': (roots.isEmpty ? '5' : '4') * 64,
+        'roots': roots,
+      },
+    );
+    final context = await androidSourceTlsContext();
+    await exchange(context, chain: 'full-chain.pem');
+    final untrusted = throwsA(
+      isA<LxRequestException>().having(
+        (e) => e.certificateHint,
+        'issuer',
+        LxCertificateHint.untrustedIssuer,
+      ),
+    );
+    await expectLater(
+      exchange(context, chain: 'without-intermediate.pem'),
+      untrusted,
+    );
+    roots = [];
+    await expectLater(
+      exchange(await androidSourceTlsContext(), chain: 'full-chain.pem'),
+      untrusted,
+    );
+    await expectLater(exchange(null, chain: 'full-chain.pem'), untrusted);
+  });
+  test('unreadable or inconsistent Android snapshot cannot resurrect stale or default anchors', () async {
+    const key = 'a';
+    final rev = key * 64;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'revision': rev,
+        'roots': [ca],
+      },
+    );
+    await exchange(await androidSourceTlsContext());
     messenger.setMockMethodCallHandler(
       channel,
       (_) async => throw PlatformException(code: 'store_unavailable'),
     );
-    expect(await androidSourceTlsContext(), isNull);
+    await expectLater(androidSourceTlsContext(), unavailable);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments, isNull);
+      return {'revision': rev};
+    });
+    await expectLater(androidSourceTlsContext(), unavailable);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'revision': 'e' * 64,
+        'roots': [
+          Uint8List.fromList([1, 2, 3]),
+        ],
+      },
+    );
+    await expectLater(androidSourceTlsContext(), unavailable);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {
+        'revision': 'b' * 64,
+        'roots': [unrelated],
+      },
+    );
     await expectLater(exchange(await androidSourceTlsContext()), rejected);
+    expect(
+      canTryNextSource(
+        const OnlineException(OnlineErrorKind.trustStoreUnavailable),
+      ),
+      false,
+    );
   });
+  test(
+    'a delayed store snapshot cannot restore an anchor removed by a later read',
+    () async {
+      final entered = Completer<void>(), late = Completer<void>();
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        if (++calls == 1) {
+          entered.complete();
+          await late.future;
+          return {
+            'revision': 'c' * 64,
+            'roots': [ca],
+          };
+        }
+        return {
+          'revision': 'd' * 64,
+          'roots': [unrelated],
+        };
+      });
+      final old = androidSourceTlsContext();
+      await entered.future;
+      final current = await androidSourceTlsContext();
+      late.complete();
+      expect(await old, same(current));
+      await expectLater(exchange(current), rejected);
+    },
+  );
 
   test('only explicit native verification reasons or directly observed certificate dates may become fixed hints', () {
     final now = DateTime.utc(2026, 12, 9), one = const Duration(days: 1);

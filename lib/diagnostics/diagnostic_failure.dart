@@ -8,6 +8,7 @@ import '../audio/controlled_pcm.dart';
 import '../downloads/download_storage_error.dart';
 import '../library/domain/library_playback_error.dart';
 import '../online/domain/online_error.dart';
+import '../online/network/source_tls_failure.dart';
 import '../online/lx/fixture/lx_fixture_wave.dart';
 import '../online/lx/lx_audio_check.dart';
 import '../online/lx/lx_request_error.dart';
@@ -58,6 +59,8 @@ DiagnosticFacts diagnosticFailure(Object error) => {
   ))
     DiagnosticField.certificateHint:
         certificateHint ?? LxCertificateHint.unknown,
+  if (error case SourceTlsFailure(hint: final hint?))
+    DiagnosticField.certificateHint: hint,
   if (error case OnlineResponseCodes(:final httpStatus))
     DiagnosticField.status: httpStatus,
   DiagnosticField.code: switch (error) {

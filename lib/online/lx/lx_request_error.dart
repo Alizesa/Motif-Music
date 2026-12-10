@@ -1,4 +1,5 @@
 import '../domain/online_error.dart';
+import '../network/source_tls_failure.dart';
 
 enum LxRequestFailure {
   apiAddress,
@@ -18,13 +19,7 @@ enum LxRequestFailure {
 }
 
 /// Evidence from an already rejected handshake, not an alternative validator.
-enum LxCertificateHint {
-  expired,
-  notYetValid,
-  hostnameMismatch,
-  untrustedIssuer,
-  unknown,
-}
+typedef LxCertificateHint = SourceCertificateHint;
 
 /// Fixed reasons only: never include request URLs, header values or bodies.
 final class LxRequestException extends OnlineException {
@@ -69,7 +64,8 @@ final class LxRequestException extends OnlineException {
     LxRequestFailure.dns => '音源域名解析失败，请检查网络后重试。',
     LxRequestFailure.connect => '无法连接音源服务器，请稍后重试。',
     LxRequestFailure.tls => '未能与音源建立 HTTPS 连接，请检查网络后重试。',
-    LxRequestFailure.certificate => '音源证书验证失败，请检查设备时间及系统中安装的 CA 证书。',
+    LxRequestFailure.certificate =>
+      '音源：${certificateFailureMessage(certificateHint ?? SourceCertificateHint.unknown)}',
     LxRequestFailure.response => '音源连接在返回数据时中断，请稍后重试。',
     LxRequestFailure.timeout => '音源服务器响应超时，请稍后重试。',
     LxRequestFailure.scriptCancelled => '音源已取消本次取址。',

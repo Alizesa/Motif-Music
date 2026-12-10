@@ -5,6 +5,7 @@ import 'dart:io';
 import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import 'source_tls_context.dart';
+import 'source_tls_failure.dart';
 
 class QqHttpRequest {
   QqHttpRequest({
@@ -180,6 +181,11 @@ class IoQqHttpTransport implements QqHttpTransport {
       abandon();
       request.cancellation?.check();
       rethrow;
+    } on HandshakeException catch (error) {
+      abandon();
+      request.cancellation?.check();
+      if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+      throw SourceTlsFailure.fromHandshake(error);
     } catch (_) {
       abandon();
       request.cancellation?.check();

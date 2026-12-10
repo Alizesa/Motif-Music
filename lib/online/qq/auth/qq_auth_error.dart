@@ -1,5 +1,9 @@
+import '../../network/source_tls_failure.dart';
+
 enum QqAuthErrorKind {
   transport,
+  tls,
+  certificate,
   timeout,
   malformed,
   rejected,
@@ -42,8 +46,24 @@ class QqAuthException implements Exception {
     this.apiCode,
     this.httpStatus,
     this.stage,
+    this.certificateHint,
     this.reason,
   });
+  QqAuthException.secure(SourceTlsFailure failure)
+    : this(
+        failure.hint == null
+            ? QqAuthErrorKind.tls
+            : QqAuthErrorKind.certificate,
+        certificateHint: failure.hint,
+      );
+  final SourceCertificateHint? certificateHint;
+  SourceTlsFailure? get secureFailure => switch (kind) {
+    QqAuthErrorKind.tls => const SourceTlsFailure(null),
+    QqAuthErrorKind.certificate => SourceTlsFailure(
+      certificateHint ?? SourceCertificateHint.unknown,
+    ),
+    _ => null,
+  };
   final QqAuthErrorKind kind;
   final int? apiCode;
   final int? httpStatus;
@@ -55,6 +75,7 @@ class QqAuthException implements Exception {
     apiCode: apiCode,
     httpStatus: httpStatus,
     stage: stage ?? value,
+    certificateHint: certificateHint,
     reason: reason,
   );
 
@@ -62,6 +83,8 @@ class QqAuthException implements Exception {
   String toString() {
     final message = switch (kind) {
       QqAuthErrorKind.transport || QqAuthErrorKind.timeout => '登录服务暂时无法连接，请重试。',
+      QqAuthErrorKind.tls || QqAuthErrorKind.certificate =>
+        secureFailure?.toString() ?? '登录服务的 HTTPS 验证失败。',
       QqAuthErrorKind.malformed => '登录服务返回的信息不完整，请重试。',
       QqAuthErrorKind.rejected => 'QQ 音乐拒绝了登录请求，请重试。',
       QqAuthErrorKind.expired => '登录信息已过期，请重新登录。',

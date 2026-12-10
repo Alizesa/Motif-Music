@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../audio/controlled_pcm.dart';
+import 'source_tls_failure.dart';
 import '../qq/auth/qq_auth_error.dart';
 import '../qq/auth/qq_credential.dart';
 import '../qq/auth/qq_login_protocol.dart' show qqMusicUserAgent;
@@ -230,6 +231,11 @@ class IoQqAccountTransport implements QqAccountTransport {
       abandon();
       request.cancellation?.check();
       rethrow;
+    } on HandshakeException catch (error) {
+      abandon();
+      request.cancellation?.check();
+      if (_closed) throw const QqAuthException(QqAuthErrorKind.cancelled);
+      throw QqAuthException.secure(SourceTlsFailure.fromHandshake(error));
     } on TimeoutException {
       abandon();
       request.cancellation?.check();

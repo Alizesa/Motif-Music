@@ -1,5 +1,8 @@
 enum OnlineErrorKind {
   transport,
+  tls,
+  certificate,
+  trustStoreUnavailable,
   rateLimited,
   rejected,
   operationRejected,
@@ -31,13 +34,16 @@ class OnlineException implements Exception {
   final DateTime? retryAt;
 
   /// Soft per-ticket misses may change immediately; protective cooldowns are separate.
-  bool get cacheFailure => true;
+  bool get cacheFailure => kind != OnlineErrorKind.trustStoreUnavailable;
 
   OnlineException withRetryAt(DateTime value) =>
       OnlineException(kind, retryAt: value);
 
   @override
   String toString() => switch (kind) {
+    OnlineErrorKind.tls => 'HTTPS 握手失败，未建立连接。',
+    OnlineErrorKind.certificate => '服务器证书未通过验证，已停止本次连接。',
+    OnlineErrorKind.trustStoreUnavailable => '无法读取设备的受信任证书，未建立音源连接。',
     OnlineErrorKind.transport => '网络请求失败，请稍后重试。',
     OnlineErrorKind.rateLimited => '请求过于频繁，已暂停联网请求。',
     OnlineErrorKind.rejected => '来源拒绝了请求，已暂停继续请求。',

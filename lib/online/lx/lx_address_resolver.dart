@@ -352,6 +352,9 @@ final class LxAddressResolver {
             OnlineErrorKind.rateLimited,
             OnlineErrorKind.rejected,
             OnlineErrorKind.closed,
+            OnlineErrorKind.tls,
+            OnlineErrorKind.certificate,
+            OnlineErrorKind.trustStoreUnavailable,
             OnlineErrorKind.sessionChanged,
           }.contains(error.kind)) {
         rethrow;

@@ -265,7 +265,7 @@ final class LxApiRequest {
   }
 }
 
-/// Only anonymous catalog, script API and managed media use the extra anchors.
+/// Only anonymous catalog, script API and managed media use the active Android source anchors.
 /// Windows Dart already loads the current-user and machine root stores.
 /// QQ account/login clients and the native direct player retain their own policy.
 Future<LxWireResponse> openManagedHttps(

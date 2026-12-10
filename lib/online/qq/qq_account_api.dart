@@ -5,6 +5,7 @@ import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../network/qq_account_transport.dart';
+import '../network/source_tls_failure.dart';
 import '../network/request_coordinator.dart';
 import 'auth/qq_auth_client.dart';
 import 'auth/qq_auth_error.dart';
@@ -157,6 +158,13 @@ class QqAccountApi {
             _membershipChanges.add(null);
           }
         }
+      } on SourceTlsFailure {
+        // Not a completed lookup. Keep any valid status, but recheck on the
+        // next explicit attempt, subject to the same account request pacing.
+        if (identical(work, _membershipWork) && sessions.isCurrent(snapshot)) {
+          _checkedMembership = null;
+        }
+        rethrow;
       } on Exception {
         // A profile lookup must not clear the session or invent a negative membership.
       } finally {
@@ -219,6 +227,7 @@ class QqAccountApi {
       _renewFailedEpoch = null;
       _renewFailedAt = null;
     } on QqAuthException catch (error) {
+      if (error.secureFailure case final tls?) throw tls;
       if (sessions.isCurrent(previous)) {
         _renewFailedEpoch = previous.epoch;
         _renewFailedAt = _now();
@@ -404,6 +413,7 @@ class QqAccountApi {
         ),
       );
     } on QqAuthException catch (error) {
+      if (error.secureFailure case final tls?) throw tls;
       throw OnlineException(
         error.kind == QqAuthErrorKind.rateLimited
             ? OnlineErrorKind.rateLimited
