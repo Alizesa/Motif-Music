@@ -95,7 +95,7 @@ void main() {
       final engine = MpvAudioEngine(player: player);
       final temp = await Directory.systemTemp.createTemp('motif-native-cache-');
       final cache = PreloadDiskCache(() async => temp);
-      final transport = EncodedFixtureTransport(mp3Fixture())
+      final transport = EncodedFixtureTransport(mp3Fixture(timing: true))
         ..tag = null
         ..ranges = false;
       final owner = PcmCancellation();

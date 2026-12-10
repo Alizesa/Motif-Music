@@ -105,6 +105,8 @@ class _MotifHomePageState extends State<MotifHomePage>
         widget.engineFactory?.call() ??
         MpvAudioEngine(diagnostics: _diagnostics);
     _sources = MusicSourceRegistry(
+      publicDetail: widget.qqMusic.publicDetail,
+      policyChanges: widget.qqMusic.accountApi?.membershipChanges,
       qq: widget.qqMusic,
       thirdPartySources: widget.thirdPartySources,
     );

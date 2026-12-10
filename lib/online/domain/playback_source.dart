@@ -28,12 +28,28 @@ class OnlineStream {
     required this.sourceId,
     required this.requestedQuality,
     this.reportedQuality,
-  });
+    this.accountStandardOnly = false,
+    OnlineQuality? effectiveQuality,
+  }) : effectiveQuality = effectiveQuality ?? requestedQuality;
 
   final Uri uri;
   final String sourceId;
   final OnlineQuality requestedQuality;
+  final OnlineQuality effectiveQuality;
+  final bool accountStandardOnly;
   final AudioQuality? reportedQuality;
+
+  /// Keep the global preference distinct from the actual per-source request.
+  OnlineStream forPreference(OnlineQuality value) => value == requestedQuality
+      ? this
+      : OnlineStream(
+          uri: uri,
+          sourceId: sourceId,
+          requestedQuality: value,
+          effectiveQuality: effectiveQuality,
+          reportedQuality: reportedQuality,
+          accountStandardOnly: accountStandardOnly,
+        );
 }
 
 /// The URI is only a player identity. The external URL remains in the host's
@@ -46,6 +62,8 @@ final class ControlledOnlineStream extends OnlineStream {
     required this.input,
     required this.owner,
     super.reportedQuality,
+    super.effectiveQuality,
+    super.accountStandardOnly,
     this.requireSeekable = false,
   });
 
@@ -54,6 +72,21 @@ final class ControlledOnlineStream extends OnlineStream {
 
   /// Some native-playable URLs must not lose seek support on a warm hit.
   final bool requireSeekable;
+  @override
+  ControlledOnlineStream forPreference(OnlineQuality value) =>
+      value == requestedQuality
+      ? this
+      : ControlledOnlineStream(
+          uri: uri,
+          sourceId: sourceId,
+          requestedQuality: value,
+          effectiveQuality: effectiveQuality,
+          reportedQuality: reportedQuality,
+          accountStandardOnly: accountStandardOnly,
+          input: input,
+          owner: owner,
+          requireSeekable: requireSeekable,
+        );
 }
 
 abstract interface class PlaybackUrlResolver {

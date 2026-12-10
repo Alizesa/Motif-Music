@@ -66,7 +66,11 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
     _auth = widget.qqAuthClientFactory?.call() ?? QqAuthClient();
     _accountApi =
         widget.qqAccountApiFactory?.call(_sessions, _auth) ??
-        QqAccountApi(sessions: _sessions, renewClient: _auth);
+        QqAccountApi(
+          sessions: _sessions,
+          renewClient: _auth,
+          monitorMembership: true,
+        );
     _qqMusic =
         widget.qqMusicClientFactory?.call() ??
         QqMusicClient(

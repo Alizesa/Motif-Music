@@ -1,3 +1,5 @@
+import 'package:motif/online/qq/qq_track.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -79,7 +81,9 @@ void main() {
     totals = [];
     truncate = false;
     beforeMedia = null;
-    media = {'A': mp3Fixture(), 'B': mp3Fixture(), 'C': mp3Fixture()};
+    media = {
+      for (final name in ['A', 'B', 'C']) name: mp3Fixture(timing: true),
+    };
     manager = LxSourceManager(
       store: LxSourceStore(() async => temp),
       registry: registry,
@@ -207,6 +211,62 @@ void main() {
     mayUseOnline: () async => true,
   );
 
+  test('cap scripts before checking declared tiers; preload, foreground and strict download stay independent', () async {
+    final t = QqTrack(
+      mid: 'originalQQ',
+      mediaMid: 'originalMedia',
+      songType: 7,
+      songId: 456,
+      durationMs: 12000,
+      title: 'T',
+      album: 'A',
+      artists: const ['A'],
+      qualityCatalogKnown: true,
+      qualitySizes: const {
+        OnlineQuality.high: 500,
+        OnlineQuality.standard: 250,
+      },
+    );
+    media['A'] = mp3Fixture(kbps: 320, timing: true);
+    final warm = await registry.preload(
+      t,
+      OnlineQuality.hiRes,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      scriptOrder: const [],
+      cancellation: owner,
+      mayUseOnline: () async => true,
+    );
+    expect(warm?.effectiveQuality, OnlineQuality.high);
+    expect(warm?.requestedQuality, OnlineQuality.hiRes);
+    warm!.input.close();
+    warm.owner.cancel();
+    final cold = await registry.resolve(
+      t,
+      OnlineQuality.hiRes,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      cancellation: owner,
+    ) as ControlledOnlineStream;
+    expect(cold.effectiveQuality, OnlineQuality.high);
+    expect(cold.requestedQuality, OnlineQuality.hiRes);
+    cold.input.close();
+    cold.owner.cancel();
+    expect(attempts, ['tx/A/320k', 'tx/A/320k']);
+    expect(qq.calls, isEmpty);
+    await expectLater(
+      download(quality: OnlineQuality.hiRes),
+      throwsA(
+        isA<OnlineException>().having(
+          (e) => e.kind,
+          'kind',
+          OnlineErrorKind.unsupportedQuality,
+        ),
+      ),
+    );
+    expect(attempts, hasLength(2));
+  });
+
   test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
     scriptRequests = 6;
     final stream = (await preload())!;
@@ -237,7 +297,7 @@ void main() {
   test(
     'a preview advances to the enabled, selected backup on the same platform',
     () async {
-      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      media['A'] = mp3Fixture(frames: 250, timing: true);
       final stream = (await preload())!;
       expect(stream.sourceId, ids['B']);
       expect(attempts, ['tx/A/128k', 'tx/B/128k']);
@@ -311,7 +371,7 @@ void main() {
         tag >> 7 & 127,
         tag & 127,
         ...Uint8List(tag),
-        ...mp3Fixture(id3: false).sublist(0, 417 * 250),
+        ...mp3Fixture(id3: false, frames: 250, timing: true),
       ]);
       final stream = (await preload())!;
       expect(stream.sourceId, ids['B']);
@@ -332,7 +392,7 @@ void main() {
   test(
     'does not cross the real foreground QQ boundary to preload a later script',
     () async {
-      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      media['A'] = mp3Fixture(frames: 250, timing: true);
       await expectLater(
         preload(backups: ['qq', ids['B']!]),
         throwsA(isA<LxAudioCheckFailure>()),
@@ -496,7 +556,7 @@ void main() {
     expect(qq.calls, isEmpty);
   });
   test('one selected script advances after a preview without enrolling other scripts', () async {
-    media['A'] = mp3Fixture().sublist(0, 417 * 250);
+    media['A'] = mp3Fixture(frames: 250, timing: true);
     media['A-kw'] = mp3Fixture();
     addresses['kw/A'] = 'A-kw';
     final stream = await playOne() as ControlledOnlineStream;
@@ -520,7 +580,7 @@ void main() {
   test(
     'a fixed platform rejects the preview without trying another platform',
     () async {
-      media['A'] = mp3Fixture().sublist(0, 417 * 250);
+      media['A'] = mp3Fixture(frames: 250, timing: true);
       expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
       await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
       expect(attempts, ['tx/A/128k']);

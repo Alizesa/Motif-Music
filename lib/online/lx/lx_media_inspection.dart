@@ -27,6 +27,8 @@ enum LxMediaProbeStage {
 
 enum LxMediaSignature { riff, flac, ogg, adtsSync, mpegSync, other }
 
+enum Mp3TimingMethod { header, countedFrames, sampledCbr }
+
 enum Mp3TimingHeader { xing, info, vbri }
 
 enum Mp3TimingIssue {
@@ -50,6 +52,7 @@ final class LxMediaInspection {
   int? contentLength, rangeStart, rangeEnd, rangeTotal;
   int probeBytes = 0;
   int? audioOffset, declaredFrames, declaredBytes;
+  Mp3TimingMethod? timingMethod;
   Mp3TimingHeader? timingHeader;
   Mp3TimingIssue? timingIssue;
   DiagnosticMedium? measuredMedium;

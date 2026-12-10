@@ -1,3 +1,5 @@
+import '../../diagnostics/diagnostic_recorder.dart' show DiagnosticSource;
+
 import 'dart:math' as math;
 
 import '../domain/online_error.dart';
@@ -10,13 +12,23 @@ final class LxAudioCheck {
   const LxAudioCheck(
     this.expectedMs, {
     this.downloadQuality,
+    this.playbackQuality,
     this.expectedCodec,
     this.inspection,
   });
   final int? expectedMs;
-  final OnlineQuality? downloadQuality;
+  final OnlineQuality? downloadQuality, playbackQuality;
   final String? expectedCodec;
   final LxMediaInspection? inspection;
+
+  bool durationMatches(double ms) {
+    final expected = expectedMs;
+    return expected != null &&
+        expected > 0 &&
+        ms.isFinite &&
+        ms > 0 &&
+        (ms - expected).abs() <= math.max(2000, expected * .02);
+  }
 
   void verify(
     String codec,
@@ -36,12 +48,12 @@ final class LxAudioCheck {
         durationMs <= 0) {
       throw const LxAudioCheckFailure(LxAudioCheckIssue.unknownDuration);
     }
-    if ((durationMs - expected).abs() > math.max(2000, expected * .02)) {
+    if (!durationMatches(durationMs)) {
       throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongDuration);
     }
     final highRes = (depth ?? 0) > 16 || (rate ?? 0) > 48000;
     final knownFlac = codec == 'flac' && (depth ?? 0) > 0 && (rate ?? 0) > 0;
-    final matches = switch (downloadQuality) {
+    final matches = switch (downloadQuality ?? playbackQuality) {
       null => true,
       OnlineQuality.standard =>
         codec == 'mp3' && bitRate != null && bitRate > 0 && bitRate <= 160000,
@@ -71,7 +83,7 @@ enum LxAudioCheckIssue {
 }
 
 final class LxAudioCheckFailure extends OnlineException {
-  const LxAudioCheckFailure(this.issue)
+  const LxAudioCheckFailure(this.issue, {this.failedSource})
     : super(
         issue == LxAudioCheckIssue.missingTrackDuration
             ? OnlineErrorKind.operationRejected
@@ -85,16 +97,31 @@ final class LxAudioCheckFailure extends OnlineException {
     : this(LxAudioCheckIssue.missingTrackDuration);
 
   final LxAudioCheckIssue issue;
+  final DiagnosticSource? failedSource;
+  bool get provesBadMedia => switch (issue) {
+    LxAudioCheckIssue.wrongDuration ||
+    LxAudioCheckIssue.wrongQuality ||
+    LxAudioCheckIssue.wrongCodec ||
+    LxAudioCheckIssue.incompleteFlac => true,
+    _ => false,
+  };
 
   @override
-  String toString() => switch (issue) {
-    LxAudioCheckIssue.missingTrackDuration => '缺少原曲时长，无法核实候选音频。',
-    LxAudioCheckIssue.unknownDuration => '无法核实音频时长。',
-    LxAudioCheckIssue.unknownVbrDuration => '无法核实变码率音频时长。',
-    LxAudioCheckIssue.wrongDuration => '音频时长与原曲不符，可能是试听片段或其他版本。',
-    LxAudioCheckIssue.unprovenFlacEnd => '无法在限定的探测范围内核实无损音频末帧。',
-    LxAudioCheckIssue.incompleteFlac => '无损音频的帧与声明的长度不符，可能已截断或损坏。',
-    LxAudioCheckIssue.wrongCodec => '实际音频格式与请求的音质不符。',
-    LxAudioCheckIssue.wrongQuality => '实际音频与所选下载音质不符。',
-  };
+  String toString() {
+    final message = switch (issue) {
+      LxAudioCheckIssue.missingTrackDuration => '缺少原曲时长，无法核实候选音频。',
+      LxAudioCheckIssue.unknownDuration => '无法核实音频时长。',
+      LxAudioCheckIssue.unknownVbrDuration => '无法核实变码率音频时长。',
+      LxAudioCheckIssue.wrongDuration => '音频时长与原曲不符，可能是试听片段或其他版本。',
+      LxAudioCheckIssue.unprovenFlacEnd => '无法在限定的探测范围内核实无损音频末帧。',
+      LxAudioCheckIssue.incompleteFlac => '无损音频的帧与声明的长度不符，可能已截断或损坏。',
+      LxAudioCheckIssue.wrongCodec => '实际音频格式与请求的音质不符。',
+      LxAudioCheckIssue.wrongQuality => '实际音频规格与所选音质不符。',
+    };
+    return switch (failedSource) {
+      DiagnosticSource.qq => 'QQ 音乐候选：$message 其他已选候选也未能提供合格音频。',
+      DiagnosticSource.lx => '自定义音源候选：$message 其他已选候选也未能提供合格音频。',
+      _ => message,
+    };
+  }
 }

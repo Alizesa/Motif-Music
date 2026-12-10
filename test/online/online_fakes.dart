@@ -113,7 +113,8 @@ QqHttpResponse moduleResponse(Object data, {int code = 0}) => jsonResponse({
 });
 
 // Three-minute CBR audio for ticket-contract and home playback tests. No CDN traffic.
-final _catalogMp3 = mp3Fixture(frames: 6900);
+final _catalogMp3 = mp3Fixture(frames: 6900, timing: true);
+final _catalogHighMp3 = mp3Fixture(frames: 6900, kbps: 320, timing: true);
 
 QqMusicClient testClient(FakeQqTransport transport, TestClock clock) =>
     QqMusicClient(
@@ -121,7 +122,9 @@ QqMusicClient testClient(FakeQqTransport transport, TestClock clock) =>
       coordinator: clock.coordinator(),
       now: clock.now,
       guid: '1234567890',
-      mediaOpen: (_, _, work) => (EncodedFixtureTransport(
-        _catalogMp3,
+      mediaOpen: (uri, _, work) => (EncodedFixtureTransport(
+        uri.pathSegments.last.startsWith('M800')
+            ? _catalogHighMp3
+            : _catalogMp3,
       )..ranges = false).open(0, null, work),
     );

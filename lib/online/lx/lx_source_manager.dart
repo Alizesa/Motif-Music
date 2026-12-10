@@ -586,6 +586,9 @@ final class _ManagedLxSource implements LxPreloadSource {
     required bool useMediaChecks,
     required LxPreloadBudget? preloadBudget,
   }) async {
+    if (preloadBudget != null && !preloadBudget.reserveMediaCandidate()) {
+      throw const LxPreloadLimit();
+    }
     final probe = PcmCancellation();
     final unlink = selection.listen(probe.cancel);
     var accepted = false;

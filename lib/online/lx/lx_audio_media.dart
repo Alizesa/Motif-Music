@@ -11,6 +11,9 @@ import 'lx_media_inspection.dart';
 import 'lx_media_type.dart';
 import 'lx_preload_budget.dart';
 
+part 'lx_mp3_duration.dart';
+part 'lx_segmented_media.dart';
+
 const _maximumMediaBytes = 512 * 1024 * 1024;
 const _flacEndBudget = 32 * 1024;
 const _flacEndTimeout = Duration(seconds: 3);
@@ -25,10 +28,12 @@ Future<ControlledAudioInput> openLxAudio(
   FixtureRangeTransport transport,
   PcmCancellation cancellation, {
   bool sequential = false,
+  bool keepCountedMp3 = false,
   LxPreloadBudget? preload,
   LxAudioCheck? check,
 }) async {
   final inspection = check?.inspection;
+  if (!sequential) transport = _SegmentedTransport(transport, inspection);
   final first = await cancellation.until(
     transport.open(0, null, cancellation),
     discard: (late) => late.body.close(),
@@ -198,6 +203,8 @@ Future<ControlledAudioInput> openLxAudio(
               firstFrame,
               next,
               envelope.size - dataOffset,
+              transport,
+              sequential || !seekable ? null : envelope.tag,
             );
       header = Uint8List(0);
     }
@@ -216,6 +223,14 @@ Future<ControlledAudioInput> openLxAudio(
           )
         : const <int>[];
     cancellation.check();
+    // Counting a complete response already paid for these bytes. QQ can
+    // seek in the verified copy instead of opening an unbound CDN URL again.
+    final complete =
+        keepCountedMp3 &&
+        !sequential &&
+        format == ControlledAudioFormat.mp3 &&
+        audio.length == envelope.size - dataOffset;
+    if (complete) first.body.close();
     return _EncodedAudio(
       transport,
       format,
@@ -223,12 +238,20 @@ Future<ControlledAudioInput> openLxAudio(
       dataOffset,
       header,
       envelope.tag,
-      seekable,
+      complete || seekable,
       completion,
-      _PrefixRead(
-        Uint8List.fromList([...header, ...audio, ...extra]),
-        first.body,
-      ),
+      complete
+          ? null
+          : _PrefixRead(
+              header.isEmpty && extra.isEmpty
+                  ? audio
+                  : (Uint8List(header.length + audio.length + extra.length)
+                      ..setAll(0, header)
+                      ..setAll(header.length, audio)
+                      ..setAll(header.length + audio.length, extra)),
+              first.body,
+            ),
+      complete ? audio : null,
     );
   } catch (_) {
     first.body.close();
@@ -398,8 +421,8 @@ final class _Mp3Frame {
 }
 
 /// Inspect consecutive frames of the same representation. Xing/Info or VBRI
-/// supplies the sample count for VBR. Without a count, only use a bounded CBR
-/// estimate when the sampled frame rates agree; do not infer duration from QQ.
+/// supplies the sample count for VBR. Without it, count bounded whole media
+/// or corroborate CBR with same-representation middle and terminal frames.
 Future<Uint8List> _checkMp3(
   LxAudioCheck check,
   _Probe probe,
@@ -407,6 +430,8 @@ Future<Uint8List> _checkMp3(
   _Mp3Frame first,
   _Mp3Frame next,
   int audioBytes,
+  FixtureRangeTransport transport,
+  String? validator,
 ) async {
   final data = ByteData.sublistView(prefix, 0, first.size);
   final mono = prefix[3] >> 6 == 3;
@@ -493,20 +518,31 @@ Future<Uint8List> _checkMp3(
       invalid(Mp3TimingIssue.countSizeMismatch);
     }
   }
-  if (frames == null && !constant) {
-    throw const LxAudioCheckFailure(LxAudioCheckIssue.unknownVbrDuration);
-  }
   final payload = includesId3 ? audioBytes : (declaredBytes ?? audioBytes);
   if (payload < parts.length + next.size - 4) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
-  final ms = frames == null
-      ? (payload - (tag == null ? 0 : first.size)) * 8 / audioFrame.kbps
-      : frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
-  final bps = frames == null ? audioFrame.kbps * 1000.0 : payload * 8000 / ms;
-  if (frames != null && bps < (first.version == 3 ? 32000 : 8000) * .98) {
+  if (frames == null) {
+    return _withoutCount(
+      check,
+      probe,
+      transport,
+      validator,
+      parts.takeBytes(),
+      id3Bytes,
+      audioBytes,
+      first,
+      audioFrame,
+      tag == null ? 0 : first.size,
+      constant,
+    );
+  }
+  final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
+  final bps = payload * 8000 / ms;
+  if (bps < (first.version == 3 ? 32000 : 8000) * .98) {
     invalid(Mp3TimingIssue.frameDensity);
   }
+  probe.inspection?.timingMethod = Mp3TimingMethod.header;
   check.verify('mp3', ms, bitRate: bps);
   return parts.takeBytes();
 }
@@ -609,6 +645,7 @@ final class _EncodedAudio
     this.seekable,
     this._completion,
     this._initial,
+    this._complete,
   );
   final FixtureRangeTransport _transport;
   @override
@@ -624,6 +661,7 @@ final class _EncodedAudio
   final _closing = PcmCancellation();
   final _readers = <_AudioRead>{};
   ControlledPcmRead? _initial;
+  Uint8List? _complete;
   @override
   int get size => _remoteSize - _dataOffset + _header.length;
 
@@ -641,7 +679,9 @@ final class _EncodedAudio
     ControlledPcmRead? reader;
     var attached = false;
     try {
-      if (offset == 0 && _initial != null) {
+      if (_complete case final bytes?) {
+        reader = _PrefixRead(Uint8List.sublistView(bytes, offset), null);
+      } else if (offset == 0 && _initial != null) {
         reader = _initial;
         _initial = null;
       } else {
@@ -692,6 +732,7 @@ final class _EncodedAudio
   void close() {
     if (_closing.cancelled) return;
     _closing.cancel();
+    _complete = null;
     _initial?.close();
     _initial = null;
     for (final reader in _readers.toList()) {
@@ -755,6 +796,12 @@ final class _Probe {
   Future<Uint8List> read(int count) async {
     _checkBudget(count);
     final result = Uint8List(count);
+    await readInto(result, 0, count);
+    return result;
+  }
+
+  Future<void> readInto(Uint8List result, int start, int count) async {
+    _checkBudget(count);
     var done = 0;
     while (done < count) {
       final limit = (count - done).clamp(1, 32 * 1024);
@@ -768,12 +815,11 @@ final class _Probe {
       if (budget?.reserveMedia(chunk.length) == false) {
         throw const LxPreloadLimit();
       }
-      result.setRange(done, done + chunk.length, chunk);
+      result.setRange(start + done, start + done + chunk.length, chunk);
       done += chunk.length;
       offset += chunk.length;
       inspection?.probeBytes = offset;
     }
-    return result;
   }
 
   Future<void> skip(int count) async {
@@ -798,12 +844,12 @@ final class _Probe {
 final class _PrefixRead implements ControlledPcmRead {
   _PrefixRead(this._prefix, this._body);
   Uint8List _prefix;
-  final ControlledPcmRead _body;
+  final ControlledPcmRead? _body;
   bool _closed = false;
   @override
   Future<Uint8List> read(int maximum) async {
     if (_closed) throw const PcmCancelled();
-    if (_prefix.isEmpty) return _body.read(maximum);
+    if (_prefix.isEmpty) return await _body?.read(maximum) ?? Uint8List(0);
     final count = maximum.clamp(1, _prefix.length);
     final result = Uint8List.sublistView(_prefix, 0, count);
     _prefix = Uint8List.sublistView(_prefix, count);
@@ -814,7 +860,7 @@ final class _PrefixRead implements ControlledPcmRead {
   void close() {
     _closed = true;
     _prefix = Uint8List(0);
-    _body.close();
+    _body?.close();
   }
 }
 

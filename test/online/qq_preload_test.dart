@@ -51,7 +51,7 @@ void main() {
     public = FakeQqTransport()..reply = (_) async => moduleResponse(ticket());
     signed = FakeQqAccountTransport()
       ..reply = (req) async => accountModuleResponse(req, ticket());
-    media = EncodedFixtureTransport(mp3Fixture());
+    media = EncodedFixtureTransport(mp3Fixture(timing: true));
     mediaHeaders = [];
   });
   tearDown(() async {
@@ -164,7 +164,13 @@ void main() {
             PcmCancellation(),
             trace: recorder.begin(DiagnosticOperation.playback),
           ),
-          throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+          throwsA(
+            kind(
+              reason == 'range'
+                  ? OnlineErrorKind.malformedResponse
+                  : OnlineErrorKind.unsupportedFormat,
+            ),
+          ),
         );
         final event = mediaFailure(recorder);
         expect(event['stage'], step);
@@ -229,35 +235,38 @@ void main() {
       },
     );
   }
-  test('a cached definitive QQ refusal is distinct from a new MP3 timing rejection', () async {
-    final recorder = DiagnosticRecorder()..setEnabled(true);
-    addTearDown(recorder.dispose);
-    final source = await open();
-    media = EncodedFixtureTransport(
-      mp3Fixture(id3: false).sublist(0, 417 * 150),
-    );
-    for (final cached in [false, true]) {
-      await expectLater(
-        source.resolveCancellable(
-          track,
-          OnlineQuality.standard,
-          PcmCancellation(),
-          trace: recorder.begin(DiagnosticOperation.playback),
-        ),
-        throwsA(isA<LxAudioCheckFailure>()),
+  test(
+    'a ticket cache hit still measures the actual representation again',
+    () async {
+      final recorder = DiagnosticRecorder()..setEnabled(true);
+      addTearDown(recorder.dispose);
+      final source = await open();
+      media = EncodedFixtureTransport(
+        mp3Fixture(id3: false).sublist(0, 417 * 150),
       );
-      final event = mediaFailure(recorder);
-      expect(event['cached'], cached);
-      expect(event['stage'], cached ? 'cachedRejection' : 'mp3Timing');
-      expect(event['reason'], 'wrongDuration');
-      expect(event['signedTicket'], isFalse);
-      if (!cached) {
-        expect(event['medium'], 'mp3');
-        expect(event['measuredMs'], isA<int>());
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await expectLater(
+          source.resolveCancellable(
+            track,
+            OnlineQuality.standard,
+            PcmCancellation(),
+            trace: recorder.begin(DiagnosticOperation.playback),
+          ),
+          throwsA(isA<LxAudioCheckFailure>()),
+        );
+        final event = mediaFailure(recorder);
+        expect(event['cached'], false);
+        expect(event['stage'], 'mp3Timing');
+        expect(event['reason'], 'wrongDuration');
+        expect(event['signedTicket'], isFalse);
+        {
+          expect(event['medium'], 'mp3');
+          expect(event['measuredMs'], isA<int>());
+        }
       }
-    }
-    expect(media.opens, hasLength(1));
-  });
+      expect(media.opens, hasLength(2));
+    },
+  );
   test('paused export preserves the two different failures of one signed high-quality playback', () async {
     final recorder = DiagnosticRecorder()..setEnabled(true);
     addTearDown(recorder.dispose);
@@ -420,7 +429,10 @@ void main() {
       0,
       PcmCancellation(),
     );
-    expect(await reader.read(4096), mp3Fixture(id3: false).sublist(0, 4096));
+    expect(
+      await reader.read(4096),
+      mp3Fixture(id3: false, timing: true).sublist(0, 4096),
+    );
     expect(media.opens, hasLength(1));
     reader.close();
     result.input.close();
@@ -496,16 +508,7 @@ void main() {
         media = EncodedFixtureTransport(
           mp3Fixture(id3: false).sublist(0, 417 * 150),
         );
-        await expectLater(
-          warm(source),
-          throwsA(
-            isA<LxAudioCheckFailure>().having(
-              (e) => e.issue,
-              'reason',
-              LxAudioCheckIssue.wrongDuration,
-            ),
-          ),
-        );
+        await expectLater(warm(source), throwsA(isA<LxPreloadLimit>()));
         final result = await registry.resolve(
           track,
           OnlineQuality.standard,
@@ -515,10 +518,11 @@ void main() {
         expect(backup.calls, hasLength(1));
         expect(
           media.opens,
-          hasLength(1),
-          reason: 'same definitive failure within ticket lifetime',
+          hasLength(2),
+          reason:
+              'foreground revalidates instead of inheriting an idle rejection',
         );
-        expect(media.readers.single.closed, isTrue);
+        expect(media.readers.every((r) => r.closed), isTrue);
       },
     );
   }
@@ -549,7 +553,8 @@ void main() {
         ),
         throwsA(kind(OnlineErrorKind.unsupportedFormat)),
       );
-      expect(media.readers.single.closed, isTrue);
+      expect(media.readers, hasLength(2));
+      expect(media.readers.every((r) => r.closed), isTrue);
     },
   );
   test(
@@ -582,13 +587,18 @@ void main() {
       source.resolve(track, OnlineQuality.standard),
       throwsA(isA<LxAudioCheckFailure>()),
     );
-    media = EncodedFixtureTransport(mp3Fixture());
+    media = EncodedFixtureTransport(mp3Fixture(timing: true));
     clock.advance(const Duration(seconds: 31));
     final result = await source.resolve(
       track,
       OnlineQuality.standard,
     ) as ControlledOnlineStream;
-    expect(public.requests, hasLength(2));
+    expect(
+      public.requests.where(
+        (r) => (r.jsonBody!['req_1'] as Map)['method'] == 'UrlGetVkey',
+      ),
+      hasLength(2),
+    );
     expect(media.opens, hasLength(1));
     result.input.close();
   });

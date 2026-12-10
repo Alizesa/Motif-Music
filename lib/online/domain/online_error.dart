@@ -30,6 +30,9 @@ class OnlineException implements Exception {
   final OnlineErrorKind kind;
   final DateTime? retryAt;
 
+  /// Soft per-ticket misses may change immediately; protective cooldowns are separate.
+  bool get cacheFailure => true;
+
   OnlineException withRetryAt(DateTime value) =>
       OnlineException(kind, retryAt: value);
 

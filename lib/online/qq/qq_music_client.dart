@@ -34,6 +34,8 @@ import 'qq_response_parser.dart';
 import 'qq_rpc_error.dart';
 import 'qq_track.dart';
 
+part 'qq_media_candidate.dart';
+
 /// QQ catalog and playback, with signed operations delegated to the account
 /// API. The public transport never receives account cookies.
 class QqMusicClient
@@ -63,12 +65,6 @@ class QqMusicClient
   final LxMediaOpen? mediaOpen;
   final _lifetime = PcmCancellation();
   int _nextStreamId = 0;
-  // Only definitive failures for this exact ticket, track, session and tier.
-  final _rejected =
-      <
-        (int?, String, OnlineQuality, int, Uri),
-        (DateTime, LxAudioCheckFailure)
-      >{};
   bool _closed = false;
   @override
   String get sourceId => 'qq';
@@ -269,7 +265,7 @@ class QqMusicClient
     }
   }
 
-  Future<Uri> _publicPlayback(
+  Future<List<Uri>> _publicPlayback(
     QqTrack track,
     OnlineQuality quality, {
     PcmCancellation? speculative,
@@ -291,11 +287,7 @@ class QqMusicClient
         mobile: true,
         cancellation: speculative,
       );
-      final selected = qqPlaybackUri(data, track, quality);
-      if (selected == null) {
-        throw const OnlineException(OnlineErrorKind.unavailable);
-      }
-      return selected;
+      return qqPlaybackCandidates(data, track, quality);
     },
   );
 
@@ -322,7 +314,7 @@ class QqMusicClient
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);
     final speculative = budget != null;
     if (speculative &&
-        ((track.durationMs ?? 0) <= 0 || !budget.reserveScriptRequest())) {
+        ((track.durationMs ?? 0) <= 0 || track.mediaMid == null)) {
       throw const OnlineException(OnlineErrorKind.operationRejected);
     }
     final account = accountApi;
@@ -376,180 +368,230 @@ class QqMusicClient
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
       final initial = sessions?.snapshot;
-      final Uri ticket;
-      if (initial?.credential == null) {
-        watch(initial);
-        ticket = await work.until(
-          _publicPlayback(
-            track,
-            quality,
-            speculative: speculative ? work : null,
-          ),
-        );
-      } else {
-        if (speculative) watch(initial);
-        final result = await work.until(
-          account!.playbackTicket(
-            track,
-            quality,
-            speculative: speculative ? work : null,
-          ),
-        );
-        if (result.session.credential?.accountId !=
-            initial!.credential!.accountId) {
-          throw const OnlineException(OnlineErrorKind.sessionChanged);
+      if (initial?.credential != null && account!.monitorMembership) {
+        if (!speculative) {
+          await work.until(account.refreshMembership());
+          if (!sessions!.isCurrent(initial!)) {
+            throw const OnlineException(OnlineErrorKind.sessionChanged);
+          }
+        } else if (account.membership == null &&
+            quality != OnlineQuality.standard) {
+          throw const LxPreloadLimit();
         }
-        // An explicit foreground renewal may advance the epoch.
-        if (!speculative) watch(result.session);
-        ticket = result.uri;
       }
-      check();
-      timeout = Timer(const Duration(seconds: 15), work.cancel);
-      var ms = track.durationMs ?? 0;
-      if (ms <= 0) {
-        final detail = await work.until(
-          publicDetail(track.mid, songType: track.songType),
-        );
-        if (detail.mid != track.mid ||
-            detail.songType != track.songType ||
-            (track.songId != null &&
-                detail.songId != null &&
-                detail.songId != track.songId)) {
-          throw const LxAudioCheckFailure.missingTrackDuration();
+      final membershipLimited = account?.membership == false;
+      final requestedQuality = quality;
+      quality = account?.officialQuality(quality) ?? quality;
+      final original = track;
+      var checkedDetail = false;
+      Future<QqTrack?> exactDetail() async {
+        checkedDetail = true;
+        try {
+          final extra = await work.until(
+            publicDetail(
+              original.mid,
+              songType: original.songType,
+            ).timeout(const Duration(seconds: 5)),
+          );
+          check();
+          return original.matchesDetail(extra) ? extra : null;
+        } on TimeoutException {
+          return null;
+        } on OnlineException catch (e) {
+          if (e.kind != OnlineErrorKind.transport &&
+              e.kind != OnlineErrorKind.malformedResponse &&
+              e.kind != OnlineErrorKind.unavailable) {
+            rethrow;
+          }
+          return null;
         }
-        ms = detail.durationMs ?? 0;
-        if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
-      }
-      check();
-      final expectedCodec = switch (quality) {
-        OnlineQuality.standard || OnlineQuality.high => 'mp3',
-        _ => 'flac',
-      };
-      final inspection = trace?.active == true ? LxMediaInspection() : null;
-      void recordMediaFailure(Object error, {bool cached = false}) {
-        if (trace == null ||
-            !trace.active ||
-            inspection == null ||
-            work.cancelled) {
-          return;
-        }
-        trace.record(DiagnosticEvent.qqMediaFailure, {
-          DiagnosticField.stage: inspection.stage,
-          DiagnosticField.quality: quality,
-          DiagnosticField.expectedMedium: expectedCodec == 'mp3'
-              ? DiagnosticMedium.mp3
-              : DiagnosticMedium.flac,
-          DiagnosticField.durationMs: ms,
-          DiagnosticField.measuredMs: inspection.measuredMs,
-          DiagnosticField.medium: inspection.measuredMedium,
-          DiagnosticField.signedTicket: initial?.credential != null,
-          DiagnosticField.cached: cached,
-          DiagnosticField.contentType: inspection.contentType,
-          DiagnosticField.contentLength: inspection.contentLength,
-          DiagnosticField.rangeStart: inspection.rangeStart,
-          DiagnosticField.rangeEnd: inspection.rangeEnd,
-          DiagnosticField.rangeTotal: inspection.rangeTotal,
-          DiagnosticField.signature: inspection.signature,
-          DiagnosticField.probeBytes: inspection.probeBytes,
-          DiagnosticField.audioOffset: inspection.audioOffset,
-          DiagnosticField.timingHeader: inspection.timingHeader,
-          DiagnosticField.timingIssue: inspection.timingIssue,
-          DiagnosticField.declaredFrames: inspection.declaredFrames,
-          DiagnosticField.declaredBytes: inspection.declaredBytes,
-          DiagnosticField.readError: inspection.readIssue,
-          ...diagnosticFailure(error),
-        });
       }
 
-      final key = (session?.epoch, track.identity, quality, ms, ticket);
-      _rejected.removeWhere((_, v) => !v.$1.isAfter(_now()));
-      if (_rejected[key] case final previous?) {
-        inspection?.stage = LxMediaProbeStage.cachedRejection;
-        recordMediaFailure(previous.$2, cached: true);
-        throw previous.$2;
+      if (!speculative &&
+          (track.mediaMid == null || (track.durationMs ?? 0) <= 0)) {
+        final extra = await exactDetail();
+        if (extra != null) track = track.withDetail(extra);
       }
-      final media = LxMediaTransport(
-        ticket,
-        owner,
-        open: mediaOpen,
-        trace: trace,
-        source: DiagnosticSource.qq,
-      );
-      try {
-        input = await work.until<ControlledAudioInput>(
-          openLxAudio(
-            media,
-            work,
-            check: LxAudioCheck(
-              ms,
-              expectedCodec: expectedCodec,
-              inspection: inspection,
-            ),
-            preload: budget,
-          ),
-          discard: (late) => late.close(),
-        );
-      } on LxAudioCheckFailure catch (e) {
+      if (initial != null && !sessions!.isCurrent(initial)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+      var ms = track.durationMs ?? 0;
+      if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
+      final seen = <(Uri, int)>{};
+      OnlineException? failure;
+      var attempted = 0;
+      for (final web in [false, if (initial?.credential != null) true]) {
         check();
-        recordMediaFailure(e);
-        if (const {
-          LxAudioCheckIssue.wrongDuration,
-          LxAudioCheckIssue.wrongCodec,
-          LxAudioCheckIssue.incompleteFlac,
-        }.contains(e.issue)) {
-          if (_rejected.length >= 64) _rejected.remove(_rejected.keys.first);
-          _rejected[key] = (_now().add(const Duration(seconds: 30)), e);
-          rethrow;
+        if (budget != null && !budget.reserveScriptRequest()) {
+          throw const LxPreloadLimit();
         }
-        if (speculative) {
-          throw const OnlineException(OnlineErrorKind.operationRejected);
+        late List<Uri> urls;
+        try {
+          if (initial?.credential == null) {
+            watch(initial);
+            urls = await work.until(
+              _publicPlayback(
+                track,
+                quality,
+                speculative: speculative ? work : null,
+              ),
+            );
+          } else {
+            if (speculative) watch(initial);
+            final result = await work.until(
+              account!.playbackTicket(
+                track,
+                quality,
+                web: web,
+                observer: work,
+                speculative: speculative ? work : null,
+              ),
+            );
+            if (result.session.credential?.accountId !=
+                initial!.credential!.accountId) {
+              throw const OnlineException(OnlineErrorKind.sessionChanged);
+            }
+            if (!speculative) watch(result.session);
+            urls = result.candidates;
+          }
+        } on QqTicketFailure catch (e) {
+          trace?.record(DiagnosticEvent.qqTicketFailure, {
+            DiagnosticField.reason: e.issue,
+            DiagnosticField.quality: quality,
+            DiagnosticField.ticketChannel: web
+                ? QqTicketChannel.web
+                : QqTicketChannel.app,
+            DiagnosticField.signedTicket: initial?.credential != null,
+          });
+          if (e.issue == QqTicketIssue.invalidRow) rethrow;
+          failure ??= e;
+          continue;
         }
-        rethrow;
-      } on FixtureMediaException catch (e) {
-        recordMediaFailure(e);
-        if (e.kind == FixtureMediaFailure.denied) {
-          throw const OnlineException(OnlineErrorKind.rejected);
+        check();
+        timeout ??= Timer(const Duration(seconds: 15), work.cancel);
+        // A public detail can correct stale list timing once, never use a media
+        // measurement as the expected duration. Retry only for this recording.
+        var revisit = false;
+        do {
+          revisit = false;
+          var durationMismatch = false;
+          for (final (index, ticket) in urls.indexed) {
+            check();
+            if (!seen.add((ticket, ms))) continue;
+            if (++attempted > 8 ||
+                (budget != null && !budget.reserveMediaCandidate())) {
+              if (speculative) throw const LxPreloadLimit();
+              throw failure ??
+                  const OnlineException(OnlineErrorKind.unavailable);
+            }
+            final candidate = _QqMediaCandidate(
+              ticket,
+              owner,
+              mediaOpen,
+              work: work,
+              quality: quality,
+              ms: ms,
+              signed: initial?.credential != null,
+              channel: web ? QqTicketChannel.web : QqTicketChannel.app,
+              attempt: index + 1,
+              candidates: urls.length,
+              trace: trace,
+              budget: budget,
+            );
+            try {
+              input = await candidate.open();
+            } on FixtureMediaException catch (e) {
+              candidate.report(e);
+              if (e.kind == FixtureMediaFailure.denied) {
+                throw const OnlineException(OnlineErrorKind.rejected);
+              }
+              if (speculative) {
+                throw const OnlineException(OnlineErrorKind.operationRejected);
+              }
+              failure = OnlineException(
+                e.kind == FixtureMediaFailure.range
+                    ? OnlineErrorKind.malformedResponse
+                    : OnlineErrorKind.unsupportedFormat,
+              );
+              continue;
+            } on OnlineException catch (e) {
+              check();
+              candidate.report(e);
+              if (!canTryNextSource(e)) rethrow;
+              if (speculative &&
+                  !(e is LxAudioCheckFailure
+                      ? e.provesBadMedia
+                      : e.kind == OnlineErrorKind.unavailable)) {
+                throw const LxPreloadLimit();
+              }
+              if (e is LxAudioCheckFailure &&
+                  e.issue == LxAudioCheckIssue.wrongDuration) {
+                durationMismatch = true;
+              }
+              failure = e;
+              continue;
+            }
+            check();
+            if (!speculative &&
+                input is ControlledEncodedInput &&
+                !input.seekable) {
+              // Preserve the native QQ seek path only AFTER a successful media check,
+              // using the inspected final CDN, not the original redirector.
+              return OnlineStream(
+                uri: candidate.transport.resolvedMediaUri!,
+                sourceId: sourceId,
+                requestedQuality: requestedQuality,
+                effectiveQuality: quality,
+                accountStandardOnly: membershipLimited,
+              );
+            }
+            final owned = bindControlledAudioLease(input, release);
+            if (owned == null) {
+              const error = OnlineException(OnlineErrorKind.unsupportedFormat);
+              candidate.inspection?.stage = LxMediaProbeStage.streamBinding;
+              candidate.report(error);
+              throw error;
+            }
+            accepted = true;
+            return ControlledOnlineStream(
+              uri: Uri(
+                scheme: 'motif-controlled',
+                path: 'qq/${++_nextStreamId}',
+              ),
+              sourceId: sourceId,
+              requestedQuality: requestedQuality,
+              effectiveQuality: quality,
+              accountStandardOnly: membershipLimited,
+              input: owned,
+              requireSeekable: speculative,
+              owner: owner,
+            );
+          }
+          if (!checkedDetail && durationMismatch) {
+            if (speculative) throw const LxPreloadLimit();
+            final extra = await exactDetail();
+            final corrected = extra?.durationMs ?? 0;
+            if (extra != null &&
+                (extra.songType == track.songType ||
+                    (extra.mediaMid != null &&
+                        extra.mediaMid == track.mediaMid &&
+                        extra.songId != null &&
+                        extra.songId == track.songId)) &&
+                corrected > 0 &&
+                corrected != ms) {
+              ms = corrected;
+              revisit = true;
+            }
+          }
+        } while (revisit);
+        // Compatibility is a same-account, same-tier soft miss, not a way to
+        // retry an authorization refusal, network error, or unsupported body.
+        if (failure is! LxAudioCheckFailure &&
+            failure?.kind != OnlineErrorKind.unavailable) {
+          break;
         }
-        throw OnlineException(
-          speculative
-              ? OnlineErrorKind.operationRejected
-              : OnlineErrorKind.unsupportedFormat,
-        );
-      } on OnlineException catch (e) {
-        recordMediaFailure(e);
-        if (speculative &&
-            canTryNextSource(e) &&
-            e.kind != OnlineErrorKind.unavailable) {
-          throw const OnlineException(OnlineErrorKind.operationRejected);
-        }
-        rethrow;
       }
-      check();
-      if (!speculative && input is ControlledEncodedInput && !input.seekable) {
-        // Preserve the native QQ seek path only AFTER a successful media check,
-        // using the inspected final CDN, not the original redirector.
-        return OnlineStream(
-          uri: media.resolvedMediaUri!,
-          sourceId: sourceId,
-          requestedQuality: quality,
-        );
-      }
-      final owned = bindControlledAudioLease(input, release);
-      if (owned == null) {
-        const error = OnlineException(OnlineErrorKind.unsupportedFormat);
-        inspection?.stage = LxMediaProbeStage.streamBinding;
-        recordMediaFailure(error);
-        throw error;
-      }
-      accepted = true;
-      return ControlledOnlineStream(
-        uri: Uri(scheme: 'motif-controlled', path: 'qq/${++_nextStreamId}'),
-        sourceId: sourceId,
-        requestedQuality: quality,
-        input: owned,
-        requireSeekable: speculative,
-        owner: owner,
-      );
+      throw failure ?? const OnlineException(OnlineErrorKind.unavailable);
     } on PcmCancelled {
       cancellation.check();
       if (_closed) throw const OnlineException(OnlineErrorKind.closed);
@@ -595,6 +637,11 @@ class QqMusicClient
     final item = qqObject(root['req_1']);
     _checkCode(item);
     final data = qqObject(item['data']);
+    if (mobile) {
+      for (final field in ['code', 'subcode']) {
+        if (data.containsKey(field)) _checkCode(data, field: field);
+      }
+    }
     if (mobile && data['midurlinfo'] is List) {
       for (final row in (data['midurlinfo'] as List).take(10)) {
         if (row is Map && qqBlockingVkeyCodes.contains(qqInt(row['result']))) {
@@ -684,7 +731,6 @@ class QqMusicClient
     if (_closed) return;
     _closed = true;
     _lifetime.cancel();
-    _rejected.clear();
     _lyrics.clear();
     _coordinator.close();
     _transport.close();

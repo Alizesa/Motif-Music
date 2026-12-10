@@ -8,9 +8,16 @@ final class LxPreloadBudget {
   static const maxMediaBytes = 160 * 1024;
   int _scriptRequests = maxScriptRequests;
   int _mediaBytes = maxMediaBytes;
+  int _mediaCandidates = maxCandidates;
+  bool reserveMediaCandidate() {
+    if (_mediaCandidates == 0) return false;
+    _mediaCandidates--;
+    return true;
+  }
 
   int get mediaBytesLeft => _mediaBytes;
-  bool get canProbe => _scriptRequests > 0 && _mediaBytes >= 4;
+  bool get canProbe =>
+      _scriptRequests > 0 && _mediaCandidates > 0 && _mediaBytes >= 4;
 
   bool reserveScriptRequest() {
     if (_scriptRequests == 0) return false;

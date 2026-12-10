@@ -252,8 +252,12 @@ void main() {
       expect(first.reportedQuality, isNull);
       final params =
           (http.requests.single.jsonBody!['req_1'] as Map)['param'] as Map;
-      expect(params['filename'], ['M800media001.mp3']);
-      expect(params['songmid'], ['songMid001']);
+      expect(params['filename'], [
+        'M800media001.mp3',
+        'M800media001media001.mp3',
+      ]);
+      expect(params['songmid'], ['songMid001', 'songMid001']);
+      expect(params['songtype'], [0, 0]);
       expect(params['uin'], '0');
       expect(params['guid'], '1234567890');
       expect(params['platform'], '23');
@@ -329,7 +333,7 @@ void main() {
     addTearDown(api.close);
     await expectLater(
       api.resolve(parseQqTrack(songJson()), OnlineQuality.high),
-      throwsA(kind(OnlineErrorKind.unavailable)),
+      throwsA(kind(OnlineErrorKind.operationRejected)),
     );
     expect(http.requests.length, 1);
   });

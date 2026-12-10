@@ -164,7 +164,7 @@ void main() {
     },
   );
   test(
-    'mixed MPEG bitrates without duration metadata cannot be certified as CBR',
+    'a fully counted mixed-bitrate track does not need a CBR estimate',
     () async {
       final data = mp3Fixture(id3: false);
       final second = Uint8List(1044)..setAll(0, [255, 251, 224, 0]);
@@ -174,11 +174,16 @@ void main() {
         ...data,
       ]);
       final transport = EncodedFixtureTransport(bytes);
+      (await openLxAudio(
+        transport,
+        PcmCancellation(),
+        check: const LxAudioCheck(12000),
+      )).close();
       await expectLater(
         openLxAudio(
-          transport,
+          EncodedFixtureTransport(bytes),
           PcmCancellation(),
-          check: const LxAudioCheck(12000),
+          check: const LxAudioCheck(30000),
         ),
         throwsA(isA<LxAudioCheckFailure>()),
       );

@@ -48,7 +48,7 @@ int? qqInt(Object? value) => switch (value) {
 
 bool validQqMid(String value) => RegExp(r'^[a-zA-Z0-9]{1,64}$').hasMatch(value);
 
-QqTrack parseQqTrack(Object? value) {
+QqTrack parseQqTrack(Object? value, {bool detail = false}) {
   final item = qqObject(value);
   final mid =
       qqText(item['songmid']) ??
@@ -87,17 +87,31 @@ QqTrack parseQqTrack(Object? value) {
   final songId = qqInt(item['songid']) ?? qqInt(item['id']);
   final type = qqInt(item['type']) ?? qqInt(item['songtype']) ?? 0;
   final rawAlbumMid = qqText(item['albummid']) ?? qqText(album['mid']);
-  final rawMediaMid = qqText(file['media_mid']) ?? qqText(item['strMediaMid']);
+  final rawMediaMid = [
+    file['media_mid'],
+    file['mediaMid'],
+    item['strMediaMid'],
+    item['media_mid'],
+    item['mediaMid'],
+  ].map(qqText).whereType<String>().where(validQqMid).firstOrNull;
   final qualitySizes = <OnlineQuality, int>{};
   const fields = {
-    OnlineQuality.standard: ('size128', 'size_128mp3'),
-    OnlineQuality.high: ('size320', 'size_320mp3'),
-    OnlineQuality.lossless: ('sizeflac', 'size_flac'),
-    OnlineQuality.hiRes: ('sizehires', 'size_hires'),
+    OnlineQuality.standard: ['size_128mp3', 'size128mp3', 'size128'],
+    OnlineQuality.high: ['size_320mp3', 'size320mp3', 'size320'],
+    OnlineQuality.lossless: ['size_flac', 'sizeflac', 'sizeFlac'],
+    OnlineQuality.hiRes: ['size_hires', 'sizehires', 'sizeHires'],
   };
+  var listed = 0;
   for (final entry in fields.entries) {
-    final size = qqInt(file[entry.value.$2]) ?? qqInt(item[entry.value.$1]);
-    if (size != null && size > 0) qualitySizes[entry.key] = size;
+    final sizes = [
+      for (final field in entry.value) ...[
+        qqInt(file[field]),
+        qqInt(item[field]),
+      ],
+    ].whereType<int>();
+    if (sizes.any((v) => v >= 0)) listed++;
+    final size = sizes.where((v) => v > 0).firstOrNull;
+    if (size != null) qualitySizes[entry.key] = size;
   }
   return QqTrack(
     mid: mid,
@@ -114,6 +128,8 @@ QqTrack parseQqTrack(Object? value) {
         : null,
     durationMs: duration != null && duration > 0 ? duration * 1000 : null,
     songType: type < 0 ? 0 : type,
+    qualityCatalogKnown:
+        qualitySizes.isNotEmpty && (detail || listed == fields.length),
     qualitySizes: qualitySizes,
   );
 }
@@ -123,7 +139,7 @@ QqTrack parseQqSongDetail(
   required String expectedMid,
   int expectedSongId = 0,
 }) {
-  final track = parseQqTrack(data['track_info']);
+  final track = parseQqTrack(data['track_info'], detail: true);
   // The requested type is a hint. The detail endpoint can canonicalize it.
   if ((expectedMid.isEmpty && expectedSongId <= 0) ||
       (expectedMid.isNotEmpty && track.mid != expectedMid) ||

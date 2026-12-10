@@ -5,15 +5,27 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 
 // Self-generated silent MPEG-1 Layer III frames, with no third-party recording.
-Uint8List mp3Fixture({bool id3 = true, int frames = 460}) {
-  final result = BytesBuilder();
-  if (id3) {
-    result.add([73, 68, 51, 4, 0, 0, 0, 0, 0, 64, ...List.filled(64, 0)]);
+Uint8List mp3Fixture({
+  bool id3 = true,
+  int frames = 460,
+  int kbps = 128,
+  bool timing = false,
+}) {
+  assert(kbps == 128 || kbps == 320);
+  final offset = id3 ? 74 : 0, len = 144000 * kbps ~/ 44100;
+  final data = Uint8List(offset + frames * len);
+  if (id3) data.setAll(0, [73, 68, 51, 4, 0, 0, 0, 0, 0, 64]);
+  for (var p = offset; p < data.length; p += len) {
+    data.setAll(p, [255, 251, kbps == 128 ? 144 : 224, 0]);
   }
-  for (var frame = 0; frame < frames; frame++) {
-    result.add([255, 251, 144, 0, ...List.filled(413, 0)]);
+  if (timing) {
+    data.setAll(offset + 36, 'Info'.codeUnits);
+    ByteData.sublistView(data)
+      ..setUint32(offset + 40, 3)
+      ..setUint32(offset + 44, frames)
+      ..setUint32(offset + 48, frames * len);
   }
-  return result.takeBytes();
+  return data;
 }
 
 // Self-generated native FLAC, no third-party recordings. Three verbatim

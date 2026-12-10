@@ -65,7 +65,7 @@ void main() {
     expect(info.measuredMs, isNull);
     expect(wire.opens, hasLength(1));
   });
-  test('a metadata-only Info carrier may differ from the CBR audio, but variable audio without a count is still inconclusive', () async {
+  test('a metadata-only Info carrier may differ from the CBR audio, and short VBR audio can be counted exactly', () async {
     final carrier = Uint8List(1044)
       ..setAll(0, [255, 251, 224, 0])
       ..setAll(36, 'Info'.codeUnits);
@@ -81,17 +81,22 @@ void main() {
       PcmCancellation(),
       check: const LxAudioCheck(12000, downloadQuality: OnlineQuality.standard),
     )).close();
+    (await openLxAudio(
+      EncodedFixtureTransport(mixed),
+      PcmCancellation(),
+      check: const LxAudioCheck(12000),
+    )).close();
     await expectLater(
       openLxAudio(
         EncodedFixtureTransport(mixed),
         PcmCancellation(),
-        check: const LxAudioCheck(12000),
+        check: const LxAudioCheck(30000),
       ),
       throwsA(
         isA<LxAudioCheckFailure>().having(
           (e) => e.issue,
-          'issue',
-          LxAudioCheckIssue.unknownVbrDuration,
+          'reason',
+          LxAudioCheckIssue.wrongDuration,
         ),
       ),
     );

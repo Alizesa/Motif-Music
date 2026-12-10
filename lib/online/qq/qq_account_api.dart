@@ -14,6 +14,7 @@ import 'auth/qq_session_manager.dart';
 import 'qq_catalog_collection.dart';
 import 'qq_catalog_item.dart';
 import 'qq_home_models.dart';
+import 'qq_membership.dart';
 import 'qq_home_parser.dart';
 import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
@@ -32,6 +33,7 @@ class QqAccountApi {
     QqAccountTransport? transport,
     RequestCoordinator? coordinator,
     this._renewClient,
+    this.monitorMembership = false,
     DateTime Function()? now,
   }) : _transport = transport ?? IoQqAccountTransport(),
        _coordinator = coordinator ?? RequestCoordinator(),
@@ -41,6 +43,11 @@ class QqAccountApi {
       if (sessions.epoch != _epoch) {
         _epoch = sessions.epoch;
         _verifiedCookie = '';
+        _expiry?.cancel();
+        _membershipWork?.cancel();
+        _memberFlight = null;
+        _member = null;
+        _checkedMembership = null;
         _coordinator.invalidate(
           reason: sessions.status == QqSessionStatus.expired
               ? OnlineErrorKind.sessionExpired
@@ -64,6 +71,103 @@ class QqAccountApi {
   DateTime? _renewFailedAt;
   int? _renewFailedEpoch;
   QqVerify? verify;
+
+  final bool monitorMembership;
+  final _membershipChanges = StreamController<void>.broadcast(sync: true);
+  Stream<void> get membershipChanges => _membershipChanges.stream;
+  QqMembership? _member;
+  DateTime? _validUntil;
+  Timer? _expiry;
+  int? _memberEpoch;
+  DateTime? _checkedMembership;
+  PcmCancellation? _membershipWork;
+  Future<void>? _memberFlight;
+  bool? get membership {
+    final m = _member;
+    return _memberEpoch == sessions.epoch &&
+            m != null &&
+            (_validUntil?.isAfter(_now()) ?? false) &&
+            (m.until == null || m.until!.isAfter(_now()))
+        ? m.vip
+        : null;
+  }
+
+  OnlineQuality officialQuality(OnlineQuality q) =>
+      membership == false ? OnlineQuality.standard : q;
+
+  Future<void> refreshMembership({bool force = false}) {
+    final snapshot = sessions.snapshot;
+    if (_closed || snapshot.credential == null) return Future.value();
+    if (_memberEpoch == snapshot.epoch && _memberFlight != null) {
+      return _memberFlight!;
+    }
+    final last = _checkedMembership;
+    if (!force &&
+        _memberEpoch == snapshot.epoch &&
+        last != null &&
+        _now().difference(last) <
+            Duration(minutes: membership == null ? 1 : 10)) {
+      return Future.value();
+    }
+    if (_memberEpoch != snapshot.epoch) {
+      _member = null;
+      _expiry?.cancel();
+      _membershipWork?.cancel();
+    }
+    _memberEpoch = snapshot.epoch;
+    _checkedMembership = _now();
+    final work = _membershipWork = PcmCancellation();
+    final limit = Timer(const Duration(seconds: 4), work.cancel);
+    return _memberFlight = () async {
+      try {
+        final outcome = await _coordinator.runTransient(
+          cancellation: work,
+          request: () => _post(
+            snapshot,
+            'VipLogin.VipLoginInter',
+            'vip_login_base',
+            {},
+            'membership',
+            _Comm.signedApp,
+            _ResponseShape.standard,
+            speculative: work,
+          ),
+        );
+        work.check();
+        _active(snapshot);
+        final value = outcome.data == null
+            ? null
+            : parseQqMembership(outcome.data!, _now());
+        if (value != null) {
+          final before = membership;
+          _member = value;
+          final maxAge = _now().add(const Duration(minutes: 10));
+          _validUntil = value.until != null && value.until!.isBefore(maxAge)
+              ? value.until
+              : maxAge;
+          _expiry?.cancel();
+          _expiry = Timer(_validUntil!.difference(_now()), () {
+            if (!_closed && sessions.isCurrent(snapshot)) {
+              _member = null;
+              _checkedMembership = null;
+              _membershipChanges.add(null);
+            }
+          });
+          if ((before == false) != (membership == false)) {
+            _membershipChanges.add(null);
+          }
+        }
+      } on Exception {
+        // A profile lookup must not clear the session or invent a negative membership.
+      } finally {
+        limit.cancel();
+        if (identical(work, _membershipWork)) {
+          _membershipWork = null;
+          _memberFlight = null;
+        }
+      }
+    }();
+  }
 
   void _active(QqSessionSnapshot value) {
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);
@@ -145,11 +249,14 @@ class QqAccountApi {
     Duration ttl = const Duration(minutes: 5),
     bool refresh = false,
     QqSessionSnapshot? captured,
+    PcmCancellation? observer,
+    void Function(Map<String, Object?>)? validateData,
     PcmCancellation? speculative,
     PcmCancellation? cancellation,
   }) async {
     final snapshot = captured ?? await _prepare();
     _active(snapshot);
+    observer?.check();
     cancellation?.check();
     if (snapshot.credential == null) {
       throw const OnlineException(OnlineErrorKind.authenticationRequired);
@@ -160,18 +267,23 @@ class QqAccountApi {
       key,
       params,
     ]);
-    Future<_RpcOutcome> send({String? cookie}) => _post(
-      snapshot,
-      module,
-      method,
-      params,
-      requestKey,
-      comm,
-      shape,
-      speculative: speculative,
-      cancellation: cancellation,
-      cookie: cookie,
-    );
+    Future<_RpcOutcome> send({String? cookie}) async {
+      final outcome = await _post(
+        snapshot,
+        module,
+        method,
+        params,
+        requestKey,
+        comm,
+        shape,
+        speculative: speculative,
+        cancellation: cancellation,
+        cookie: cookie,
+      );
+      if (outcome.data case final data?) validateData?.call(data);
+      return outcome;
+    }
+
     final first = cancellation == null
         ? await _coordinator.run<_RpcOutcome>(
             cacheKey,
@@ -184,6 +296,7 @@ class QqAccountApi {
             cancellation: cancellation,
             request: send,
           );
+    observer?.check();
     cancellation?.check();
     _active(snapshot);
     speculative?.check();
@@ -197,6 +310,7 @@ class QqAccountApi {
     if (verifier == null) throw const OnlineException(OnlineErrorKind.rejected);
     final verification = verifier(first.challenge!);
     final result = await (cancellation?.until(verification) ?? verification);
+    observer?.check();
     cancellation?.check();
     _active(snapshot);
     if (result == null) {
@@ -223,6 +337,7 @@ class QqAccountApi {
             cancellation: cancellation,
             request: () => send(cookie: cookie),
           );
+    observer?.check();
     cancellation?.check();
     _active(snapshot);
     if (verified.challenge != null) {
@@ -728,10 +843,13 @@ class QqAccountApi {
   }
 
   /// A provisional address, never a playable source until the CDN is checked.
-  Future<({Uri uri, QqSessionSnapshot session})> playbackTicket(
+  Future<({Uri uri, List<Uri> candidates, QqSessionSnapshot session})>
+  playbackTicket(
     QqTrack track,
     OnlineQuality quality, {
     PcmCancellation? speculative,
+    PcmCancellation? observer,
+    bool web = false,
   }) async {
     if (!validQqMid(track.mid) ||
         track.songType < 0 ||
@@ -739,6 +857,7 @@ class QqAccountApi {
       throw ArgumentError('Invalid song identity');
     }
     final snapshot = speculative == null ? await _prepare() : sessions.snapshot;
+    observer?.check();
     if (speculative != null) {
       _active(snapshot);
       speculative.check();
@@ -758,24 +877,28 @@ class QqAccountApi {
         quality,
         guid: qqStableGuid(sessions.deviceId),
         accountId: snapshot.credential!.accountId,
+        web: web,
       ),
       requestKey: 'req_1',
+      comm: web ? _Comm.web : _Comm.playback,
+      observer: observer,
+      validateData: (data) => qqPlaybackCandidates(data, track, quality),
       ttl: const Duration(seconds: 30),
       captured: snapshot,
       speculative: speculative,
     );
-    final uri = qqPlaybackUri(data, track, quality);
-    if (uri == null) {
-      throw const OnlineException(OnlineErrorKind.unavailable);
-    }
+    final candidates = qqPlaybackCandidates(data, track, quality);
     _active(snapshot);
-    return (uri: uri, session: snapshot);
+    return (uri: candidates.first, candidates: candidates, session: snapshot);
   }
 
   void close() {
     if (_closed) return;
     _closed = true;
     unawaited(_subscription.cancel());
+    _membershipWork?.cancel();
+    _expiry?.cancel();
+    unawaited(_membershipChanges.close());
     _coordinator.close();
     _transport.close();
   }

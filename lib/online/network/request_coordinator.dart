@@ -200,7 +200,9 @@ class RequestCoordinator {
           if (reported.retryAt != null && reported.retryAt!.isAfter(until)) {
             until = reported.retryAt!;
           }
-          if (job.speculative == null && job.owner == null) {
+          if (job.speculative == null &&
+              job.owner == null &&
+              reported.cacheFailure) {
             _remember(job.key, _Cached.error(reported, until));
           }
           if (!job.done.isCompleted) job.done.completeError(reported);

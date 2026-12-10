@@ -181,6 +181,25 @@ void main() {
       .properties
       .selected!;
   testWidgets(
+    'only capped QQ account playback displays its standard quality notice',
+    (t) async {
+      source.reply = (track, q) async => OnlineStream(
+        uri: Uri.https('media.example', '/song'),
+        sourceId: 'qq',
+        requestedQuality: q,
+        effectiveQuality: OnlineQuality.standard,
+        accountStandardOnly: true,
+      );
+      await mount(t);
+      expect(find.text('QQ 音乐 · 标准音质'), findsOneWidget);
+      source.reply = null;
+      await player.select(1);
+      await t.pumpAndSettle();
+      expect(find.text('QQ 音乐 · 标准音质'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'detail transport is mode, previous, play, next, queue with no text tabs or dividers',
     (t) async {
       await mount(t);

@@ -36,6 +36,7 @@ typedef _Details = ({
   String? title,
   String artist,
   String? album,
+  String? qualityNotice,
   bool canRetry,
   String? error,
 });
@@ -52,6 +53,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
       title: p.currentTitle,
       artist: p.currentArtist,
       album: p.currentAlbum,
+      qualityNotice: p.qualityNotice,
       canRetry: p.canRetry,
       error: p.error,
     );
@@ -251,6 +253,8 @@ class _CoverPane extends StatelessWidget {
                       textAlign: TextAlign.center,
                     ),
                   ),
+                if (info.qualityNotice case final label?)
+                  Text(label, style: theme.textTheme.bodySmall),
                 if (info.error case final error?) ...[
                   const SizedBox(height: 12),
                   Text(error, textAlign: TextAlign.center),

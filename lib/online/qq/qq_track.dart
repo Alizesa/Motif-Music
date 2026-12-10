@@ -14,6 +14,7 @@ class QqTrack {
     this.mediaMid,
     this.durationMs,
     this.songType = 0,
+    this.qualityCatalogKnown = false,
     Map<OnlineQuality, int> qualitySizes = const {},
   }) : artists = List.unmodifiable(artists),
        artistMids = Map.unmodifiable(artistMids),
@@ -29,12 +30,48 @@ class QqTrack {
   final String? mediaMid;
   final int? durationMs;
   final int songType;
+  final bool qualityCatalogKnown;
 
   String get identity => 'qq:$songType:$mid';
 
   /// Availability hints from the catalog, not proven playback entitlements or
   /// bitrate/sample-rate measurements. Never use these sizes to infer quality.
   final Map<OnlineQuality, int> qualitySizes;
+
+  /// Compare the original recording, not a title search or the returned audio.
+  bool matchesDetail(QqTrack other) =>
+      mid == other.mid &&
+      (songId == null || other.songId == null || songId == other.songId) &&
+      (mediaMid == null ||
+          other.mediaMid == null ||
+          mediaMid == other.mediaMid) &&
+      (songType == other.songType || songId != null && songId == other.songId);
+
+  QqTrack withDetail(QqTrack detail) => QqTrack(
+    mid: mid,
+    title: title,
+    artists: artists,
+    album: album,
+    artistMids: artistMids,
+    albumMid: albumMid ?? detail.albumMid,
+    songId: songId ?? detail.songId,
+    songType: detail.songType,
+    mediaMid: mediaMid ?? detail.mediaMid,
+    durationMs: detail.durationMs ?? durationMs,
+    qualityCatalogKnown: detail.qualityCatalogKnown || qualityCatalogKnown,
+    qualitySizes: detail.qualityCatalogKnown
+        ? detail.qualitySizes
+        : {...qualitySizes, ...detail.qualitySizes},
+  );
+
+  OnlineQuality scriptTier(OnlineQuality preferred) {
+    final highest = OnlineQuality.values.reversed
+        .where((q) => (qualitySizes[q] ?? 0) > 0)
+        .firstOrNull;
+    return highest != null && highest.index < preferred.index
+        ? highest
+        : preferred;
+  }
 
   TrackMetadata get metadata => TrackMetadata(
     title: title,

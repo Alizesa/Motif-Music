@@ -147,6 +147,9 @@ class OnlinePlaybackController extends ChangeNotifier {
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
 
+  bool _officialStandard = false;
+  String? get qualityNotice =>
+      _current != null && _officialStandard ? 'QQ 音乐 · 标准音质' : null;
   QqTrack? get currentTrack => _current;
   String? get currentTitle =>
       _current?.title ??
@@ -421,7 +424,8 @@ class OnlinePlaybackController extends ChangeNotifier {
         };
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: medium,
-          DiagnosticField.quality: preferences.quality,
+          DiagnosticField.quality:
+              resolved.stream?.effectiveQuality ?? preferences.quality,
           DiagnosticField.seekable: seekable,
         });
         if (managed case final stream?) {
@@ -472,6 +476,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _error = null;
         _localFile = null;
         _current = track;
+        _officialStandard = resolved.stream?.accountStandardOnly ?? false;
         _catalogLocal = resolved.localFile != null;
         _seekAllowed = seekable ?? true;
         _external = null;

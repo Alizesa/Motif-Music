@@ -206,7 +206,8 @@ void main() {
           }
           await file.writeFrom(bytes);
         };
-        final wire = EncodedFixtureTransport(mp3Fixture())..ranges = false;
+        final wire = EncodedFixtureTransport(mp3Fixture(timing: true))
+          ..ranges = false;
         source.warm = (track, quality, work) async => ControlledOnlineStream(
           uri: Uri.parse('motif-controlled:test/pause'),
           sourceId: source.sourceId,

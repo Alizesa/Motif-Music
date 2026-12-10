@@ -114,9 +114,14 @@ class CatalogMiniPlayer extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: floating ? theme.textTheme.titleSmall : null,
                   ),
-                  if (playback.currentArtist.isNotEmpty)
+                  if (playback.currentArtist.isNotEmpty ||
+                      playback.qualityNotice != null)
                     Text(
-                      playback.currentArtist,
+                      [
+                        if (playback.currentArtist.isNotEmpty)
+                          playback.currentArtist,
+                        ?playback.qualityNotice,
+                      ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
