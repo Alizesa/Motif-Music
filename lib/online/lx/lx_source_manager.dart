@@ -54,7 +54,7 @@ final class LxSourceManager extends ChangeNotifier {
     LxPlatformCatalog? catalog,
   }) : _catalog = catalog ?? LxPlatformCatalog(),
        _run = run ?? const LxNativeWorker().run,
-       _fetch = fetch ?? const LxHttpsTransport().api;
+       _fetch = fetch ?? const LxScriptHttpTransport().api;
 
   final LxSourceStore store;
   final MusicSourceRegistry registry;

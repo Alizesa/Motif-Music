@@ -40,7 +40,7 @@ void main() {
 
   test('a response beyond the old six-second cap completes within the bounded request budget', () async {
     final body = _Body(utf8.encode('ok'));
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (_, _, _, _, scope) async {
         await scope.until(
           Future<void>.delayed(const Duration(milliseconds: 6200)),
@@ -60,7 +60,7 @@ void main() {
   });
 
   test('request timeout is distinguished from user cancellation without exposing the URL', () async {
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (_, _, _, _, scope) async {
         return scope.until(Completer<LxWireResponse>().future);
       },
@@ -88,7 +88,7 @@ void main() {
       LxRequestFailure.tls,
       LxRequestFailure.certificate,
     ]) {
-      final transport = LxHttpsTransport(
+      final transport = LxScriptHttpTransport(
         open: (_, _, _, _, _) async => throw LxRequestException(reason),
       );
       await expectLater(
@@ -123,10 +123,10 @@ void main() {
     expect(parsed.headers, isNot(contains('authorization')));
   });
 
-  test('standard HTTP hostnames upgrade before dialing while unsafe authorities stay rejected', () {
+  test('script URLs keep their declared scheme while unsafe authorities stay rejected', () {
     expect(
       checkedLxUrl('http://audio.example.test/song.mp3?key=fixture'),
-      Uri.parse('https://audio.example.test/song.mp3?key=fixture'),
+      Uri.parse('http://audio.example.test/song.mp3?key=fixture'),
     );
     for (final raw in [
       'http://127.0.0.1/track',
@@ -182,6 +182,51 @@ void main() {
     },
   );
 
+  test('mobile fetch preserves content-type and gives form precedence, desktop retains raw strings', () {
+    for (final (options, text, type)
+        in <(Map<String, Object?>, String, String)>[
+          ({'body': 'lookup'}, '"lookup"', 'application/json'),
+          (
+            {
+              'body': 'lookup',
+              'headers': {'cOnTeNt-TyPe': 'text/plain'},
+            },
+            'lookup',
+            'text/plain',
+          ),
+          (
+            {
+              'form': {'id': 1},
+              'body': 'ignore',
+              'headers': {'Content-Type': 'text/custom'},
+            },
+            'id=1',
+            'text/custom',
+          ),
+          (
+            {
+              'form': {'id': 1},
+              'headers': {'Content-Type': 'application/json'},
+            },
+            '"id=1"',
+            'application/json',
+          ),
+          (
+            {
+              'body': 'lookup',
+              '_responseBytes': true,
+              'headers': {'Content-Type': 'application/json'},
+            },
+            'lookup',
+            'application/json',
+          ),
+        ]) {
+      final req = request({'method': 'POST', ...options});
+      expect(utf8.decode(req.body!), text);
+      expect(req.headers['content-type'], type);
+    }
+  });
+
   test('multipart has real boundaries and scalar fields, never native file locators', () {
     final parsed = request({
       'method': 'POST',
@@ -233,7 +278,7 @@ void main() {
     final body = _Body(
       utf8.encode('{"url":"https://cdn.example.test/test.mp3"}'),
     );
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (_, _, _, _, _) async => (
         status: 200,
         reason: 'OK',
@@ -258,7 +303,7 @@ void main() {
     'binary response bytes cross IPC as bounded base64 without text corruption',
     () async {
       final body = _Body([0, 128, 255, 13, 10]);
-      final transport = LxHttpsTransport(
+      final transport = LxScriptHttpTransport(
         open: (_, _, _, _, _) async => (
           status: 200,
           reason: 'OK',
@@ -281,7 +326,7 @@ void main() {
 
   test('desktop raw and parsed response describe the same bytes', () async {
     final body = _Body(utf8.encode('{"ok":true}'));
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (_, _, _, _, _) async => (
         status: 200,
         reason: 'OK',
@@ -299,7 +344,7 @@ void main() {
     expect(base64Decode(result['_rawBase64'] as String), body.bytes);
   });
 
-  test('mobile redirects upgrade HTTP and do not forward source keys to another host', () async {
+  test('mobile redirects preserve the scheme and do not forward source keys to another origin', () async {
     final calls = <(Uri, String, Map<String, String>, Uint8List?)>[];
     final bodies = <_Body>[];
     var redirects = 0;
@@ -316,7 +361,7 @@ void main() {
         redirects++;
       },
     );
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (uri, method, headers, data, _) async {
         calls.add((uri, method, Map.of(headers), data));
         final body = _Body(utf8.encode(calls.length == 1 ? '' : 'done'));
@@ -336,7 +381,7 @@ void main() {
       },
     );
     expect((await transport.api(parsed, PcmCancellation()))['body'], 'done');
-    expect(calls.last.$1, Uri.parse('https://other.example.test/result'));
+    expect(calls.last.$1, Uri.parse('http://other.example.test/result'));
     expect(calls.last.$2, 'GET');
     expect(calls.last.$3, isNot(contains('x-request-key')));
     expect(calls.last.$4, isNull);
@@ -347,14 +392,19 @@ void main() {
   test(
     'private redirect targets and redirect loops are still bounded per request',
     () async {
-      for (final location in ['https://127.0.0.1/track', '/repeat']) {
+      for (final location in [
+        'https://127.0.0.1/track',
+        r'\invalid/track',
+        'http://[bad',
+        '/repeat',
+      ]) {
         var calls = 0;
         final body = _Body([]);
         final parsed = LxApiRequest.parse({
           'url': 'https://api.example.test/start',
           'options': <String, Object?>{},
         });
-        final transport = LxHttpsTransport(
+        final transport = LxScriptHttpTransport(
           open: (_, _, _, _, _) async {
             calls++;
             return (
@@ -379,7 +429,7 @@ void main() {
 
   test('desktop can preserve a redirect response for the script', () async {
     var calls = 0;
-    final transport = LxHttpsTransport(
+    final transport = LxScriptHttpTransport(
       open: (_, _, _, _, _) async {
         calls++;
         return (
@@ -406,7 +456,7 @@ void main() {
     () async {
       var calls = 0;
       final body = _Body([]);
-      final transport = LxHttpsTransport(
+      final transport = LxScriptHttpTransport(
         open: (_, _, _, _, _) async {
           calls++;
           return (
@@ -462,7 +512,7 @@ void main() {
     () async {
       final cancellation = PcmCancellation();
       final started = Completer<void>();
-      final transport = LxHttpsTransport(
+      final transport = LxScriptHttpTransport(
         open: (_, _, _, _, scope) async {
           started.complete();
           return scope.until(Completer<LxWireResponse>().future);

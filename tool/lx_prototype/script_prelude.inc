@@ -171,9 +171,59 @@ R"LXJS(
   Object.defineProperty(globalThis, 'eval', { value: denyCode, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'Function', { value: denyCode, writable: false, configurable: false });
 
+  // Motif has already selected the exact tier for this attempt. A QQ aggregate
+  // needs the error *in its callback* while it can still try its other backends.
+  const exactTier = parameters.event?.action === 'musicUrl' && parameters.event.source === 'tx'
+    ? parameters.event.info?.type : null;
+  const qqFiles = {m500:'mp3:128k', m800:'mp3:320k', c200:'m4a:128k', c400:'m4a:128k',
+    f000:'flac:flac', rs01:'flac:flac24bit'};
+  function incompatibleUrl(url) {
+    if (!exactTier || typeof url !== 'string') return null;
+    const address = /^(?:https?:)?\/\/(?:[\w-]+\.)*qq\.com(?::\d+)?\/([^?#]*)/i.exec(url);
+    if (!address) return null;
+    let file = address[1].slice(address[1].lastIndexOf('/') + 1);
+    try { file = fromUtf8(file).toLowerCase(); } catch { return null; }
+    if (/\.(?:mflac\d*|mgg\d*|qmc\w*)$/.test(file)) return 'encrypted_audio';
+    const spec = /^(\w{4})[a-z0-9]+\.(mp3|flac|m4a)$/.exec(file);
+    if (!spec || !Object.hasOwn(qqFiles, spec[1])) return null;
+    const [ext, tier] = qqFiles[spec[1]].split(':');
+    return spec[2] === ext && tier !== exactTier ? 'quality_mismatch' : null;
+  }
+
+  // Reject only when every plausible address is known bad. Do not drop a
+  // mixed response, relative purl, unrecognised proxy or partially scanned tree.
+  function incompatibleReply(value) {
+    if (!exactTier) return null;
+    if (typeof value === 'string' && /^\s*[\[{]/.test(value)) {
+      try { value = parse(value); } catch { return null; }
+    }
+    let left = 256, reason = null;
+    function conclusive(item, urlField, depth) {
+      if (--left < 0 || depth > 8) return false;
+      if (typeof item === 'string') {
+        if (!/^(?:https?:)?\/\//i.test(item)) return !urlField || !item.trim();
+        if (!urlField) return /\.(?:jpe?g|png|gif|webp|html?)(?:[?#]|$)/i.test(item);
+        reason = incompatibleUrl(item);
+        return !!reason;
+      }
+      if (Array.isArray(item)) return item.every(child => conclusive(child, urlField, depth + 1));
+      if (item && typeof item === 'object') {
+        return Object.keys(item).every(key => conclusive(item[key],
+          /^(?:urls?|(?:play|music|listen)_?url|src|purl|wifiurl|data|result)$/i.test(key), depth + 1));
+      }
+      return true;
+    }
+    return conclusive(value, true, 0) ? reason : null;
+  }
+
   function deliver(callback, answer) {
     if (answer.response) {
       const wire = answer.response;
+      const failure = !wire._binary && incompatibleReply(wire.body);
+      if (failure) {
+        callback(new Error('Audio candidate rejected (' + failure + ')'), null, null);
+        return;
+      }
       const resp = {statusCode: wire.statusCode, statusMessage: wire.statusMessage,
         headers: wire.headers, body: wire.body};
       if (typeof wire._rawBase64 === 'string') {
@@ -235,10 +285,8 @@ R"LXJS(
           message === '\u53d6\u6d88http\u8bf7\u6c42' ? 'cancelled' : 'unavailable' };
       };
       try {
-        const promise = handler.call(lx, parameters.event);
-        if (!promise || typeof promise.then !== 'function') return 'D{"error":"script"}';
-        promise.then(url => {
-          result = typeof url === 'string' && url.length > 0 && url.length <= 2048
+        Promise.resolve(handler.call(lx, parameters.event)).then(url => {
+          result = typeof url === 'string' && url.length <= 2048 && /^https?:\/\//i.test(url) && !incompatibleUrl(url)
             ? { url } : { error: 'unavailable' };
         }, failed);
       } catch (error) { failed(error); }

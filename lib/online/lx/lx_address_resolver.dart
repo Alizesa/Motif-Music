@@ -127,13 +127,7 @@ final class LxAddressResolver {
             });
             final LxPlatformMatch match;
             try {
-              match = await catalog.match(
-                platform,
-                prepared,
-                quality,
-                scope,
-                backends: backends,
-              );
+              match = await catalog.match(platform, prepared, quality, scope);
             } on OnlineException catch (error) {
               trace?.record(DiagnosticEvent.lxPlatformMatch, {
                 DiagnosticField.platform: platform,
@@ -181,7 +175,7 @@ final class LxAddressResolver {
                 OnlineErrorKind.unsupportedRequest,
                 OnlineErrorKind.transport,
               }.contains(error.kind) ||
-              (error is LxRequestException && error.isTlsFailure)) {
+              (error is LxRequestException && error.terminalTls)) {
             rethrow;
           }
           firstFailure ??= error;
@@ -225,13 +219,7 @@ final class LxAddressResolver {
     LxPreloadBudget? preloadBudget,
     required LxBackendSelection backends,
   }) async {
-    final broker = _LxRequestBroker(
-      fetch,
-      trace,
-      preloadBudget,
-      backends,
-      source.id,
-    );
+    final broker = _LxRequestBroker(fetch, trace, preloadBudget, backends);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
       DiagnosticField.state: DiagnosticResult.started,
@@ -262,19 +250,16 @@ final class LxAddressResolver {
       broker.close();
     }
     work.check();
-    final endpoint = checkedLxEndpoint(result['url']);
-    final withheld =
-        endpoint != null &&
-        (!backends.allows(endpoint) || broker.missingIndependentReply);
-    final uri = withheld ? null : endpoint?.uri;
+    final uri = checkedLxUrl(result['url']);
+    final refusal = uri == null ? null : backends.refusal(uri);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
       if (broker.terminal case final error?) ...diagnosticFailure(error),
+      if (refusal != null) ...diagnosticFailure(refusal),
       if (uri == null && broker.terminal == null)
-        DiagnosticField.reason: withheld
-            ? _backendUnavailable.reason
-            : _scriptFailure(result['error']),
-      DiagnosticField.state: uri == null || broker.terminal != null
+        DiagnosticField.reason: _scriptFailure(result['error']),
+      DiagnosticField.state:
+          uri == null || refusal != null || broker.terminal != null
           ? DiagnosticResult.failed
           : DiagnosticResult.succeeded,
     });
@@ -285,7 +270,7 @@ final class LxAddressResolver {
     if (result['error'] == 'cancelled') {
       throw const LxRequestException(LxRequestFailure.scriptCancelled);
     }
-    if (withheld) throw _backendUnavailable;
+    if (refusal != null) throw refusal;
     if (uri != null) return uri;
     if (result.containsKey('url')) {
       throw const LxRequestException(LxRequestFailure.mediaAddress);
@@ -295,7 +280,6 @@ final class LxAddressResolver {
     }
     if (!broker.admitted && broker.denied != null) throw broker.denied!;
     if (broker.lastTransportFailure case final failure?) throw failure;
-    if (broker.missingIndependentReply) throw _backendUnavailable;
     throw OnlineException(switch (result['error']) {
       'unsupported' => OnlineErrorKind.unsupported,
       'unavailable' => OnlineErrorKind.unavailable,
@@ -441,107 +425,9 @@ final class _OriginSlots {
   }
 }
 
-const _backendUnavailable = LxRequestException(
-  LxRequestFailure.upgradedBackendUnavailable,
-);
-
-/// One script-originated request, not a template to replay at another host.
-/// Before any recovery it retains the normal API options. Once an upgraded
-/// origin is abandoned, only an independently supplied anonymous read is eligible.
-final class _ApiFlight {
-  _ApiFlight(this.request) : hops = [request.endpoint];
-  final LxApiRequest request;
-  final List<LxEndpoint> hops;
-  bool retired = false;
-  bool independentPeerAnswered = false;
-  bool get readOnly =>
-      (request.method == 'GET' || request.method == 'HEAD') &&
-      request.body == null;
-
-  // This deliberately narrow exception is for public track lookup, not
-  // authenticated query parameters, forms, or transfer of script API keys.
-  static bool publicQuery(Uri uri) {
-    const fields = {
-      'id',
-      'mid',
-      'rid',
-      'hash',
-      'songid',
-      'songmid',
-      'song_id',
-      'song_mid',
-      'mediamid',
-      'media_mid',
-      'quality',
-      'level',
-      'br',
-      'bitrate',
-      'type',
-      'source',
-      'platform',
-      'format',
-      'name',
-      'singer',
-      'artist',
-      'title',
-      'album',
-      'q',
-      'keyword',
-    };
-    try {
-      return uri.queryParametersAll.keys.every(
-        (k) => fields.contains(k.toLowerCase()),
-      );
-    } on FormatException {
-      return false;
-    }
-  }
-
-  bool get directUpgradedLookup =>
-      request.endpoint.upgraded &&
-      readOnly &&
-      publicQuery(request.uri) &&
-      hops.length == 1;
-
-  bool get publicHttpsRead =>
-      readOnly &&
-      request.headers.keys.every(
-        const {'accept', 'user-agent', 'accept-language'}.contains,
-      ) &&
-      hops.every((e) => !e.upgraded && publicQuery(e.uri));
-
-  bool allowed(LxBackendSelection backends, String sourceId) {
-    if (!backends.recovering) return true;
-    if (!hops.every(backends.allows)) return false;
-    // A separately selected script supplies its own request options. Never
-    // replay the failed lookup's headers, body or address at another host.
-    return !backends.needsIndependentReply(sourceId) || publicHttpsRead;
-  }
-
-  void checkHop(
-    LxEndpoint endpoint,
-    LxBackendSelection backends,
-    String sourceId,
-  ) {
-    if (hops.last != endpoint) hops.add(endpoint);
-    if (!allowed(backends, sourceId)) throw _backendUnavailable;
-  }
-}
-
 final class _LxRequestBroker {
-  _LxRequestBroker(
-    this.fetch,
-    this.trace,
-    this.preloadBudget,
-    this.backends,
-    this.sourceId,
-  );
+  _LxRequestBroker(this.fetch, this.trace, this.preloadBudget, this.backends);
   final LxBackendSelection backends;
-  final String sourceId;
-  bool _independentReply = false, _skippedLookup = false;
-  bool get missingIndependentReply =>
-      (backends.needsIndependentReply(sourceId) || _skippedLookup) &&
-      !_independentReply;
   final LxPreloadBudget? preloadBudget;
   final _origins = <String, _OriginSlots>{};
   int _inFlight = 0;
@@ -549,7 +435,7 @@ final class _LxRequestBroker {
   final DiagnosticTrace? trace;
   bool admitted = false;
   int _candidates = 0;
-  final _active = <PcmCancellation, _ApiFlight>{};
+  final _active = <PcmCancellation>{};
   bool _closed = false;
   int _lastObservedCandidate = 0;
   OnlineException? lastTransportFailure;
@@ -566,14 +452,14 @@ final class _LxRequestBroker {
 
   void _stop(OnlineException cause, PcmCancellation origin) {
     terminal ??= cause;
-    for (final peer in _active.keys.toList()) {
+    for (final peer in _active.toList()) {
       if (!identical(peer, origin)) peer.cancel();
     }
   }
 
   void close() {
     _closed = true;
-    for (final scope in _active.keys.toList()) {
+    for (final scope in _active.toList()) {
       scope.cancel();
     }
   }
@@ -594,12 +480,6 @@ final class _LxRequestBroker {
       });
       return refused;
     }
-    // Keep the original prefetch accounting except for lookups already
-    // excluded by this recovery: those never take a network slot.
-    final reserveAfterPolicy = backends.recovering;
-    if (!reserveAfterPolicy && preloadBudget?.reserveScriptRequest() == false) {
-      return refused;
-    }
     final uri = checkedLxUrl(message['url']);
     if (uri == null) {
       denied ??= const LxRequestException(LxRequestFailure.apiAddress);
@@ -609,65 +489,59 @@ final class _LxRequestBroker {
       });
       return refused;
     }
+    if (backends.refusal(uri) case final failure?) {
+      _observe(candidate, failure);
+      trace?.record(DiagnosticEvent.lxApiFailure, {
+        DiagnosticField.candidate: candidate,
+        DiagnosticField.state: DiagnosticResult.skipped,
+        DiagnosticField.https: false,
+        ...diagnosticFailure(failure),
+      });
+      return refused;
+    }
+    if (preloadBudget?.reserveScriptRequest() == false) return refused;
+    var currentHop = uri;
+    final plainHops = <Uri>{if (uri.scheme == 'http') uri};
     final watch = trace?.active == true ? (Stopwatch()..start()) : null;
     var redirects = 0;
     final io = PcmCancellation();
     final detach = cancellation.listen(io.cancel);
-    _ApiFlight? flight;
+    _active.add(io);
     _OriginSlots? slots;
     var acquired = false;
     var expired = false;
-    var started = false;
     Timer? deadline;
-    Map<String, Object?> skip() {
-      _skippedLookup = true;
-      trace?.record(DiagnosticEvent.lxApiFailure, {
-        DiagnosticField.candidate: candidate,
-        DiagnosticField.state: started
-            ? DiagnosticResult.failed
-            : DiagnosticResult.skipped,
-        if (started) DiagnosticField.redirects: redirects,
-        DiagnosticField.reason: _backendUnavailable.reason,
-      });
-      return refused;
-    }
-
     try {
       final request = LxApiRequest.parse(
         message,
-        beforeHop: (endpoint) {
+        beforeHop: (hop) {
           io.check();
-          flight!.checkHop(endpoint, backends, sourceId);
+          currentHop = hop;
+          backends.check(hop);
+          if (hop.scheme == 'http') plainHops.add(hop);
         },
         onRedirect: () {
           io.check();
           redirects++;
         },
       );
-      final route = flight = _ApiFlight(request);
-      if (!route.allowed(backends, sourceId)) return skip();
-      if (reserveAfterPolicy &&
-          preloadBudget?.reserveScriptRequest() == false) {
-        return refused;
-      }
-      _active[io] = route;
       // The LX request clock includes time spent waiting for this origin.
       deadline = Timer(request.timeout, () {
         expired = true;
         io.cancel();
       });
-      slots = _origins.putIfAbsent(uri.host, _OriginSlots.new);
+      slots = _origins.putIfAbsent(uri.origin, _OriginSlots.new);
       await slots.acquire(io);
       acquired = true;
       _inFlight++;
       io.check();
-      if (!route.allowed(backends, sourceId)) return skip();
+      backends.check(uri);
       admitted = true;
-      started = true;
       if (trace?.active == true) {
         trace!.record(DiagnosticEvent.lxApiStart, {
           DiagnosticField.candidate: candidate,
           DiagnosticField.inFlight: _inFlight,
+          DiagnosticField.https: uri.scheme == 'https',
           DiagnosticField.timeoutMs: request.timeout.inMilliseconds,
         });
       }
@@ -685,28 +559,8 @@ final class _LxRequestBroker {
         case 429:
           _stop(const OnlineException(OnlineErrorKind.rateLimited), io);
       }
-      if (terminal == null && !route.allowed(backends, sourceId)) return skip();
-      final statusCode = response['statusCode'];
-      if (terminal == null &&
-          statusCode is int &&
-          statusCode >= 200 &&
-          statusCode < 300) {
-        if (backends.recovering) {
-          _independentReply =
-              true; // route.allowed was rechecked after the await.
-        } else if (_active.length > 1 && route.publicHttpsRead) {
-          // A parallel HTTPS candidate can finish BEFORE the upgrade fails.
-          // Associate that proof only with currently outstanding upgrades; a
-          // completed prior lookup is not a permanent license to return a URL.
-          for (final pending in _active.values) {
-            if (pending.request.endpoint.upgraded &&
-                route.hops.every(
-                  (e) => e.uri.host != pending.request.uri.host,
-                )) {
-              pending.independentPeerAnswered = true;
-            }
-          }
-        }
+      for (final hop in plainHops) {
+        backends.check(hop);
       }
       final result = {'response': response};
       if (watch != null) {
@@ -715,6 +569,7 @@ final class _LxRequestBroker {
           DiagnosticField.candidate: candidate,
           DiagnosticField.elapsedMs: watch.elapsedMilliseconds,
           DiagnosticField.redirects: redirects,
+          DiagnosticField.https: currentHop.scheme == 'https',
           if (status is int && status >= 100 && status <= 599)
             DiagnosticField.status: status,
         });
@@ -730,59 +585,30 @@ final class _LxRequestBroker {
       }
       return result;
     } on PcmCancelled catch (error) {
-      if (flight?.retired == true &&
-          !cancellation.cancelled &&
-          !_closed &&
-          terminal == null) {
-        return skip();
-      }
       if (expired && !cancellation.cancelled && !_closed && terminal == null) {
         const failure = LxRequestException(LxRequestFailure.timeout);
-        _recordFailure(candidate, failure, watch);
+        _recordFailure(candidate, failure, watch, currentHop, redirects);
         _observe(candidate, failure);
         return refused;
       }
-      _recordFailure(candidate, error, watch);
+      _recordFailure(candidate, error, watch, currentHop, redirects);
       rethrow;
     } on OnlineException catch (error) {
       io.check();
-      if (backends.recovering &&
-          error is LxRequestException &&
-          error.reason == LxRequestFailure.upgradedBackendUnavailable) {
-        return skip();
-      }
-      final abandon =
-          error is LxRequestException &&
-          error.reason == LxRequestFailure.certificate &&
-          error.certificateHint == LxCertificateHint.untrustedIssuer &&
-          !backends.recovering &&
-          redirects == 0 &&
-          acquired &&
-          flight?.directUpgradedLookup == true;
-      _recordFailure(candidate, error, watch, abandoned: abandon);
-      if (abandon) {
-        // TLS failed before any HTTP bytes on the guessed endpoint. Never
-        // reopen it, resend this message, or give the script the peer certificate.
-        backends.abandonUpgrade(sourceId, uri.host);
-        _independentReply = flight!.independentPeerAnswered;
-        for (final peer in _active.entries.toList()) {
-          if (!identical(peer.key, io) &&
-              !peer.value.allowed(backends, sourceId)) {
-            peer.value.retired = true;
-            peer.key.cancel();
-          }
-        }
-        _observe(candidate, _backendUnavailable);
-      } else if (error is LxRequestException &&
+      _recordFailure(candidate, error, watch, currentHop, redirects);
+      if (error is LxRequestException &&
           const {
             LxRequestFailure.headers,
             LxRequestFailure.method,
             LxRequestFailure.body,
           }.contains(error.reason)) {
         denied = error;
-      } else if (error is LxRequestException &&
-          error.reason == LxRequestFailure.certificate) {
-        _stop(error, io);
+      } else if (error is LxRequestException && error.isTlsFailure) {
+        final failure = error.isScriptTls
+            ? error
+            : LxRequestException.scriptTls(error);
+        backends.rejectTls(currentHop, failure);
+        _observe(candidate, failure);
       } else if (error.kind == OnlineErrorKind.transport) {
         _observe(candidate, error);
       } else {
@@ -791,12 +617,12 @@ final class _LxRequestBroker {
       return refused;
     } on IOException catch (error) {
       io.check();
-      _recordFailure(candidate, error, watch);
+      _recordFailure(candidate, error, watch, currentHop, redirects);
       _observe(candidate, const LxRequestException(LxRequestFailure.connect));
       return refused;
     } on FormatException catch (error) {
       io.check();
-      _recordFailure(candidate, error, watch);
+      _recordFailure(candidate, error, watch, currentHop, redirects);
       _stop(const OnlineException(OnlineErrorKind.malformedResponse), io);
       return refused;
     } finally {
@@ -804,7 +630,7 @@ final class _LxRequestBroker {
       if (acquired) {
         _inFlight--;
         slots!.release();
-        if (slots.running == 0) _origins.remove(uri.host);
+        if (slots.running == 0) _origins.remove(uri.origin);
       }
       _active.remove(io);
       detach();
@@ -815,14 +641,16 @@ final class _LxRequestBroker {
   void _recordFailure(
     int candidate,
     Object error,
-    Stopwatch? watch, {
-    bool abandoned = false,
-  }) {
+    Stopwatch? watch,
+    Uri hop,
+    int redirects,
+  ) {
     if (trace?.active != true) return;
     trace!.record(DiagnosticEvent.lxApiFailure, {
+      DiagnosticField.https: hop.scheme == 'https',
+      DiagnosticField.redirects: redirects,
       DiagnosticField.candidate: candidate,
       DiagnosticField.elapsedMs: watch?.elapsedMilliseconds,
-      if (abandoned) DiagnosticField.upgradedBackendAbandoned: true,
       ...diagnosticFailure(error),
     });
   }

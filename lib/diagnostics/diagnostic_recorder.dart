@@ -111,7 +111,7 @@ enum DiagnosticField {
   directorySelected,
   lxAvailable,
   certificateHint,
-  upgradedBackendAbandoned,
+  https,
   expectedMedium,
   measuredMs,
   signedTicket,

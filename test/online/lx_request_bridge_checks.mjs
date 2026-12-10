@@ -348,4 +348,41 @@ for (const env of ['mobile', 'desktop']) {
   }
 }
 
+// Exact QQ callback and direct-result parity, including synchronous handlers.
+for (const env of ['mobile', 'desktop']) {
+  const bad = 'http://stream.qq.com/A01sample%2Emflac0?fixture',
+    wrong = 'https://stream.qq.com/M800sample.mp3', ok = 'https://stream.qq.com/M500sample.mp3';
+  const lookup = initialize + `lx.on('request', () => new Promise(resolve =>
+    lx.request('http://api.example.test/lookup', {}, (err, resp, data) => {
+      if (err && resp === null && data === null) {
+        lx.request('https://next.example.test/lookup', {}, (e,r,b) => resolve(!e && b.url));
+      } else resolve(!err && data === resp.body && '${ok}');
+    })));`;
+  for (const [body, fallback] of [
+    [bad, true], [JSON.stringify({result:{play_url:wrong}}), true],
+    [{data:{urls:[bad, wrong]}}, true], [{data:{urls:[bad, ok]}}, false],
+    [{data:{url:wrong, purl:'../audio/file'}}, false],
+    [{data:{url:bad, extra:'https://proxy.example.test/play'}}, false],
+    [bad.replace('stream.qq.com','qq.com.example.test'), false],
+    [wrong.replace('.mp3','.m4a'), false], [{data:{url:bad, cover:'https://img.example.test/a.jpg'}}, true],
+    [{data:{url:bad, more:Array(260).fill(null)}}, false],
+  ]) {
+    const calls = [];
+    const result = await run(env, lookup, ({url}, id) => {
+      calls.push(url);
+      return response(id === 1 ? body : {url:ok});
+    });
+    assert.equal(result.url, ok);
+    assert.deepEqual(calls, fallback ? ['http://api.example.test/lookup','https://next.example.test/lookup']
+      : ['http://api.example.test/lookup']);
+  }
+  const offline = () => assert.fail('A direct result must not start a lookup');
+  for (const [url, result] of [[bad,{error:'unavailable'}],[wrong,{error:'unavailable'}],
+    ['upstream has no address',{error:'unavailable'}],['//proxy.example.test/a',{error:'unavailable'}],
+    ['http://proxy.example.test/sample.mflac',{url:'http://proxy.example.test/sample.mflac'}]]) {
+    assert.deepEqual(await run(env, initialize + `lx.on('request', () => '${url}')`, offline), result);
+  }
+  assert.deepEqual(await run(env, initialize.replace('tx:', 'kw:') + `lx.on('request', () => '${bad}')`, offline, {source:'kw'}), {url:bad});
+}
+
 console.log('PASS LX mobile/desktop request, cancellation and offline-startup fallback contracts');

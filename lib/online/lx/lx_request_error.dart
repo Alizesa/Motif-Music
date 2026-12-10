@@ -12,7 +12,6 @@ enum LxRequestFailure {
   connect,
   tls,
   certificate,
-  upgradedBackendUnavailable,
   response,
   timeout,
   scriptTimeout,
@@ -25,17 +24,16 @@ typedef LxCertificateHint = SourceCertificateHint;
 /// Fixed reasons only: never include request URLs, header values or bodies.
 final class LxRequestException extends OnlineException {
   const LxRequestException(this.reason)
-    : certificateHint = null,
+    : isScriptTls = false,
+      certificateHint = null,
       super(
-        reason == LxRequestFailure.upgradedBackendUnavailable
-            ? OnlineErrorKind.unavailable
-            : reason == LxRequestFailure.dns ||
-                  reason == LxRequestFailure.connect ||
-                  reason == LxRequestFailure.tls ||
-                  reason == LxRequestFailure.certificate ||
-                  reason == LxRequestFailure.response ||
-                  reason == LxRequestFailure.timeout ||
-                  reason == LxRequestFailure.scriptTimeout
+        reason == LxRequestFailure.dns ||
+                reason == LxRequestFailure.connect ||
+                reason == LxRequestFailure.tls ||
+                reason == LxRequestFailure.certificate ||
+                reason == LxRequestFailure.response ||
+                reason == LxRequestFailure.timeout ||
+                reason == LxRequestFailure.scriptTimeout
             ? OnlineErrorKind.transport
             : reason == LxRequestFailure.headers ||
                   reason == LxRequestFailure.method ||
@@ -47,10 +45,22 @@ final class LxRequestException extends OnlineException {
       );
 
   const LxRequestException.certificate(LxCertificateHint hint)
-    : certificateHint = hint,
+    : isScriptTls = false,
+      certificateHint = hint,
       reason = LxRequestFailure.certificate,
       super(OnlineErrorKind.transport);
 
+  /// A custom-source candidate failed TLS, not the official QQ connection.
+  /// Preserve the cause while letting a still-uncommitted selection advance.
+  LxRequestException.scriptTls(LxRequestException cause)
+    : assert(cause.isTlsFailure),
+      isScriptTls = true,
+      certificateHint = cause.certificateHint,
+      reason = cause.reason,
+      super(OnlineErrorKind.transport);
+
+  final bool isScriptTls;
+  bool get terminalTls => isTlsFailure && !isScriptTls;
   final LxCertificateHint? certificateHint;
   final LxRequestFailure reason;
   bool get isTlsFailure =>
@@ -67,8 +77,6 @@ final class LxRequestException extends OnlineException {
     LxRequestFailure.dns => '音源域名解析失败，请检查网络后重试。',
     LxRequestFailure.connect => '无法连接音源服务器，请稍后重试。',
     LxRequestFailure.tls => '未能与音源建立 HTTPS 连接，请检查网络后重试。',
-    LxRequestFailure.upgradedBackendUnavailable =>
-      '音源的 HTTP 后端升级 HTTPS 后证书链不受信任，未能取得合格的独立 HTTPS 地址。',
     LxRequestFailure.certificate =>
       '音源：${certificateFailureMessage(certificateHint ?? SourceCertificateHint.unknown)}',
     LxRequestFailure.response => '音源连接在返回数据时中断，请稍后重试。',
@@ -82,7 +90,7 @@ final class LxRequestException extends OnlineException {
 /// Authorization, network policy, cooldowns and cancellation are terminal.
 bool canTryNextSource(OnlineException error) {
   if (error is LxRequestException &&
-      (error.isTlsFailure ||
+      (error.terminalTls ||
           const {
             LxRequestFailure.apiAddress,
             LxRequestFailure.mediaAddress,

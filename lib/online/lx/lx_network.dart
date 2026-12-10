@@ -14,50 +14,23 @@ import 'lx_backend_selection.dart';
 import 'lx_request_error.dart';
 import '../network/source_tls_context.dart';
 
-export 'lx_http_connection.dart' show isPublicLxAddress;
+export 'lx_http_connection.dart' show checkedLxUrl, isPublicLxAddress, lxHost;
 
 // LX Mobile userApi/request.js (not the generic music SDK fetch).
 const _apiDefaultTimeout = Duration(seconds: 13);
 const _apiMaxTimeout = Duration(seconds: 60);
 const _apiBodyLimit = 48 * 1024;
 
-String? lxHost(String value) {
-  final host = value.trim().toLowerCase();
-  if (host.length > 253 || InternetAddress.tryParse(host) != null) return null;
-  final labels = host.split('.');
-  final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
-  if (labels.length < 2 ||
-      !RegExp(r'^[a-z]').hasMatch(labels.last) ||
-      !labels.every(label.hasMatch)) {
+Uri? _redirectTarget(Uri base, String location) {
+  if (location.isEmpty ||
+      location.length > 2048 ||
+      RegExp(r'[\x00-\x20\x7f\\]').hasMatch(location)) {
     return null;
   }
-  return host;
-}
-
-Uri? checkedLxUrl(Object? raw) => checkedLxEndpoint(raw)?.uri;
-
-LxEndpoint? checkedLxEndpoint(Object? raw) {
-  if (raw is! String ||
-      raw.length > 2048 ||
-      RegExp(r'[\x00-\x20\x7f\\]').hasMatch(raw)) {
-    return null;
-  }
-  var uri = Uri.tryParse(raw);
-  final upgraded = uri?.scheme == 'http';
-  if (uri != null &&
-      uri.scheme == 'http' &&
-      uri.port == 80 &&
-      lxHost(uri.host) == uri.host) {
-    uri = uri.replace(scheme: 'https', port: 443);
-  }
-  return uri != null &&
-          uri.scheme == 'https' &&
-          uri.port == 443 &&
-          !uri.authority.contains('@') &&
-          !uri.hasFragment &&
-          lxHost(uri.host) == uri.host
-      ? (uri: uri, upgraded: upgraded)
-      : null;
+  final relative = Uri.tryParse(location);
+  return relative == null
+      ? null
+      : checkedLxUrl(base.resolveUri(relative).toString());
 }
 
 String _checkedWebHeader(String value, {required bool origin}) {
@@ -86,7 +59,7 @@ String _checkedWebHeader(String value, {required bool origin}) {
 
 final class LxApiRequest {
   const LxApiRequest._(
-    this.endpoint,
+    this.uri,
     this.method,
     this.headers,
     this.body,
@@ -97,8 +70,7 @@ final class LxApiRequest {
     this.onRedirect,
     this.beforeHop,
   );
-  final LxEndpoint endpoint;
-  Uri get uri => endpoint.uri;
+  final Uri uri;
   final String method;
   final Map<String, String> headers;
   final Uint8List? body;
@@ -107,21 +79,23 @@ final class LxApiRequest {
   final bool responseBytes;
   final bool followRedirects;
   final void Function()? onRedirect;
-  final void Function(LxEndpoint)? beforeHop;
+  final void Function(Uri)? beforeHop;
 
   static LxApiRequest parse(
     Map<String, Object?> message, {
     void Function()? onRedirect,
-    void Function(LxEndpoint)? beforeHop,
+    void Function(Uri)? beforeHop,
   }) {
-    final endpoint = checkedLxEndpoint(message['url']);
-    if (endpoint == null) {
+    final uri = checkedLxUrl(message['url']);
+    if (uri == null) {
       throw const LxRequestException(LxRequestFailure.apiAddress);
     }
     final options = message['options'];
     if (options is! Map) throw const FormatException('LX options');
     final verb = options['method'] ?? 'GET';
-    if (verb is! String) throw const FormatException('LX method');
+    if (verb is! String) {
+      throw const LxRequestException(LxRequestFailure.method);
+    }
     final method = verb.toUpperCase();
     if (!const {'GET', 'HEAD', 'POST'}.contains(method)) {
       throw const LxRequestException(LxRequestFailure.method);
@@ -132,7 +106,7 @@ final class LxApiRequest {
     };
     final supplied = options['headers'];
     if (supplied != null && supplied is! Map) {
-      throw const FormatException('LX headers');
+      throw const LxRequestException(LxRequestFailure.headers);
     }
     for (final entry in (supplied as Map? ?? const {}).entries) {
       final name = entry.key;
@@ -179,12 +153,22 @@ final class LxApiRequest {
     }
     Uint8List? body;
     final value = options['body'];
+    final mobile = options['_responseBytes'] != true;
     final form = options['form'];
     final multipart = options['formData'];
+    if (mobile &&
+        method == 'POST' &&
+        form == null &&
+        multipart == null &&
+        !(value is Map && value['type'] == 'Buffer')) {
+      headers.putIfAbsent('content-type', () => 'application/json');
+    }
     if (value != null || form != null || multipart != null) {
       if (method != 'POST' ||
-          [value, form, multipart].where((part) => part != null).length > 1) {
-        throw const FormatException('LX body');
+          (!mobile &&
+              [value, form, multipart].where((part) => part != null).length >
+                  1)) {
+        throw const LxRequestException(LxRequestFailure.body);
       }
       if (form is Map) {
         final fields = <String>[];
@@ -194,17 +178,27 @@ final class LxApiRequest {
                   entry.value is! String &&
                   entry.value is! num &&
                   entry.value is! bool)) {
-            throw const FormatException('LX form');
+            throw const LxRequestException(LxRequestFailure.body);
           }
           fields.add(
             '${Uri.encodeComponent(entry.key as String)}='
             '${Uri.encodeComponent(entry.value?.toString() ?? 'null')}',
           );
         }
-        headers['content-type'] = 'application/x-www-form-urlencoded';
-        body = utf8.encode(fields.join('&'));
+        headers.putIfAbsent(
+          'content-type',
+          () => 'application/x-www-form-urlencoded',
+        );
+        final encoded = fields.join('&');
+        body = utf8.encode(
+          mobile &&
+                  headers['content-type'] == 'application/json' &&
+                  encoded.isNotEmpty
+              ? jsonEncode(encoded)
+              : encoded,
+        );
       } else if (form != null) {
-        throw const FormatException('LX form');
+        throw const LxRequestException(LxRequestFailure.body);
       } else if (multipart is Map && multipart.length <= 64) {
         final random = Random.secure();
         final boundary =
@@ -244,7 +238,13 @@ final class LxApiRequest {
         }
         body = Uint8List.fromList(bytes.cast<int>());
       } else if (value is String) {
-        body = utf8.encode(value);
+        body = utf8.encode(
+          mobile &&
+                  value.isNotEmpty &&
+                  headers['content-type'] == 'application/json'
+              ? jsonEncode(value)
+              : value,
+        );
       } else {
         body = utf8.encode(jsonEncode(value));
         headers.putIfAbsent('content-type', () => 'application/json');
@@ -260,7 +260,7 @@ final class LxApiRequest {
           )
         : _apiDefaultTimeout;
     return LxApiRequest._(
-      endpoint,
+      uri,
       method,
       headers,
       body,
@@ -277,26 +277,28 @@ final class LxApiRequest {
 /// Only anonymous catalog, script API and managed media use the active Android source anchors.
 /// Windows Dart already loads the current-user and machine root stores.
 /// QQ account/login clients and the native direct player retain their own policy.
-Future<LxWireResponse> openManagedHttps(
+Future<LxWireResponse> openManagedWeb(
   Uri uri,
   String method,
   Map<String, String> headers,
   Uint8List? payload,
   PcmCancellation cancellation, {
   Duration timeout = lxWireTimeout,
-}) => openLxHttps(
+  bool allowHttp = false,
+}) => openLxWeb(
   uri,
   method,
   headers,
   payload,
   cancellation,
   timeout: timeout,
+  allowHttp: allowHttp,
   trustContext: Platform.isAndroid ? androidSourceTlsContext : null,
 );
 
-/// Runs one host-checked public HTTPS exchange with a total deadline.
-final class LxHttpsTransport {
-  const LxHttpsTransport({this._open});
+/// Runs one script-supplied HTTP(S) exchange with a total deadline.
+final class LxScriptHttpTransport {
+  const LxScriptHttpTransport({this._open});
   final LxWireOpen? _open;
 
   Future<Map<String, Object?>> api(
@@ -308,23 +310,23 @@ final class LxHttpsTransport {
     final deadline = Timer(request.timeout, scope.cancel);
     LxWireResponse? reply;
     try {
-      var endpoint = request.endpoint;
+      var uri = request.uri;
       var method = request.method;
       var headers = request.headers;
       var body = request.body;
       for (var redirects = 0; ; redirects++) {
         scope.check();
-        request.beforeHop?.call(endpoint);
-        final uri = endpoint.uri;
+        request.beforeHop?.call(uri);
         final open = _open;
         reply = open == null
-            ? await openManagedHttps(
+            ? await openManagedWeb(
                 uri,
                 method,
                 headers,
                 body,
                 scope,
                 timeout: request.timeout,
+                allowHttp: true,
               )
             : await open(uri, method, headers, body, scope);
         if (!request.followRedirects ||
@@ -335,13 +337,10 @@ final class LxHttpsTransport {
         if (locations == null || locations.length != 1 || redirects >= 3) {
           throw const LxRequestException(LxRequestFailure.apiAddress);
         }
-        final target = checkedLxEndpoint(
-          uri.resolve(locations.single).toString(),
-        );
-        if (target == null) {
+        final next = _redirectTarget(uri, locations.single);
+        if (next == null) {
           throw const LxRequestException(LxRequestFailure.apiAddress);
         }
-        final next = target.uri;
         final status = reply.status;
         reply.body.close();
         reply = null;
@@ -353,10 +352,10 @@ final class LxHttpsTransport {
           body = null;
           headers = Map.of(headers)..remove('content-type');
         }
-        if (uri.host != next.host && body != null) {
+        if (uri.origin != next.origin && body != null) {
           throw const LxRequestException(LxRequestFailure.apiAddress);
         }
-        if (uri.host != next.host) {
+        if (uri.origin != next.origin) {
           // Script keys are scoped to the explicitly requested origin.
           headers = {
             for (final entry in headers.entries)
@@ -369,7 +368,7 @@ final class LxHttpsTransport {
                 entry.key: entry.value,
           };
         }
-        endpoint = target;
+        uri = next;
       }
       if (reply.status == 429) {
         throw const OnlineException(OnlineErrorKind.rateLimited);
@@ -494,9 +493,17 @@ typedef LxMediaOpen = Future<FixtureRangeResponse> Function(
 Future<FixtureRangeResponse> _openMediaRange(
   Uri uri,
   Map<String, String> headers,
-  PcmCancellation cancellation,
-) async {
-  final reply = await openManagedHttps(uri, 'GET', headers, null, cancellation);
+  PcmCancellation cancellation, {
+  bool allowHttp = false,
+}) async {
+  final reply = await openManagedWeb(
+    uri,
+    'GET',
+    headers,
+    null,
+    cancellation,
+    allowHttp: allowHttp,
+  );
   return FixtureRangeResponse(
     status: reply.status,
     headers: reply.headers,
@@ -504,16 +511,30 @@ Future<FixtureRangeResponse> _openMediaRange(
   );
 }
 
+Future<FixtureRangeResponse> _openScriptMediaRange(
+  Uri uri,
+  Map<String, String> headers,
+  PcmCancellation cancellation,
+) => _openMediaRange(uri, headers, cancellation, allowHttp: true);
+
 final class LxMediaTransport implements FixtureRangeTransport {
   LxMediaTransport(
     this.uri,
     this.owner, {
     LxMediaOpen? open,
     this.trace,
-    this.source = DiagnosticSource.lx,
+
     this.backends,
-  }) : _wholeFile = false,
-       _open = open ?? _openMediaRange;
+  }) : source = DiagnosticSource.lx,
+       _wholeFile = false,
+       _open = open ?? _openScriptMediaRange;
+
+  /// The official QQ ticket/CDN path stays HTTPS-only, including redirects.
+  LxMediaTransport.qq(this.uri, this.owner, {LxMediaOpen? open, this.trace})
+    : source = DiagnosticSource.qq,
+      _wholeFile = false,
+      backends = null,
+      _open = open ?? _openMediaRange;
 
   /// Fresh downloads use a complete GET, not a playback seek/probe request.
   LxMediaTransport.download(
@@ -524,7 +545,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
     this.backends,
   }) : source = DiagnosticSource.lx,
        _wholeFile = true,
-       _open = open ?? _openMediaRange;
+       _open = open ?? _openScriptMediaRange;
 
   final Uri uri;
   final PcmCancellation owner;
@@ -557,15 +578,13 @@ final class LxMediaTransport implements FixtureRangeTransport {
     try {
       for (var hop = 0; hop <= 3; hop++) {
         scope.check();
-        final endpoint =
-            checkedLxEndpoint(next.toString()) ??
+        next =
+            checkedLxUrl(next.toString()) ??
             (throw const LxRequestException(LxRequestFailure.mediaAddress));
-        if (backends?.allows(endpoint) == false) {
-          throw const LxRequestException(
-            LxRequestFailure.upgradedBackendUnavailable,
-          );
+        if (source == DiagnosticSource.qq && next.scheme == 'http') {
+          next = next.replace(scheme: 'https', port: 443);
         }
-        next = endpoint.uri;
+        backends?.check(next);
         final reply = await _open(next, {
           'accept':
               'audio/mpeg, audio/flac, audio/wav, application/octet-stream',
@@ -585,6 +604,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
             DiagnosticField.elapsedMs: watch.elapsedMilliseconds,
             DiagnosticField.redirects: hop,
             DiagnosticField.ranged: !_wholeFile,
+            DiagnosticField.https: next.scheme == 'https',
             DiagnosticField.offset: offset,
             if (length != null && length >= 0 && length <= 512 * 1024 * 1024)
               DiagnosticField.totalBytes: length,
@@ -609,13 +629,16 @@ final class LxMediaTransport implements FixtureRangeTransport {
         if (validator != null) break;
         final locations = reply.headers['location'];
         if (locations?.length != 1) break;
-        next = next.resolve(locations!.single);
+        next =
+            _redirectTarget(next, locations!.single) ??
+            (throw const LxRequestException(LxRequestFailure.mediaAddress));
       }
       throw const OnlineException(OnlineErrorKind.rejected);
     } catch (error) {
       if (trace?.active == true && !scope.cancelled) {
         trace!.record(DiagnosticEvent.lxMediaFailure, {
           DiagnosticField.source: source,
+          DiagnosticField.https: next.scheme == 'https',
           DiagnosticField.elapsedMs: watch?.elapsedMilliseconds,
           ...diagnosticFailure(error),
         });
@@ -623,6 +646,16 @@ final class LxMediaTransport implements FixtureRangeTransport {
       unlisten();
       unlistenOwner();
       scope.cancel();
+      // Only the selecting caller can try another candidate. No retries or
+      // partial-file/Range splicing here. Official QQ never gets this policy.
+      if (backends != null &&
+          error is LxRequestException &&
+          error.isTlsFailure &&
+          !error.isScriptTls) {
+        final failure = LxRequestException.scriptTls(error);
+        backends!.rejectTls(next, failure);
+        throw failure;
+      }
       rethrow;
     }
   }

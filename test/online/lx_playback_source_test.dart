@@ -79,6 +79,10 @@ void main() {
       expect(info['singer'], 'Artist');
       expect(info['albumName'], 'Album');
       expect(info['albumMid'], 'album001');
+      expect(
+        info['img'],
+        'https://y.gtimg.cn/music/photo_new/T002R500x500M000album001.jpg',
+      );
       expect(info['interval'], '03:00');
       expect((info['types'] as List).length, 4);
       expect((info['_types'] as Map).containsKey('320k'), isTrue);

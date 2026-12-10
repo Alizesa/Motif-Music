@@ -820,51 +820,48 @@ void main() {
     );
   });
 
-  test(
-    'a verified certificate refusal stops later script candidates',
-    () async {
-      final id = await enable();
-      final recorder = DiagnosticRecorder()..setEnabled(true);
-      addTearDown(recorder.dispose);
-      transportFailure = LxRequestFailure.certificate;
-      certificateHint = LxCertificateHint.expired;
-      requestAttempts = 3;
-      await expectLater(
-        registry.resolve(
-          track,
-          OnlineQuality.standard,
-          preferredSourceId: id,
-          trace: recorder.begin(DiagnosticOperation.playback),
+  test('each explicit HTTPS candidate is independently verified', () async {
+    final id = await enable();
+    final recorder = DiagnosticRecorder()..setEnabled(true);
+    addTearDown(recorder.dispose);
+    transportFailure = LxRequestFailure.certificate;
+    certificateHint = LxCertificateHint.expired;
+    requestAttempts = 3;
+    await expectLater(
+      registry.resolve(
+        track,
+        OnlineQuality.standard,
+        preferredSourceId: id,
+        trace: recorder.begin(DiagnosticOperation.playback),
+      ),
+      throwsA(
+        isA<LxRequestException>().having(
+          (e) => e.reason,
+          'reason',
+          LxRequestFailure.certificate,
         ),
-        throwsA(
-          isA<LxRequestException>().having(
-            (e) => e.reason,
-            'reason',
-            LxRequestFailure.certificate,
-          ),
-        ),
-      );
-      expect(fetched, hasLength(1));
-      final events =
-          jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
-      expect(events.where((e) => e['event'] == 'lxApiStart'), hasLength(1));
-      final failures = events
-          .where(
-            (e) => e['event'] == 'lxApiFailure' && e['reason'] == 'certificate',
-          )
-          .toList();
-      expect(failures, hasLength(3));
-      expect(failures.map((e) => e['state']), [null, 'skipped', 'skipped']);
-      expect(
-        failures.every(
-          (e) =>
-              e['certificateHint'] == 'expired' && e['reason'] == 'certificate',
-        ),
-        isTrue,
-      );
-      expect(opened, isEmpty);
-    },
-  );
+      ),
+    );
+    expect(fetched, hasLength(3));
+    final events =
+        jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
+    expect(events.where((e) => e['event'] == 'lxApiStart'), hasLength(3));
+    final failures = events
+        .where(
+          (e) => e['event'] == 'lxApiFailure' && e['reason'] == 'certificate',
+        )
+        .toList();
+    expect(failures, hasLength(3));
+    expect(failures.map((e) => e['state']), [null, null, null]);
+    expect(
+      failures.every(
+        (e) =>
+            e['certificateHint'] == 'expired' && e['reason'] == 'certificate',
+      ),
+      isTrue,
+    );
+    expect(opened, isEmpty);
+  });
 
   test(
     'the last DNS or TLS failure remains visible through managed playback',

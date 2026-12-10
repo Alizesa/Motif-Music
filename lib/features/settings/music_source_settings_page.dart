@@ -129,7 +129,8 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
         ),
       ),
       Text(
-        '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。',
+        '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。'
+        '请只导入可信音源：脚本提供的 HTTP 地址按明文连接。',
         style: Theme.of(context).textTheme.bodySmall,
       ),
       if (manager.busy || !manager.ready && manager.error == null)

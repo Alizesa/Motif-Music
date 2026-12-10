@@ -1,23 +1,19 @@
-/// Provenance is kept outside script options. Only [uri] can be opened:
-/// it has already passed the public HTTPS URL policy.
-typedef LxEndpoint = ({Uri uri, bool upgraded});
+import 'lx_request_error.dart';
 
-/// One foreground selection, speculative slot or download. Never persisted,
-/// shared between tracks, or used to alter TLS/trust policy.
+/// Per selection, never a global ban or a retry list. A script can choose
+/// another backend, or make a new verified HTTPS connection. It cannot turn
+/// a TLS refusal into a cleartext request to that peer in the same operation.
 final class LxBackendSelection {
-  String? _host, _source;
+  final _refused = <String, LxRequestException>{};
 
-  bool get recovering => _host != null;
-  bool needsIndependentReply(String sourceId) => _source == sourceId;
-  bool excludesHost(String host) => _host == host;
-  bool allows(LxEndpoint endpoint) =>
-      !recovering || (!endpoint.upgraded && !excludesHost(endpoint.uri.host));
+  void rejectTls(Uri hop, LxRequestException error) {
+    if (hop.scheme == 'https') _refused[hop.host] = error;
+  }
 
-  void abandonUpgrade(String sourceId, String host) {
-    if (recovering) {
-      throw StateError('Already selecting an independent HTTPS backend');
-    }
-    _source = sourceId;
-    _host = host;
+  LxRequestException? refusal(Uri uri) =>
+      uri.scheme == 'http' ? _refused[uri.host] : null;
+
+  void check(Uri uri) {
+    if (refusal(uri) case final failure?) throw failure;
   }
 }

@@ -657,16 +657,15 @@ void main() {
     });
   }
 
-  test('legacy backup does not bypass LX TLS policy', () async {
+  test('untrusted media is refused; only an explicitly selected legacy backup is eligible', () async {
     beforeMedia = (_) async =>
         throw const LxRequestException(LxRequestFailure.tls);
-    await expectLater(
-      playOne(fallback: 'qq'),
-      throwsA(isA<LxRequestException>()),
-    );
-    expect(attempts, ['tx/A/128k']);
-    expect(opens, ['A']);
+    await expectLater(playOne(), throwsA(isA<LxRequestException>()));
     expect(qq.calls, isEmpty);
+    expect((await playOne(fallback: 'qq')).sourceId, 'qq');
+    expect(qq.calls, hasLength(1));
+    expect(opens, isNotEmpty);
+    expect(opens, everyElement('A'));
   });
 
   test(
@@ -754,11 +753,11 @@ void main() {
       },
     );
   }
-  test('certificate refusal cannot rotate the playback source', () async {
+  test('every selected candidate must pass its own media handshake', () async {
     beforeMedia = (_) async =>
         throw const LxRequestException(LxRequestFailure.certificate);
     await expectLater(play(), throwsA(isA<LxRequestException>()));
-    expect(opens, ['A']);
+    expect(opens, ['A', 'B', 'A', 'B']);
     expect(qq.calls, isEmpty);
   });
   for (final revoke in [false, true]) {

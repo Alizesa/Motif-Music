@@ -167,7 +167,7 @@ void main() {
   ) => send({'url': 'https://api.example.test/song', 'options': {}}, work);
 
   test(
-    'changing catalog platform does not reset the abandoned script host',
+    'a platform switch cannot downgrade a refused HTTPS peer to cleartext',
     () async {
       await install();
       apiReply = (req, scope) async {
@@ -181,14 +181,14 @@ void main() {
       reply = (platform, send, scope) async {
         if (platform == 'tx') {
           await send({
-            'url': 'http://first.fixture.invalid/find?id=1',
+            'url': 'https://first.fixture.invalid/find?id=1',
             'options': {},
           }, scope);
           return {'error': 'unavailable'};
         }
         expect(
           await send({
-            'url': 'https://first.fixture.invalid/again',
+            'url': 'http://first.fixture.invalid/again',
             'options': {},
           }, scope),
           {'error': 'denied'},

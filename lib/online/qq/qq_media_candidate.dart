@@ -16,12 +16,11 @@ final class _QqMediaCandidate {
     required this.candidates,
     required this.trace,
     required this.budget,
-  }) : transport = LxMediaTransport(
+  }) : transport = LxMediaTransport.qq(
          address,
          owner,
          open: opener,
          trace: trace,
-         source: DiagnosticSource.qq,
        ),
        inspection = trace?.active == true ? LxMediaInspection() : null;
   final LxMediaTransport transport;

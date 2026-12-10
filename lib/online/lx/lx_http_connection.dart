@@ -29,17 +29,55 @@ typedef LxWireOpen = Future<LxWireResponse> Function(
   PcmCancellation cancellation,
 );
 
+String? lxHost(String value) {
+  final host = value.trim().toLowerCase();
+  if (host.length > 253 || InternetAddress.tryParse(host) != null) return null;
+  final labels = host.split('.');
+  final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+  if (labels.length < 2 ||
+      !RegExp(r'^[a-z]').hasMatch(labels.last) ||
+      !labels.every(label.hasMatch)) {
+    return null;
+  }
+  return host;
+}
+
+/// Public script endpoints keep their declared scheme and standard port. The
+/// dialer separately checks DNS answers and pins the actual TCP peer per hop.
+Uri? checkedLxUrl(Object? raw) {
+  if (raw is! String ||
+      raw.length > 2048 ||
+      RegExp(r'[\x00-\x20\x7f\\]').hasMatch(raw)) {
+    return null;
+  }
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      !((uri.scheme == 'https' && uri.port == 443) ||
+          (uri.scheme == 'http' && uri.port == 80)) ||
+      uri.authority.contains('@') ||
+      uri.hasFragment ||
+      lxHost(uri.host) != uri.host) {
+    return null;
+  }
+  return uri;
+}
+
 /// Opens one checked hop. Keep the raw TCP socket until TLS setup finishes so
 /// cancellation can also abandon a handshake that never responds.
-Future<LxWireResponse> openLxHttps(
+Future<LxWireResponse> openLxWeb(
   Uri uri,
   String method,
   Map<String, String> headers,
   Uint8List? payload,
   PcmCancellation cancellation, {
+  bool allowHttp = false,
   Duration timeout = lxWireTimeout,
   Future<SecurityContext?> Function()? trustContext,
 }) async {
+  if (checkedLxUrl(uri.toString()) == null ||
+      (!allowHttp && uri.scheme != 'https')) {
+    throw const LxRequestException(LxRequestFailure.apiAddress);
+  }
   final stopping = PcmCancellation();
   final unlisten = cancellation.listen(stopping.cancel);
   var timedOut = false;
@@ -56,7 +94,7 @@ Future<LxWireResponse> openLxHttps(
     phase = LxRequestFailure.connect;
     stopping.check();
     final task = await stopping.until(
-      RawSocket.startConnect(approved, 443),
+      RawSocket.startConnect(approved, uri.port),
       discard: (late) {
         unawaited(
           late.socket.then<void>(
@@ -79,24 +117,28 @@ Future<LxWireResponse> openLxHttps(
     }
     final closeRaw = stopping.listen(() => unawaited(raw.close()));
     try {
-      if (!_sameAddress(raw.remoteAddress, approved) || raw.remotePort != 443) {
+      if (!_sameAddress(raw.remoteAddress, approved) ||
+          raw.remotePort != uri.port) {
         throw const LxRequestException(LxRequestFailure.privateAddress);
       }
       final host = uri.host;
-      phase = LxRequestFailure.tls;
-      final context = trustContext == null
-          ? null
-          : await stopping.until(trustContext());
-      stopping.check();
-      final secure = await stopping.until(
-        secureLxSocket(raw, host, context),
-        discard: (late) => unawaited(late.close()),
-      );
-      if (stopping.cancelled) {
-        unawaited(secure.close());
+      RawSocket socket = raw;
+      if (uri.scheme == 'https') {
+        phase = LxRequestFailure.tls;
+        final context = trustContext == null
+            ? null
+            : await stopping.until(trustContext());
         stopping.check();
+        socket = await stopping.until(
+          secureLxSocket(raw, host, context),
+          discard: (late) => unawaited(late.close()),
+        );
+        if (stopping.cancelled) {
+          unawaited(socket.close());
+          stopping.check();
+        }
       }
-      body = LxSocketBody(secure, stopping, unlisten, timeout);
+      body = LxSocketBody(socket, stopping, unlisten, timeout);
       phase = LxRequestFailure.response;
       final path = uri.path.isEmpty ? '/' : uri.path;
       final target = uri.hasQuery ? '$path?${uri.query}' : path;
@@ -248,7 +290,7 @@ final class LxSocketBody implements LxWireBody {
   }
 
   final Duration _readTimeout;
-  final RawSecureSocket _socket;
+  final RawSocket _socket;
   final PcmCancellation _scope;
   final void Function() _unlisten;
   final StreamIterator<RawSocketEvent> _events;

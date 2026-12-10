@@ -2,6 +2,7 @@ import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../network/request_coordinator.dart';
 import '../qq/qq_track.dart';
+import '../qq/qq_response_parser.dart' show validQqMid;
 import 'lx_music_platform.dart';
 
 /// Boundary for an isolated LX JavaScript host. This slice does not load or
@@ -120,6 +121,7 @@ Map<String, Object?> lxQqMusicInfo(QqTrack track) {
   };
   final seconds = track.durationMs == null ? null : track.durationMs! ~/ 1000;
   final interval = seconds == null ? null : lxInterval(seconds);
+  final albumMid = track.albumMid ?? '';
   return {
     'source': 'tx',
     'songmid': track.mid,
@@ -128,12 +130,16 @@ Map<String, Object?> lxQqMusicInfo(QqTrack track) {
     'name': track.title,
     'singer': track.artists.join('、'),
     'albumName': track.album,
-    'albumId': track.albumMid ?? '',
-    'albumMid': track.albumMid ?? '',
+    'albumId': albumMid,
+    'albumMid': albumMid,
     'interval': interval,
     'types': types,
     '_types': mappedTypes,
-    'img': '',
+    // Same public cover locator as LX's tx musicInfo. Never fetch artwork
+    // here or pass an account-provided/signed image URL into the worker.
+    'img': validQqMid(albumMid)
+        ? 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg'
+        : '',
     'typeUrl': <String, Object?>{},
   };
 }
