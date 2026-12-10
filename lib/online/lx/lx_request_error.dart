@@ -12,6 +12,7 @@ enum LxRequestFailure {
   connect,
   tls,
   certificate,
+  upgradedBackendUnavailable,
   response,
   timeout,
   scriptTimeout,
@@ -26,13 +27,15 @@ final class LxRequestException extends OnlineException {
   const LxRequestException(this.reason)
     : certificateHint = null,
       super(
-        reason == LxRequestFailure.dns ||
-                reason == LxRequestFailure.connect ||
-                reason == LxRequestFailure.tls ||
-                reason == LxRequestFailure.certificate ||
-                reason == LxRequestFailure.response ||
-                reason == LxRequestFailure.timeout ||
-                reason == LxRequestFailure.scriptTimeout
+        reason == LxRequestFailure.upgradedBackendUnavailable
+            ? OnlineErrorKind.unavailable
+            : reason == LxRequestFailure.dns ||
+                  reason == LxRequestFailure.connect ||
+                  reason == LxRequestFailure.tls ||
+                  reason == LxRequestFailure.certificate ||
+                  reason == LxRequestFailure.response ||
+                  reason == LxRequestFailure.timeout ||
+                  reason == LxRequestFailure.scriptTimeout
             ? OnlineErrorKind.transport
             : reason == LxRequestFailure.headers ||
                   reason == LxRequestFailure.method ||
@@ -64,6 +67,8 @@ final class LxRequestException extends OnlineException {
     LxRequestFailure.dns => '音源域名解析失败，请检查网络后重试。',
     LxRequestFailure.connect => '无法连接音源服务器，请稍后重试。',
     LxRequestFailure.tls => '未能与音源建立 HTTPS 连接，请检查网络后重试。',
+    LxRequestFailure.upgradedBackendUnavailable =>
+      '音源的 HTTP 后端升级 HTTPS 后证书链不受信任，未能取得合格的独立 HTTPS 地址。',
     LxRequestFailure.certificate =>
       '音源：${certificateFailureMessage(certificateHint ?? SourceCertificateHint.unknown)}',
     LxRequestFailure.response => '音源连接在返回数据时中断，请稍后重试。',

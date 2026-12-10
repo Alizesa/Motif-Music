@@ -10,6 +10,7 @@ import 'download_source.dart';
 import 'playback_source.dart';
 import '../qq/qq_track.dart';
 import '../lx/lx_ordered_source.dart';
+import '../lx/lx_backend_selection.dart';
 import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
 import '../lx/lx_music_platform.dart';
@@ -116,6 +117,7 @@ class MusicSourceRegistry {
     required void Function(int) onTotal,
     List<String> scriptOrder = const [],
   }) async {
+    final backends = LxBackendSelection();
     if (sourceId == lxOrderedSourceId) {
       return trySourceOrder(
         sources: _ordered(scriptOrder),
@@ -131,6 +133,7 @@ class MusicSourceRegistry {
           cancellation: work,
           trace: trace,
           onlyPlatform: platform,
+          backends: backends,
           write: (bytes) {
             accept();
             return write(bytes);
@@ -148,6 +151,7 @@ class MusicSourceRegistry {
       quality,
       cancellation: cancellation,
       trace: trace,
+      backends: backends,
       write: write,
       onTotal: onTotal,
     );
@@ -162,6 +166,7 @@ class MusicSourceRegistry {
     required void Function(int) onTotal,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    required LxBackendSelection backends,
   }) async {
     _checkActive(null);
     cancellation.check();
@@ -176,8 +181,8 @@ class MusicSourceRegistry {
         _sourceFacts(source.id, quality),
       );
     }
-    final extension = onlyPlatform != null
-        ? await (resolver as OrderedLxSource).transfer(
+    final extension = resolver is OrderedLxSource
+        ? await resolver.transfer(
             track,
             quality,
             cancellation: cancellation,
@@ -185,6 +190,7 @@ class MusicSourceRegistry {
             onTotal: onTotal,
             trace: trace,
             onlyPlatform: onlyPlatform,
+            backends: backends,
           )
         : await resolver.transfer(
             track,
@@ -401,6 +407,7 @@ class MusicSourceRegistry {
       await ensureSources();
       _checkActive(checkActive);
     }
+    final backends = LxBackendSelection();
     var scriptTrack = track;
     var planned = !_needsQualityDetail(track, quality);
     var tier = planned ? track.scriptTier(quality) : quality;
@@ -453,6 +460,7 @@ class MusicSourceRegistry {
         scope,
         trace,
         onlyPlatform: platform,
+        backends: backends,
       );
       return stream.forPreference(quality);
     }
@@ -542,6 +550,7 @@ class MusicSourceRegistry {
     PcmCancellation? cancellation,
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
+    required LxBackendSelection backends,
   }) async {
     final facts = trace?.active == true ? _sourceFacts(id, quality) : null;
     if (facts != null) trace!.record(DiagnosticEvent.sourceRequest, facts);
@@ -554,6 +563,7 @@ class MusicSourceRegistry {
         cancellation,
         trace,
         onlyPlatform: onlyPlatform,
+        backends: backends,
       );
       trace?.record(DiagnosticEvent.sourceReady);
       return stream;
@@ -573,6 +583,7 @@ class MusicSourceRegistry {
     PcmCancellation? cancellation,
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
+    required LxBackendSelection backends,
   }) async {
     _checkActive(checkActive);
     cancellation?.check();
@@ -581,13 +592,14 @@ class MusicSourceRegistry {
         managed ?? _builtIn.where((source) => source.id == id).firstOrNull;
     if (source == null) throw const OnlineException(OnlineErrorKind.closed);
     final resolver = source.resolver;
-    final stream = onlyPlatform != null
-        ? await (resolver as OrderedLxSource).resolveCancellable(
+    final stream = resolver is OrderedLxSource
+        ? await resolver.resolveCancellable(
             track,
             quality,
-            cancellation!,
+            cancellation ?? PcmCancellation(),
             trace: trace,
             onlyPlatform: onlyPlatform,
+            backends: backends,
           )
         : resolver is CancellablePlaybackSource
         ? await resolver.resolveCancellable(

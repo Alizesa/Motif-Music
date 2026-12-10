@@ -7,6 +7,7 @@ import 'package:motif/online/domain/download_source.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
+import 'package:motif/online/lx/lx_backend_selection.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/qq/qq_track.dart';
 
@@ -30,6 +31,7 @@ class OrderedScriptStub extends Fake implements OrderedLxSource {
     required void Function(int) onTotal,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   }) async {
     transfers++;
     cancellation.check();

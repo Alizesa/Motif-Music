@@ -7,6 +7,7 @@ import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
 import 'lx_music_platform.dart';
+import 'lx_backend_selection.dart';
 import 'lx_audio_check.dart';
 import 'lx_request_error.dart';
 
@@ -24,6 +25,7 @@ abstract interface class OrderedLxSource
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   });
 
   @override
@@ -35,6 +37,7 @@ abstract interface class OrderedLxSource
     required void Function(int) onTotal,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   });
 }
 

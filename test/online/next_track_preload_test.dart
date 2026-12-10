@@ -19,6 +19,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
+import 'package:motif/online/lx/lx_backend_selection.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/qq/qq_track.dart';
@@ -607,6 +608,7 @@ class _WarmSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   }) async {
     cancellation.check();
     played.add(track);
@@ -624,6 +626,7 @@ class _WarmSource implements LxPreloadSource {
     required void Function(int) onTotal,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   }) => throw StateError('preload must not use the download path');
   @override
   void close() => _lifetime.cancel();

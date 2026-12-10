@@ -10,6 +10,7 @@ import 'fixture/lx_fixture_wave.dart';
 import 'lx_http_connection.dart';
 import 'lx_music_platform.dart';
 import 'lx_network.dart';
+import 'lx_backend_selection.dart';
 import 'lx_request_error.dart';
 
 enum LxMatchReason {
@@ -44,8 +45,9 @@ final class LxPlatformCatalog {
     LxPlatform platform,
     QqTrack track,
     OnlineQuality quality,
-    PcmCancellation cancellation,
-  ) async {
+    PcmCancellation cancellation, {
+    LxBackendSelection? backends,
+  }) async {
     cancellation.check();
     const insufficient = (
       reason: LxMatchReason.insufficientMetadata,
@@ -113,6 +115,11 @@ final class LxPlatformCatalog {
         reason: cached.match.reason,
         music: cached.match.song?.musicInfo(),
         cached: true,
+      );
+    }
+    if (backends?.excludesHost(uri.host) == true) {
+      throw const LxRequestException(
+        LxRequestFailure.upgradedBackendUnavailable,
       );
     }
     final scope = PcmCancellation();

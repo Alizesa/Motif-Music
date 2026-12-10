@@ -1,8 +1,10 @@
 import '../domain/online_error.dart';
+import 'lx_backend_selection.dart';
 
 /// One speculative budget for the entire selected-source prefix. Foreground
 /// resolution has its own unchanged deadlines and request policy.
 final class LxPreloadBudget {
+  final backends = LxBackendSelection();
   static const maxCandidates = 3;
   static const maxScriptRequests = 4;
   static const maxMediaBytes = 160 * 1024;

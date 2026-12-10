@@ -166,6 +166,51 @@ void main() {
     PcmCancellation work,
   ) => send({'url': 'https://api.example.test/song', 'options': {}}, work);
 
+  test(
+    'changing catalog platform does not reset the abandoned script host',
+    () async {
+      await install();
+      apiReply = (req, scope) async {
+        if (req.uri.host == 'first.fixture.invalid') {
+          throw const LxRequestException.certificate(
+            LxCertificateHint.untrustedIssuer,
+          );
+        }
+        return {'statusCode': 200};
+      };
+      reply = (platform, send, scope) async {
+        if (platform == 'tx') {
+          await send({
+            'url': 'http://first.fixture.invalid/find?id=1',
+            'options': {},
+          }, scope);
+          return {'error': 'unavailable'};
+        }
+        expect(
+          await send({
+            'url': 'https://first.fixture.invalid/again',
+            'options': {},
+          }, scope),
+          {'error': 'denied'},
+        );
+        final accepted = await send({
+          'url': 'https://second.fixture.invalid/find?mid=2',
+          'options': {},
+        }, scope);
+        expect(accepted.containsKey('response'), true);
+        return {'url': _url};
+      };
+      final stream = await play() as ControlledOnlineStream;
+      try {
+        expect(fetches, 2);
+        expect(attempts, ['tx', 'kw']);
+        expect(wire.queries, [LxPlatform.kw]);
+      } finally {
+        stream.input.close();
+        stream.owner.cancel();
+      }
+    },
+  );
   test('a KG pin bypasses tx and kw and survives restart; auto restores original order', () async {
     await install();
     expect(await manager.selectPlatform(id, LxPlatform.kg), isTrue);

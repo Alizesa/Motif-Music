@@ -22,6 +22,7 @@ import 'lx_download.dart';
 import 'lx_network.dart';
 import 'lx_request_error.dart';
 import 'lx_address_resolver.dart';
+import 'lx_backend_selection.dart';
 import 'lx_source_store.dart';
 import 'lx_script_file.dart' show LxScriptFileError;
 import 'lx_music_platform.dart';
@@ -380,10 +381,12 @@ final class _ManagedLxSource implements LxPreloadSource {
     required void Function(int) onTotal,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   }) async {
     if (!source.qualities.contains(quality)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
     }
+    final selection = backends ?? LxBackendSelection();
     final work = PcmCancellation();
     final release = _lifetime.listen(work.cancel);
     final detach = cancellation.listen(work.cancel);
@@ -398,6 +401,7 @@ final class _ManagedLxSource implements LxPreloadSource {
           trace,
           onlyPlatform: onlyPlatform,
           requireDuration: download == null || onlyPlatform != null,
+          backends: selection,
         );
       } on OnlineException catch (error) {
         if (trace?.active == true) {
@@ -423,6 +427,7 @@ final class _ManagedLxSource implements LxPreloadSource {
                 target.uri,
                 work,
                 open: mediaOpen,
+                backends: selection,
                 trace: trace,
               ),
               work,
@@ -478,12 +483,14 @@ final class _ManagedLxSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
   }) => _resolvePlayback(
     track,
     quality,
     cancellation,
     trace: trace,
     onlyPlatform: onlyPlatform,
+    backends: backends,
   );
 
   @override
@@ -508,11 +515,14 @@ final class _ManagedLxSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
+    LxBackendSelection? backends,
     LxPreloadBudget? preloadBudget,
   }) async {
     if (!source.qualities.contains(quality)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
     }
+    final selection =
+        backends ?? preloadBudget?.backends ?? LxBackendSelection();
     final owner = PcmCancellation();
     final release = _lifetime.listen(owner.cancel);
     final work = PcmCancellation();
@@ -529,6 +539,7 @@ final class _ManagedLxSource implements LxPreloadSource {
         trace,
         onlyPlatform: onlyPlatform,
         requireDuration: useMediaChecks,
+        backends: selection,
         preloadBudget: preloadBudget,
         accept: (target, scope, platform) => _probePlayback(
           target,
@@ -537,6 +548,7 @@ final class _ManagedLxSource implements LxPreloadSource {
           platform,
           trace,
           useMediaChecks: useMediaChecks,
+          backends: selection,
           preloadBudget: preloadBudget,
         ),
       );
@@ -584,6 +596,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     LxPlatform platform,
     DiagnosticTrace? trace, {
     required bool useMediaChecks,
+    required LxBackendSelection backends,
     required LxPreloadBudget? preloadBudget,
   }) async {
     if (preloadBudget != null && !preloadBudget.reserveMediaCandidate()) {
@@ -601,6 +614,7 @@ final class _ManagedLxSource implements LxPreloadSource {
                   target.uri,
                   owner,
                   open: mediaOpen,
+                  backends: backends,
                   trace: trace,
                 ),
                 probe,
