@@ -1,6 +1,47 @@
 import '../domain/online_error.dart';
 import '../network/source_tls_failure.dart';
 
+/// Problems with one server reply, never a permission to follow a refused hop.
+/// These are callback failures; don't cancel the other requests of the script.
+enum LxApiReplyIssue {
+  redirectAmbiguous,
+  redirectLength,
+  redirectSyntax,
+  redirectHost,
+  redirectPort,
+  redirectCredentials,
+  redirectLimit,
+  contentEncoding,
+  invalidGzip,
+  bodyFraming,
+  truncatedBody,
+  bodyLimit,
+  frameLimit,
+  invalidReply,
+}
+
+final class LxApiReplyException extends OnlineException {
+  const LxApiReplyException(this.issue, {this.status})
+    : super(OnlineErrorKind.unavailable);
+  final LxApiReplyIssue issue;
+  final int? status;
+
+  @override
+  String toString() => switch (issue) {
+    LxApiReplyIssue.redirectLimit => '音源取址接口的跳转次数过多。',
+    LxApiReplyIssue.redirectAmbiguous ||
+    LxApiReplyIssue.redirectLength ||
+    LxApiReplyIssue.redirectSyntax ||
+    LxApiReplyIssue.redirectHost ||
+    LxApiReplyIssue.redirectPort ||
+    LxApiReplyIssue.redirectCredentials => '音源取址接口返回了不能跟随的跳转地址。',
+    LxApiReplyIssue.contentEncoding ||
+    LxApiReplyIssue.invalidGzip => '音源取址接口的响应无法解码。',
+    LxApiReplyIssue.bodyLimit || LxApiReplyIssue.frameLimit => '音源取址接口返回的内容过大。',
+    _ => '音源取址接口未返回完整的响应。',
+  };
+}
+
 enum LxRequestFailure {
   apiAddress,
   mediaAddress,

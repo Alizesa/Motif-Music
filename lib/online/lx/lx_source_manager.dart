@@ -411,6 +411,7 @@ final class _ManagedLxSource implements LxPreloadSource {
           );
         }
         if (error is LxRequestException ||
+            error is LxApiReplyException ||
             error is LxAudioCheckFailure ||
             (error.kind != OnlineErrorKind.unavailable &&
                 error.kind != OnlineErrorKind.operationRejected &&

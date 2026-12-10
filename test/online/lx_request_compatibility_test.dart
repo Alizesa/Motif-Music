@@ -392,11 +392,17 @@ void main() {
   test(
     'private redirect targets and redirect loops are still bounded per request',
     () async {
-      for (final location in [
-        'https://127.0.0.1/track',
-        r'\invalid/track',
-        'http://[bad',
-        '/repeat',
+      for (final (location, issue) in [
+        ('https://127.0.0.1/track', LxApiReplyIssue.redirectHost),
+        (r'\invalid/track', LxApiReplyIssue.redirectSyntax),
+        (
+          'https://user@other.example.test/',
+          LxApiReplyIssue.redirectCredentials,
+        ),
+        ('https://other.example.test:8443/', LxApiReplyIssue.redirectPort),
+        ('/repeat', LxApiReplyIssue.redirectLimit),
+        ('http://[bad', null),
+        ('data:,not-web', null),
       ]) {
         var calls = 0;
         final body = _Body([]);
@@ -417,10 +423,19 @@ void main() {
             );
           },
         );
-        await expectLater(
-          transport.api(parsed, PcmCancellation()),
-          throwsA(isA<LxRequestException>()),
-        );
+        final result = transport.api(parsed, PcmCancellation());
+        if (issue == null) {
+          expect((await result)['statusCode'], 302);
+        } else {
+          await expectLater(
+            result,
+            throwsA(
+              isA<LxApiReplyException>()
+                  .having((e) => e.issue, 'reason', issue)
+                  .having((e) => e.status, 'status', 302),
+            ),
+          );
+        }
         expect(calls, location == '/repeat' ? 4 : 1);
         expect(body.closed, isTrue);
       }

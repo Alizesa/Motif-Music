@@ -9,6 +9,8 @@ import 'lx_request_error.dart';
 import '../domain/online_error.dart';
 import '../network/source_tls_failure.dart';
 
+const lxScriptUrlLimit = 2048;
+const lxApiRedirectUrlLimit = 8192;
 const lxWireTimeout = Duration(seconds: 6);
 typedef LxWireResponse = ({
   int status,
@@ -29,9 +31,19 @@ typedef LxWireOpen = Future<LxWireResponse> Function(
   PcmCancellation cancellation,
 );
 
-String? lxHost(String value) {
+enum LxWireUse { managedHttps, scriptApi, scriptMedia }
+
+String? lxHost(String value, {bool allowPublicIp = false}) {
   final host = value.trim().toLowerCase();
-  if (host.length > 253 || InternetAddress.tryParse(host) != null) return null;
+  if (host.length > 253) return null;
+  final ip = InternetAddress.tryParse(host);
+  if (ip != null) {
+    if (!allowPublicIp || !isPublicLxAddress(ip)) return null;
+    // Use a single textual identity for pinning and the TLS-to-HTTP guard.
+    final canonical = InternetAddress.fromRawAddress(ip.rawAddress).address
+        .toLowerCase();
+    return canonical == host ? host : null;
+  }
   final labels = host.split('.');
   final label = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
   if (labels.length < 2 ||
@@ -44,9 +56,13 @@ String? lxHost(String value) {
 
 /// Public script endpoints keep their declared scheme and standard port. The
 /// dialer separately checks DNS answers and pins the actual TCP peer per hop.
-Uri? checkedLxUrl(Object? raw) {
+Uri? checkedLxUrl(
+  Object? raw, {
+  int limit = lxScriptUrlLimit,
+  bool allowPublicIp = false,
+}) {
   if (raw is! String ||
-      raw.length > 2048 ||
+      raw.length > limit ||
       RegExp(r'[\x00-\x20\x7f\\]').hasMatch(raw)) {
     return null;
   }
@@ -56,7 +72,7 @@ Uri? checkedLxUrl(Object? raw) {
           (uri.scheme == 'http' && uri.port == 80)) ||
       uri.authority.contains('@') ||
       uri.hasFragment ||
-      lxHost(uri.host) != uri.host) {
+      lxHost(uri.host, allowPublicIp: allowPublicIp) != uri.host) {
     return null;
   }
   return uri;
@@ -70,12 +86,16 @@ Future<LxWireResponse> openLxWeb(
   Map<String, String> headers,
   Uint8List? payload,
   PcmCancellation cancellation, {
-  bool allowHttp = false,
+  LxWireUse use = LxWireUse.managedHttps,
   Duration timeout = lxWireTimeout,
   Future<SecurityContext?> Function()? trustContext,
 }) async {
-  if (checkedLxUrl(uri.toString()) == null ||
-      (!allowHttp && uri.scheme != 'https')) {
+  final scriptApi = use == LxWireUse.scriptApi;
+  final isScript = use != LxWireUse.managedHttps;
+  final urlLimit = scriptApi ? lxApiRedirectUrlLimit : lxScriptUrlLimit;
+  if (checkedLxUrl(uri.toString(), limit: urlLimit, allowPublicIp: isScript) ==
+          null ||
+      (!isScript && uri.scheme != 'https')) {
     throw const LxRequestException(LxRequestFailure.apiAddress);
   }
   final stopping = PcmCancellation();
@@ -89,8 +109,12 @@ Future<LxWireResponse> openLxWeb(
   LxSocketBody? body;
   try {
     stopping.check();
-    final addresses = await stopping.until(InternetAddress.lookup(uri.host));
-    final approved = selectLxPublicAddress(addresses);
+    final ip = InternetAddress.tryParse(uri.host);
+    final approved = selectLxPublicAddress(
+      ip == null
+          ? await stopping.until(InternetAddress.lookup(uri.host))
+          : [ip],
+    );
     phase = LxRequestFailure.connect;
     stopping.check();
     final task = await stopping.until(
@@ -142,9 +166,12 @@ Future<LxWireResponse> openLxWeb(
       phase = LxRequestFailure.response;
       final path = uri.path.isEmpty ? '/' : uri.path;
       final target = uri.hasQuery ? '$path?${uri.query}' : path;
+      final encoding = scriptApi && !headers.containsKey('range')
+          ? 'gzip'
+          : 'identity';
       final request = StringBuffer('$method $target HTTP/1.1\r\n')
-        ..write('Host: $host\r\n')
-        ..write('Accept-Encoding: identity\r\n')
+        ..write('Host: ${uri.authority}\r\n')
+        ..write('Accept-Encoding: $encoding\r\n')
         ..write('Connection: close\r\n');
       for (final entry in headers.entries) {
         request.write('${entry.key}: ${entry.value}\r\n');
@@ -155,7 +182,7 @@ Future<LxWireResponse> openLxWeb(
       request.write('\r\n');
       await body.send(ascii.encode(request.toString()));
       if (payload != null) await body.send(payload);
-      final metadata = await body._readHeaders(16 * 1024);
+      final metadata = await body._readHeaders(16 * 1024, urlLimit);
       stopping.check();
       return (
         status: metadata.status,
@@ -316,7 +343,7 @@ final class LxSocketBody implements LxWireBody {
     _socket.readEventsEnabled = true;
   }
 
-  Future<_Headers> _readHeaders(int capacity) async {
+  Future<_Headers> _readHeaders(int capacity, int locationLimit) async {
     final bytes = <int>[];
     for (;;) {
       final part = await _receive(1024);
@@ -335,7 +362,7 @@ final class LxSocketBody implements LxWireBody {
             bytes[end - 2] == 13 &&
             bytes[end - 1] == 10) {
           _remaining = Uint8List.sublistView(part, i + 1);
-          return _parseHeaders(bytes.sublist(0, end - 4));
+          return _parseHeaders(bytes.sublist(0, end - 4), locationLimit);
         }
       }
     }
@@ -420,7 +447,7 @@ final class LxSocketBody implements LxWireBody {
   }
 }
 
-_Headers _parseHeaders(List<int> bytes) {
+_Headers _parseHeaders(List<int> bytes, int locationLimit) {
   if (bytes.any(
     (byte) =>
         byte > 126 || (byte < 32 && byte != 13 && byte != 10 && byte != 9),
@@ -441,10 +468,12 @@ _Headers _parseHeaders(List<int> bytes) {
       throw const FixtureMediaException(FixtureMediaFailure.transport);
     }
     final value = line.substring(colon + 1).trim();
-    if (value.length > 2048 || RegExp(r'[\r\n]').hasMatch(value)) {
+    final name = line.substring(0, colon).toLowerCase();
+    if (value.length > (name == 'location' ? locationLimit : 2048) ||
+        RegExp(r'[\r\n]').hasMatch(value)) {
       throw const FixtureMediaException(FixtureMediaFailure.transport);
     }
-    (headers[line.substring(0, colon).toLowerCase()] ??= []).add(value);
+    (headers[name] ??= []).add(value);
   }
   return (
     status: int.parse(status[1]!),

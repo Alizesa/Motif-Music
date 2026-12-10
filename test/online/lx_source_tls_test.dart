@@ -80,7 +80,7 @@ keyUsage=critical,keyCertSign,cRLSign
 [server]
 basicConstraints=critical,CA:FALSE
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:$host
+subjectAltName=DNS:$host,IP:127.0.0.1
 ''');
     const key = [
       '-newkey',
@@ -377,6 +377,9 @@ subjectAltName=DNS:$host
       },
     );
     final context = await androidSourceTlsContext();
+    // Test TLS identity on an already connected loopback socket, not the public URL policy.
+    await exchange(context, name: '127.0.0.1');
+    await expectLater(exchange(context, name: '127.0.0.2'), rejected);
     await expectLater(exchange(context, name: 'wrong.motif.test'), rejected);
     await expectLater(
       exchange(context, expired: true),

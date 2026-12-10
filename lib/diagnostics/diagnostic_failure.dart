@@ -34,6 +34,7 @@ enum _Failure {
 DiagnosticFacts diagnosticFailure(Object error) => {
   DiagnosticField.reason: switch (error) {
     DownloadStorageException(:final problem) => problem,
+    LxApiReplyException(:final issue) => issue,
     LxRequestException(:final reason) => reason,
     LxAudioCheckFailure(:final issue) => issue,
     OnlineException(:final kind) => kind,
@@ -61,6 +62,8 @@ DiagnosticFacts diagnosticFailure(Object error) => {
         certificateHint ?? LxCertificateHint.unknown,
   if (error case SourceTlsFailure(hint: final hint?))
     DiagnosticField.certificateHint: hint,
+  if (error case LxApiReplyException(status: final status?))
+    DiagnosticField.status: status,
   if (error case OnlineResponseCodes(:final httpStatus))
     DiagnosticField.status: httpStatus,
   DiagnosticField.code: switch (error) {

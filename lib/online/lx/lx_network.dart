@@ -10,10 +10,12 @@ import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/online_error.dart';
 import 'fixture/lx_fixture_wave.dart';
 import 'lx_http_connection.dart';
+import 'lx_api_response.dart';
 import 'lx_backend_selection.dart';
 import 'lx_request_error.dart';
 import '../network/source_tls_context.dart';
 
+export 'lx_api_response.dart' show readLxResponseBody;
 export 'lx_http_connection.dart' show checkedLxUrl, isPublicLxAddress, lxHost;
 
 // LX Mobile userApi/request.js (not the generic music SDK fetch).
@@ -21,7 +23,11 @@ const _apiDefaultTimeout = Duration(seconds: 13);
 const _apiMaxTimeout = Duration(seconds: 60);
 const _apiBodyLimit = 48 * 1024;
 
-Uri? _redirectTarget(Uri base, String location) {
+Uri? _mediaRedirectTarget(
+  Uri base,
+  String location, {
+  required bool allowPublicIp,
+}) {
   if (location.isEmpty ||
       location.length > 2048 ||
       RegExp(r'[\x00-\x20\x7f\\]').hasMatch(location)) {
@@ -30,7 +36,42 @@ Uri? _redirectTarget(Uri base, String location) {
   final relative = Uri.tryParse(location);
   return relative == null
       ? null
-      : checkedLxUrl(base.resolveUri(relative).toString());
+      : checkedLxUrl(
+          base.resolveUri(relative).toString(),
+          allowPublicIp: allowPublicIp,
+        );
+}
+
+/// OkHttp returns the 3xx itself if there is no resolvable web Location. A
+/// resolvable but policy-forbidden target, in contrast, isn't exposed as a
+/// usable location or opened. The next independent callback is still eligible.
+Uri? _apiRedirect(Uri base, List<String>? values, int status) {
+  if (values == null || values.isEmpty) return null;
+  Never reject(LxApiReplyIssue issue) =>
+      throw LxApiReplyException(issue, status: status);
+  if (values.length != 1) reject(LxApiReplyIssue.redirectAmbiguous);
+  final value = values.single;
+  if (value.length > lxApiRedirectUrlLimit) {
+    reject(LxApiReplyIssue.redirectLength);
+  }
+  if (RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(value)) {
+    reject(LxApiReplyIssue.redirectSyntax);
+  }
+  final location = Uri.tryParse(value.trim());
+  if (location == null) return null;
+  final next = base.resolveUri(location).removeFragment();
+  if (next.scheme != 'http' && next.scheme != 'https') return null;
+  if (next.authority.contains('@')) reject(LxApiReplyIssue.redirectCredentials);
+  if (lxHost(next.host, allowPublicIp: true) != next.host) {
+    reject(LxApiReplyIssue.redirectHost);
+  }
+  if (next.port != (next.scheme == 'https' ? 443 : 80)) {
+    reject(LxApiReplyIssue.redirectPort);
+  }
+  if (next.toString().length > lxApiRedirectUrlLimit) {
+    reject(LxApiReplyIssue.redirectLength);
+  }
+  return next;
 }
 
 String _checkedWebHeader(String value, {required bool origin}) {
@@ -39,7 +80,7 @@ String _checkedWebHeader(String value, {required bool origin}) {
   if (uri == null ||
       !const {'http', 'https'}.contains(uri.scheme) ||
       uri.userInfo.isNotEmpty ||
-      lxHost(uri.host) != uri.host ||
+      lxHost(uri.host, allowPublicIp: true) != uri.host ||
       uri.port != (uri.scheme == 'https' ? 443 : 80) ||
       (origin &&
           ((uri.path.isNotEmpty && uri.path != '/') ||
@@ -86,7 +127,7 @@ final class LxApiRequest {
     void Function()? onRedirect,
     void Function(Uri)? beforeHop,
   }) {
-    final uri = checkedLxUrl(message['url']);
+    final uri = checkedLxUrl(message['url'], allowPublicIp: true);
     if (uri == null) {
       throw const LxRequestException(LxRequestFailure.apiAddress);
     }
@@ -284,7 +325,7 @@ Future<LxWireResponse> openManagedWeb(
   Uint8List? payload,
   PcmCancellation cancellation, {
   Duration timeout = lxWireTimeout,
-  bool allowHttp = false,
+  LxWireUse use = LxWireUse.managedHttps,
 }) => openLxWeb(
   uri,
   method,
@@ -292,7 +333,7 @@ Future<LxWireResponse> openManagedWeb(
   payload,
   cancellation,
   timeout: timeout,
-  allowHttp: allowHttp,
+  use: use,
   trustContext: Platform.isAndroid ? androidSourceTlsContext : null,
 );
 
@@ -317,6 +358,7 @@ final class LxScriptHttpTransport {
       for (var redirects = 0; ; redirects++) {
         scope.check();
         request.beforeHop?.call(uri);
+        if (redirects != 0) request.onRedirect?.call();
         final open = _open;
         reply = open == null
             ? await openManagedWeb(
@@ -326,25 +368,24 @@ final class LxScriptHttpTransport {
                 body,
                 scope,
                 timeout: request.timeout,
-                allowHttp: true,
+                use: LxWireUse.scriptApi,
               )
             : await open(uri, method, headers, body, scope);
         if (!request.followRedirects ||
             !const {301, 302, 303, 307, 308}.contains(reply.status)) {
           break;
         }
-        final locations = reply.headers['location'];
-        if (locations == null || locations.length != 1 || redirects >= 3) {
-          throw const LxRequestException(LxRequestFailure.apiAddress);
-        }
-        final next = _redirectTarget(uri, locations.single);
-        if (next == null) {
-          throw const LxRequestException(LxRequestFailure.apiAddress);
-        }
         final status = reply.status;
+        final next = _apiRedirect(uri, reply.headers['location'], status);
+        if (next == null) break;
+        if (redirects >= 3) {
+          throw LxApiReplyException(
+            LxApiReplyIssue.redirectLimit,
+            status: status,
+          );
+        }
         reply.body.close();
         reply = null;
-        request.onRedirect?.call();
         if ((status == 303 ||
                 ((status == 301 || status == 302) && method == 'POST')) &&
             method != 'HEAD') {
@@ -373,46 +414,23 @@ final class LxScriptHttpTransport {
       if (reply.status == 429) {
         throw const OnlineException(OnlineErrorKind.rateLimited);
       }
-      final encodings = reply.headers['content-encoding'];
-      if (encodings != null &&
-          (encodings.length != 1 ||
-              encodings.single.toLowerCase() != 'identity')) {
-        throw const OnlineException(OnlineErrorKind.malformedResponse);
-      }
-      final bytes = await readLxResponseBody(
-        reply,
-        method,
-        maximum: _apiBodyLimit,
-      );
-      final raw = request.binary || request.responseBytes;
-      if (raw && bytes.length > (request.binary ? 32 * 1024 : 16 * 1024)) {
-        throw const OnlineException(OnlineErrorKind.malformedResponse);
-      }
-      final text = utf8.decode(bytes, allowMalformed: true);
-      Object? value = text;
       try {
-        value = jsonDecode(text);
-      } on FormatException {
-        // LX delivers text if its JSON parse fails.
+        return await decodeLxApiReply(
+          reply,
+          method,
+          maximum: _apiBodyLimit,
+          binary: request.binary,
+          desktopBytes: request.responseBytes,
+        );
+      } catch (_) {
+        // A refused request is still refused even if its error page is too big,
+        // truncated or uses an unsupported encoding. Never rotate around it.
+        cancellation.check();
+        if (const {401, 403, 407}.contains(reply.status)) {
+          throw const OnlineException(OnlineErrorKind.rejected);
+        }
+        rethrow;
       }
-      return {
-        'statusCode': reply.status,
-        'statusMessage': reply.reason,
-        'headers': {
-          for (final entry in reply.headers.entries)
-            if (!const {
-              'set-cookie',
-              'set-cookie2',
-              'www-authenticate',
-              'proxy-authenticate',
-            }.contains(entry.key))
-              entry.key: entry.value.join(', '),
-        },
-        'body': request.binary ? null : value,
-        if (raw) '_rawBase64': base64Encode(bytes),
-        if (request.binary) '_binary': true,
-        if (request.responseBytes) '_desktop': true,
-      };
     } on PcmCancelled {
       cancellation.check();
       throw const LxRequestException(LxRequestFailure.timeout);
@@ -430,60 +448,6 @@ final class LxScriptHttpTransport {
   }
 }
 
-Future<Uint8List> readLxResponseBody(
-  LxWireResponse reply,
-  String method, {
-  required int maximum,
-}) async {
-  if (method == 'HEAD' || reply.status == 204 || reply.status == 304) {
-    return Uint8List(0);
-  }
-  const invalid = OnlineException(OnlineErrorKind.malformedResponse);
-  final body = reply.body;
-  final transferred = reply.headers['transfer-encoding'];
-  final lengths = reply.headers['content-length'];
-  final buffer = BytesBuilder(copy: false);
-
-  Future<void> readCount(int size) async {
-    if (size < 0 || size + buffer.length > maximum) throw invalid;
-    while (size != 0) {
-      final part = await body.read(size.clamp(1, 8192));
-      if (part.isEmpty) throw invalid;
-      buffer.add(part);
-      size -= part.length;
-    }
-  }
-
-  if (transferred != null) {
-    if (lengths != null ||
-        transferred.length != 1 ||
-        transferred.single.toLowerCase() != 'chunked') {
-      throw invalid;
-    }
-    while (true) {
-      final digits = (await body.readLine(256)).split(';').first;
-      if (!RegExp(r'^[0-9a-fA-F]{1,8}$').hasMatch(digits)) throw invalid;
-      final size = int.parse(digits, radix: 16);
-      if (size == 0) break;
-      await readCount(size);
-      if ((await body.readLine(2)).isNotEmpty) throw invalid;
-    }
-  } else if (lengths != null) {
-    if (lengths.length != 1 || !RegExp(r'^\d{1,9}$').hasMatch(lengths.single)) {
-      throw invalid;
-    }
-    await readCount(int.parse(lengths.single));
-  } else {
-    while (true) {
-      final part = await body.read(8192);
-      if (part.isEmpty) break;
-      if (buffer.length + part.length > maximum) throw invalid;
-      buffer.add(part);
-    }
-  }
-  return buffer.takeBytes();
-}
-
 typedef LxMediaOpen = Future<FixtureRangeResponse> Function(
   Uri uri,
   Map<String, String> headers,
@@ -494,7 +458,7 @@ Future<FixtureRangeResponse> _openMediaRange(
   Uri uri,
   Map<String, String> headers,
   PcmCancellation cancellation, {
-  bool allowHttp = false,
+  LxWireUse use = LxWireUse.managedHttps,
 }) async {
   final reply = await openManagedWeb(
     uri,
@@ -502,7 +466,7 @@ Future<FixtureRangeResponse> _openMediaRange(
     headers,
     null,
     cancellation,
-    allowHttp: allowHttp,
+    use: use,
   );
   return FixtureRangeResponse(
     status: reply.status,
@@ -515,7 +479,7 @@ Future<FixtureRangeResponse> _openScriptMediaRange(
   Uri uri,
   Map<String, String> headers,
   PcmCancellation cancellation,
-) => _openMediaRange(uri, headers, cancellation, allowHttp: true);
+) => _openMediaRange(uri, headers, cancellation, use: LxWireUse.scriptMedia);
 
 final class LxMediaTransport implements FixtureRangeTransport {
   LxMediaTransport(
@@ -579,7 +543,10 @@ final class LxMediaTransport implements FixtureRangeTransport {
       for (var hop = 0; hop <= 3; hop++) {
         scope.check();
         next =
-            checkedLxUrl(next.toString()) ??
+            checkedLxUrl(
+              next.toString(),
+              allowPublicIp: source == DiagnosticSource.lx,
+            ) ??
             (throw const LxRequestException(LxRequestFailure.mediaAddress));
         if (source == DiagnosticSource.qq && next.scheme == 'http') {
           next = next.replace(scheme: 'https', port: 443);
@@ -630,7 +597,11 @@ final class LxMediaTransport implements FixtureRangeTransport {
         final locations = reply.headers['location'];
         if (locations?.length != 1) break;
         next =
-            _redirectTarget(next, locations!.single) ??
+            _mediaRedirectTarget(
+              next,
+              locations!.single,
+              allowPublicIp: source == DiagnosticSource.lx,
+            ) ??
             (throw const LxRequestException(LxRequestFailure.mediaAddress));
       }
       throw const OnlineException(OnlineErrorKind.rejected);

@@ -235,6 +235,192 @@ void main() {
       },
     );
   }
+  for (final (issue, warm) in [
+    (LxApiReplyIssue.redirectPort, false),
+    (LxApiReplyIssue.truncatedBody, true),
+    (LxApiReplyIssue.frameLimit, false),
+    (LxApiReplyIssue.bodyLimit, true),
+  ]) {
+    test(
+      'a single $issue lookup does not skip other script backends (preload: $warm)',
+      () async {
+        final redirected =
+            issue == LxApiReplyIssue.truncatedBody ||
+            issue == LxApiReplyIssue.bodyLimit;
+        final failedStatus = issue == LxApiReplyIssue.redirectPort ? 302 : 200;
+        wire = (u, _, _, _, _) async {
+          if (u.host == next) return response();
+          if (issue == LxApiReplyIssue.redirectPort) {
+            return response(
+              302,
+              'https://$old:8443/never-opened?secret=fixture',
+            );
+          }
+          if (redirected && u.scheme == 'http') {
+            return response(302, 'https://$old/entity');
+          }
+          final bytes = Uint8List(
+            issue == LxApiReplyIssue.frameLimit ? 30000 : 1,
+          );
+          return (
+            status: 200,
+            reason: 'OK',
+            headers: {
+              'content-length': [
+                issue == LxApiReplyIssue.bodyLimit
+                    ? '4000000'
+                    : issue == LxApiReplyIssue.truncatedBody
+                    ? '12'
+                    : '30000',
+              ],
+            },
+            body: CatalogBody(bytes),
+          );
+        };
+        a = (send, w) async {
+          expect(await ask(send, w, 'http://$old/find'), {'error': 'denied'});
+          expect((await ask(send, w, second))['response'], isNotNull);
+          return {'url': 'https://$cdn/A.mp3'};
+        };
+        expect(await play(warm: warm), ids['A']);
+        expect(api.map((u) => u.host), [old, if (redirected) old, next]);
+        final apiEvents = events();
+        final failure = apiEvents.singleWhere(
+          (e) => e['event'] == 'lxApiFailure',
+        );
+        expect(
+          [
+            failure['candidate'],
+            failure['reason'],
+            failure['status'],
+            failure['redirects'],
+            failure['https'],
+          ],
+          [1, issue.name, failedStatus, redirected ? 1 : 0, redirected],
+        );
+        expect(
+          apiEvents
+              .where((e) => e['event'] == 'lxApiStart')
+              .map((e) => e['candidate']),
+          [1, 2],
+        );
+        expect(
+          apiEvents
+              .where((e) => e['event'] == 'lxApiResponse')
+              .map((e) => e['candidate']),
+          [2],
+        );
+        expect(jsonEncode(apiEvents), isNot(contains('secret')));
+        expect(qq.calls, isEmpty);
+        expect(scripts, ['A']);
+      },
+    );
+  }
+  for (final status in [401, 403, 407, 429]) {
+    test(
+      'an unreadable HTTP $status page remains terminal, not a candidate miss',
+      () async {
+        wire = (_, _, _, _, _) async => (
+          status: status,
+          reason: 'fixture',
+          headers: {
+            'content-encoding': ['unsupported'],
+          },
+          body: CatalogBody(Uint8List(0)),
+        );
+        await expectLater(
+          play(),
+          throwsA(
+            isA<OnlineException>().having(
+              (e) => e.kind,
+              'kind',
+              status == 429
+                  ? OnlineErrorKind.rateLimited
+                  : OnlineErrorKind.rejected,
+            ),
+          ),
+        );
+        expect(api, hasLength(1));
+        expect(media, isEmpty);
+        expect(scripts, ['A']);
+      },
+    );
+  }
+  test('unusable redirects remain visible if alone and only a selected backup is eligible', () async {
+    wire = (_, _, _, _, _) async => response(302, 'https://$old:8443/no');
+    a = (send, w) async {
+      await firstMiss(send, w);
+      return {'error': 'unavailable'};
+    };
+    await expectLater(
+      play(backup: false),
+      throwsA(
+        isA<LxApiReplyException>().having(
+          (e) => e.issue,
+          'why',
+          LxApiReplyIssue.redirectPort,
+        ),
+      ),
+    );
+    expect(media, isEmpty);
+    expect(await play(), ids['B']);
+    expect(media.single.path, '/B.mp3');
+    expect(qq.calls, isEmpty);
+  });
+  test(
+    'a malformed response cannot cancel a peer already awaiting headers',
+    () async {
+      final both = Completer<void>(), release = Completer<void>();
+      var n = 0;
+      wire = (u, _, _, _, w) async {
+        if (++n == 2) both.complete();
+        await both.future;
+        if (u.host == old) {
+          return (
+            status: 200,
+            reason: 'OK',
+            headers: {
+              'content-length': ['12'],
+            },
+            body: CatalogBody(Uint8List(1)),
+          );
+        }
+        await release.future;
+        w.check();
+        return response();
+      };
+      a = (send, w) async {
+        final bad = ask(send, w, first), good = ask(send, w, second);
+        expect(await bad, {'error': 'denied'});
+        release.complete();
+        expect((await good)['response'], isNotNull);
+        return {'url': 'https://$cdn/A.mp3'};
+      };
+      expect(await play(), ids['A']);
+      expect(api, hasLength(2));
+      expect(scripts, ['A']);
+    },
+  );
+  test('numeric script media uses the same public peer policy, never the official QQ path', () async {
+    a = (_, _) async => {'url': 'http://8.8.8.8/A.mp3'};
+    expect(await play(), ids['A']);
+    expect(media.single.host, '8.8.8.8');
+    final strict = LxMediaTransport.qq(
+      media.single,
+      owner,
+      open: (_, _, _) => throw StateError('numeric QQ candidate must not dial'),
+    );
+    await expectLater(
+      strict.open(0, null, owner),
+      throwsA(
+        isA<LxRequestException>().having(
+          (e) => e.reason,
+          'reason',
+          LxRequestFailure.mediaAddress,
+        ),
+      ),
+    );
+  });
   for (final hint in LxCertificateHint.values) {
     test(
       'a refused $hint HTTPS lookup reaches the callback, not the audio engine',

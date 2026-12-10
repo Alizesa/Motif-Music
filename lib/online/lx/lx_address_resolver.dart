@@ -250,7 +250,7 @@ final class LxAddressResolver {
       broker.close();
     }
     work.check();
-    final uri = checkedLxUrl(result['url']);
+    final uri = checkedLxUrl(result['url'], allowPublicIp: true);
     final refusal = uri == null ? null : backends.refusal(uri);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
@@ -480,7 +480,7 @@ final class _LxRequestBroker {
       });
       return refused;
     }
-    final uri = checkedLxUrl(message['url']);
+    final uri = checkedLxUrl(message['url'], allowPublicIp: true);
     if (uri == null) {
       denied ??= const LxRequestException(LxRequestFailure.apiAddress);
       trace?.record(DiagnosticEvent.lxApiFailure, {
@@ -548,6 +548,13 @@ final class _LxRequestBroker {
       final Map<String, Object?> response;
       try {
         response = await fetch(request, io);
+      } on FormatException {
+        throw const LxApiReplyException(LxApiReplyIssue.invalidReply);
+      } on OnlineException catch (error) {
+        if (error.kind == OnlineErrorKind.malformedResponse) {
+          throw const LxApiReplyException(LxApiReplyIssue.invalidReply);
+        }
+        rethrow;
       } finally {
         io.check();
       }
@@ -563,6 +570,20 @@ final class _LxRequestBroker {
         backends.check(hop);
       }
       final result = {'response': response};
+      // Reserve room for the exchange's one-use numeric ID in the same frame.
+      if (utf8
+              .encode(jsonEncode({...result, 'id': lxScriptExchangeLimit}))
+              .length >
+          lxMessageLimit) {
+        final status = response['statusCode'];
+        throw terminal ??
+            LxApiReplyException(
+              LxApiReplyIssue.frameLimit,
+              status: status is int && status >= 100 && status <= 599
+                  ? status
+                  : null,
+            );
+      }
       if (watch != null) {
         final status = response['statusCode'];
         trace?.record(DiagnosticEvent.lxApiResponse, {
@@ -575,14 +596,6 @@ final class _LxRequestBroker {
         });
       }
       _observe(candidate, null);
-      // Reserve room for the exchange's one-use numeric ID in the same frame.
-      if (utf8
-              .encode(jsonEncode({...result, 'id': lxScriptExchangeLimit}))
-              .length >
-          lxMessageLimit) {
-        _stop(const OnlineException(OnlineErrorKind.malformedResponse), io);
-        return refused;
-      }
       return result;
     } on PcmCancelled catch (error) {
       if (expired && !cancellation.cancelled && !_closed && terminal == null) {
@@ -609,7 +622,8 @@ final class _LxRequestBroker {
             : LxRequestException.scriptTls(error);
         backends.rejectTls(currentHop, failure);
         _observe(candidate, failure);
-      } else if (error.kind == OnlineErrorKind.transport) {
+      } else if (error is LxApiReplyException ||
+          error.kind == OnlineErrorKind.transport) {
         _observe(candidate, error);
       } else {
         _stop(error, io);
