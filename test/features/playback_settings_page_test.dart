@@ -124,7 +124,7 @@ void main() {
       final dropdown = find.byKey(const ValueKey('preload-cache-capacity'));
       await tester.scrollUntilVisible(dropdown, 180);
       await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<int>>(dropdown).value, 0);
+      expect(tester.widget<DropdownButton<int>>(dropdown).value, 1024);
       await tester.tap(dropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text('32 MiB').last);

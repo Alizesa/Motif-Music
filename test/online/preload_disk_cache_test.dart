@@ -34,7 +34,8 @@ void main() {
     () async {
       final source = _Source(data);
       final input =
-          cache.wrap(_stream(source), data.length).input as CachedPreloadInput;
+          cache.wrap(_stream(source), 2 * data.length).input
+              as CachedPreloadInput;
       await _until(() => input.complete);
       expect(cache.bytes, data.length);
       expect(input.seekable, isTrue);
@@ -54,7 +55,8 @@ void main() {
   test('handoff reads the stored prefix without waiting for an in-flight read, then uses the same cursor', () async {
     final source = _Source(data)..second = Completer<void>();
     final input =
-        cache.wrap(_stream(source), data.length).input as CachedPreloadInput;
+        cache.wrap(_stream(source), 2 * data.length).input
+            as CachedPreloadInput;
     await source.inSecond.future;
     expect(cache.bytes, 32 * 1024);
     input.claim();
@@ -74,22 +76,44 @@ void main() {
     expect(await _scratchFiles(root), isEmpty);
   });
 
-  test('zero and insufficient budget keep the original source; adopted data reserves capacity', () async {
+  test('disk budgets are aggregate; reserve at most half or 64 MiB per next track', () async {
+    const mib = 1024 * 1024;
+    expect(PreloadDiskCache.trackBudget(1024 * mib), 64 * mib);
+    expect(PreloadDiskCache.trackBudget(16 * mib), 8 * mib);
+    expect(PreloadDiskCache.trackBudget(0), 0);
     final first = _Source(data);
     expect(cache.wrap(_stream(first), 0).input, same(first));
-    expect(cache.wrap(_stream(first), data.length - 1).input, same(first));
     final filling =
-        cache.wrap(_stream(first), data.length).input as CachedPreloadInput;
-    await _until(() => filling.complete);
+        cache.wrap(_stream(first), 2 * data.length).input as CachedPreloadInput;
     filling.claim();
     final second = _Source(data);
+    // A lowered setting still accounts for the reservation of the playing file.
     expect(cache.wrap(_stream(second), data.length).input, same(second));
     expect(second.opens, 0);
     filling.close();
     await filling.released;
-    final releasedCapacity = cache.wrap(_stream(second), data.length);
-    expect(releasedCapacity.input, isA<CachedPreloadInput>());
-    releasedCapacity.input.close();
+    final newEntry = cache.wrap(_stream(second), data.length);
+    expect(newEntry.input, isA<CachedPreloadInput>());
+    newEntry.input.close();
+  });
+
+  test('a track larger than its disk budget stops exactly at the prefix and hands off the same cursor', () async {
+    const prefix = 37 * 1024 + 13; // Deliberately not a chunk boundary.
+    final source = _Source(data);
+    final input =
+        cache.wrap(_stream(source), 2 * prefix + 1).input as CachedPreloadInput;
+    await _until(() => cache.bytes == prefix);
+    expect(input.size, data.length);
+    expect(input.complete, isFalse);
+    expect(input.seekable, isFalse);
+    final reader = await input.openAt(0, PcmCancellation());
+    expect(await _drain(reader), data);
+    expect(source.opens, 1);
+    expect(cache.bytes, prefix);
+    reader.close();
+    input.close();
+    await input.released;
+    expect(await _scratchFiles(root), isEmpty);
   });
 
   test('clear aborts an unused in-flight entry and does not delete unrelated files', () async {
@@ -97,7 +121,8 @@ void main() {
     final outside = File.fromUri(root.uri.resolve('music.mp3'))
       ..writeAsStringSync('keep');
     final input =
-        cache.wrap(_stream(source), data.length).input as CachedPreloadInput;
+        cache.wrap(_stream(source), 2 * data.length).input
+            as CachedPreloadInput;
     await source.inSecond.future;
     await cache.clearUnused();
     expect(await outside.exists(), isTrue);
@@ -115,7 +140,8 @@ void main() {
     () async {
       final source = _Source(data)..truncateAfter = 32 * 1024;
       final ready = _stream(source);
-      final input = cache.wrap(ready, data.length).input as CachedPreloadInput;
+      final input =
+          cache.wrap(ready, 2 * data.length).input as CachedPreloadInput;
       await _until(() => ready.owner.cancelled);
       expect(input.complete, isFalse);
       expect(input.seekable, isFalse);
@@ -144,7 +170,7 @@ void main() {
       try {
         final source = _Source(data);
         final input =
-            failing.wrap(_stream(source), data.length).input
+            failing.wrap(_stream(source), 2 * data.length).input
                 as CachedPreloadInput;
         await fault.future;
         final reader = await input.openAt(0, PcmCancellation());
@@ -170,7 +196,7 @@ void main() {
       try {
         final source = _Source(data);
         final input =
-            unavailable.wrap(_stream(source), data.length).input
+            unavailable.wrap(_stream(source), 2 * data.length).input
                 as CachedPreloadInput;
         final reader = await input.openAt(0, PcmCancellation());
         expect(await _drain(reader), data);

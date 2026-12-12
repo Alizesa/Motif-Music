@@ -610,7 +610,7 @@ void main() {
       prepare: (_, _, work, _) => warm(source, cancellation: work),
     );
     const prefs = OnlinePlaybackPreferences();
-    slot.start(track, prefs);
+    slot.onEligibleProgress(track, prefs);
     expect(await slot.take(track, prefs, PcmCancellation()), isNull);
     expect(media.readers.single.closed, isTrue);
     final oldPath = await source.resolve(track, OnlineQuality.standard);
@@ -642,7 +642,7 @@ void main() {
         prepare: (_, _, work, _) => warm(source, cancellation: work),
       );
       const prefs = OnlinePlaybackPreferences();
-      slot.start(track, prefs);
+      slot.onEligibleProgress(track, prefs);
       try {
         final hit = await slot.take(track, prefs, PcmCancellation());
         hit?.input.close();

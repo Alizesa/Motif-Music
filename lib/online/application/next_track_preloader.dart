@@ -16,8 +16,8 @@ typedef PrepareNextTrack = Future<ControlledOnlineStream?> Function(
   DiagnosticTrace?,
 );
 
-/// A single short-lived resource lease, not an address or disk cache. A
-/// matching foreground request can adopt it after a bounded grace period.
+/// One checked next-track lease. Only matching playback progress can keep an
+/// unused lease alive; a foreground handoff has its own bounded grace period.
 final class NextTrackPreloader {
   NextTrackPreloader({required this.prepare, this.diagnostics, this.diskCache});
 
@@ -25,14 +25,29 @@ final class NextTrackPreloader {
   final DiagnosticRecorder? diagnostics;
   final PreloadDiskCache? diskCache;
   static const _workTimeout = Duration(seconds: 10);
-  static const _readyTimeout = Duration(seconds: 20);
+  static const _idleTimeout = Duration(seconds: 20);
   static const _handoffGrace = Duration(milliseconds: 500);
   QqTrack? _attempted;
   _PreloadTask? _slot;
   bool get hasUnclaimedTask => _slot != null;
 
-  void start(QqTrack track, OnlinePlaybackPreferences preferences) {
-    if (identical(_attempted, track)) return;
+  void onEligibleProgress(
+    QqTrack track,
+    OnlinePlaybackPreferences preferences,
+  ) {
+    if (identical(_attempted, track)) {
+      final task = _slot;
+      if (task != null &&
+          task.ready != null &&
+          identical(task.preferences, preferences)) {
+        if (task.idle.elapsed >= _idleTimeout) {
+          _discard(task, DiagnosticResult.skipped);
+        } else {
+          _renewReadyLease(task);
+        }
+      }
+      return; // Never restart failed work or extend the preparation deadline.
+    }
     cancel();
     _attempted = track;
     final trace = diagnostics?.begin(DiagnosticOperation.preload);
@@ -60,15 +75,10 @@ final class NextTrackPreloader {
         _discard(task, DiagnosticResult.skipped);
         return;
       }
-      task.timer?.cancel();
       final ready =
           diskCache?.wrap(result, task.preferences.preloadCacheBytes) ?? result;
       task.ready = ready;
-      task.age.start();
-      task.timer = Timer(
-        _readyTimeout,
-        () => _discard(task, DiagnosticResult.skipped),
-      );
+      _renewReadyLease(task);
       task.unwatch = ready.owner.listen(
         () => _discard(task, DiagnosticResult.cancelled),
       );
@@ -79,6 +89,17 @@ final class NextTrackPreloader {
         _discard(task, DiagnosticResult.failed, error: error);
       }
     }
+  }
+
+  void _renewReadyLease(_PreloadTask task) {
+    task.timer?.cancel();
+    task.idle
+      ..reset()
+      ..start();
+    task.timer = Timer(
+      _idleTimeout,
+      () => _discard(task, DiagnosticResult.skipped),
+    );
   }
 
   void keepFor(QqTrack track) {
@@ -125,7 +146,7 @@ final class NextTrackPreloader {
               ControlledPcmInput(:final seekable) => seekable,
               _ => false,
             }) ||
-        task.age.elapsed >= _readyTimeout) {
+        task.idle.elapsed >= _idleTimeout) {
       _discard(task, DiagnosticResult.skipped);
       return null;
     }
@@ -177,7 +198,7 @@ final class _PreloadTask {
   final DiagnosticTrace? trace;
   final work = PcmCancellation();
   final settled = Completer<void>();
-  final age = Stopwatch();
+  final idle = Stopwatch();
   ControlledOnlineStream? ready;
   void Function()? unwatch;
   Timer? timer;
@@ -189,6 +210,6 @@ final class _PreloadTask {
   void detach() {
     timer?.cancel();
     unwatch?.call();
-    age.stop();
+    idle.stop();
   }
 }

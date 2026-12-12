@@ -13,13 +13,14 @@ enum PlaybackMode {
 
 class OnlinePlaybackPreferences {
   static const _maxBackups = 32;
-  static const preloadCacheOptions = [0, 16, 32, 64];
+  static const defaultPreloadCacheMiB = 1024;
+  static const preloadCacheOptions = [0, 16, 32, 64, defaultPreloadCacheMiB];
 
   const OnlinePlaybackPreferences({
     this.mode = PlaybackMode.listLoop,
     this.quality = OnlineQuality.standard,
     this.preloadNext = true,
-    this.preloadCacheMiB = 0,
+    this.preloadCacheMiB = defaultPreloadCacheMiB,
     this.preferredSourceId = 'qq',
     this.fallbackSourceId,
     this.scriptOrder = const [],
@@ -63,7 +64,7 @@ class OnlinePlaybackPreferences {
     'quality': quality.name,
     if (mode != PlaybackMode.listLoop) 'mode': mode.name,
     if (!preloadNext) 'preloadNext': false,
-    if (preloadCacheMiB > 0) 'preloadCacheMiB': preloadCacheMiB,
+    'preloadCacheMiB': preloadCacheMiB,
     'preferredSourceId': preferredSourceId,
     if (fallbackOrder case final order?) ...{
       'version': 3,
@@ -105,7 +106,11 @@ class OnlinePlaybackPreferences {
       (quality) => quality.name == json['quality'],
     );
     if (qualities.length != 1) throw const FormatException('Invalid quality');
-    final capacity = json['preloadCacheMiB'];
+    // Older writers omitted zero. Only an absent field follows the new default;
+    // explicit memory-only and damaged/unsupported values must not enable disk.
+    final capacity = json.containsKey('preloadCacheMiB')
+        ? json['preloadCacheMiB']
+        : defaultPreloadCacheMiB;
     return OnlinePlaybackPreferences(
       mode:
           PlaybackMode.values

@@ -34,7 +34,13 @@ final class PreloadDiskCache extends ChangeNotifier {
 
   bool get isClearing => _clearing != null;
   int get bytes => _entries.fold(0, (total, entry) => total + entry._written);
-  int get _reserved => _entries.fold(0, (total, entry) => total + entry.size);
+  int get _reserved =>
+      _entries.fold(0, (total, entry) => total + entry._budget);
+
+  // LX Music X reserves room for current playback and never fills more than
+  // 64 MiB for a single next track, even with a much larger cache setting.
+  static int trackBudget(int capacityBytes) =>
+      min(64 * 1024 * 1024, capacityBytes ~/ 2);
 
   ControlledOnlineStream wrap(ControlledOnlineStream stream, int limit) {
     final input = stream.input;
@@ -42,11 +48,12 @@ final class PreloadDiskCache extends ChangeNotifier {
         isClearing ||
         stream.owner.cancelled ||
         input is! ControlledEncodedInput ||
-        input.size <= 0 ||
-        input.size > limit - _reserved) {
+        input.size <= 0) {
       return stream;
     }
-    final entry = CachedPreloadInput._(this, input, stream.owner);
+    final budget = min(input.size, min(trackBudget(limit), limit - _reserved));
+    if (budget <= 0) return stream;
+    final entry = CachedPreloadInput._(this, input, stream.owner, budget);
     _entries.add(entry);
     entry._filled = entry._fill();
     return ControlledOnlineStream(
@@ -180,11 +187,12 @@ final class PreloadDiskCache extends ChangeNotifier {
 /// the stored prefix while the last write drains, then continue on the original
 /// cursor. Only a complete representation permits local seeking.
 final class CachedPreloadInput implements ControlledEncodedInput {
-  CachedPreloadInput._(this._cache, this._source, this._owner);
+  CachedPreloadInput._(this._cache, this._source, this._owner, this._budget);
 
   final PreloadDiskCache _cache;
   final ControlledEncodedInput _source;
   final PcmCancellation _owner;
+  final int _budget;
   final _lifetime = PcmCancellation();
   final _readers = <_CacheRead>{};
   late final Future<void> _filled;
@@ -234,8 +242,8 @@ final class CachedPreloadInput implements ControlledEncodedInput {
           discard: (late) => late.close(),
         );
         final proof = CompletionCheckedAudio.start(_source);
-        while (!_stop && _written < size) {
-          final limit = min(32 * 1024, size - _written);
+        while (!_stop && _written < _budget) {
+          final limit = min(32 * 1024, _budget - _written);
           final chunk = await _lifetime.until(_cursor!.read(limit));
           if (chunk.isEmpty || chunk.length > limit) {
             throw const FormatException('Truncated preload');

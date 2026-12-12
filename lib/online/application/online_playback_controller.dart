@@ -119,7 +119,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   late final RecommendationContinuation continuation;
   late final NextTrackPreloader _preloader;
   late OnlinePlaybackPreferences _preloadPreferences;
-  Duration? _preloadSincePosition;
+  static const _preloadCheckInterval = Duration(seconds: 3);
+  Duration? _preloadCheckPosition;
   Duration? _preloadLastPosition;
   Timer? _preloadPause;
   bool _catalogLocal = false;
@@ -220,13 +221,13 @@ class OnlinePlaybackController extends ChangeNotifier {
   void _resetPreload() {
     _clearPreloadPause();
     _preloader.reset();
-    _preloadSincePosition = _preloadLastPosition = null;
+    _preloadCheckPosition = _preloadLastPosition = null;
   }
 
   void _suspendPreload({bool pendingOnly = false}) {
     _clearPreloadPause();
     _preloader.cancel(pendingOnly: pendingOnly);
-    _preloadSincePosition = _preloadLastPosition = null;
+    _preloadCheckPosition = _preloadLastPosition = null;
   }
 
   void _clearPreloadPause() {
@@ -235,7 +236,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   void _pausePreloadAfterCompletionSignal() {
-    _preloadSincePosition = _preloadLastPosition = null;
+    _preloadCheckPosition = _preloadLastPosition = null;
     if (_closed || !_preloader.hasUnclaimedTask) return;
     // The native engine can publish not-playing immediately before EOF on
     // another event stream. Keep the attempt for that transition, not a pause.
@@ -243,8 +244,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       _preloadPause = null;
       if (!_closed && !_playing && !_loading) {
         // A genuine native pause has the same meaning as the UI pause,
-        // including a ready lease still draining its response to disk.
-        _suspendPreload();
+        // including a fresh stability window when playback resumes.
+        _resetPreload();
       }
     });
   }
@@ -269,7 +270,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       return;
     }
     final snapshot = (player as BufferedAudioEngine).playbackBuffer;
-    if (!snapshot.playing || snapshot.waiting || _position <= Duration.zero) {
+    if (!snapshot.playing || snapshot.waiting || _position < Duration.zero) {
       _suspendPreload(pendingOnly: true);
       return;
     }
@@ -280,20 +281,20 @@ class OnlinePlaybackController extends ChangeNotifier {
       _suspendPreload();
     }
     _preloadLastPosition = _position;
-    final since = _preloadSincePosition ??= _position;
-    if (_position - since < const Duration(seconds: 3)) return;
-
-    // Only the next already-enqueued item, never a recommendation fetch or
-    // a second native playlist entry. A short window keeps the lease fresh.
-    final remaining = snapshot.duration - _position;
-    if (remaining <= const Duration(seconds: 1) ||
-        remaining > const Duration(seconds: 20)) {
-      return;
-    }
+    // Native progress (also delivered without a mounted player page) gates
+    // both the initial stability check and later checks. Seeking cannot count
+    // as elapsed playback. Do not wait for a window at the end of the song.
+    final previousCheck = _preloadCheckPosition ??= _position;
+    if (_position - previousCheck < _preloadCheckInterval) return;
+    _preloadCheckPosition = _position;
+    final bufferedToEnd =
+        snapshot.duration > Duration.zero &&
+        snapshot.bufferedThrough > Duration.zero &&
+        snapshot.bufferedThrough >=
+            snapshot.duration - const Duration(milliseconds: 500);
     if (!_catalogLocal &&
         snapshot.bufferedThrough - _position < const Duration(seconds: 10) &&
-        snapshot.bufferedThrough <
-            snapshot.duration - const Duration(milliseconds: 500)) {
+        !bufferedToEnd) {
       _preloader.cancel(pendingOnly: true);
       return;
     }
@@ -305,7 +306,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     final index = _neighbor();
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
-    _preloader.start(next, settings.value);
+    _preloader.onEligibleProgress(next, settings.value);
   }
 
   Future<bool> playQueue(
@@ -360,7 +361,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) return false;
     _clearPreloadPause();
     _preloader.keepFor(track);
-    _preloadSincePosition = _preloadLastPosition = null;
+    _preloadCheckPosition = _preloadLastPosition = null;
     final generation = ++_generation;
     _intent?.cancel();
     final intent = _intent = PcmCancellation();
@@ -721,7 +722,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<void> togglePlay() async {
     if (_closed || _loading || !hasMedia) return;
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
-    if (_playing) _suspendPreload();
+    if (_playing) _resetPreload();
     _action(action);
     if (_current != null && _completed) {
       await select(queue.currentIndex);
@@ -748,7 +749,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<void> seek(Duration target) async {
     if (_closed || _loading) return;
-    _suspendPreload();
+    _resetPreload();
     _action(DiagnosticAction.seek, target: target);
     final generation = _generation;
     try {

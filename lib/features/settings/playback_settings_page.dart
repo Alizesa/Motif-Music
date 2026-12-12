@@ -182,7 +182,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
             key: const ValueKey('preload-next-track'),
             title: const Text('预加载下一首'),
             subtitle: const Text(
-              '缓冲充足且接近曲尾时，按已选音源顺序提前准备下一首 QQ 或 LX 音频。可能增加流量。',
+              '当前歌曲稳定播放约 3 秒且缓冲充足后，提前准备下一首，手动切歌也能复用。可能增加流量。',
             ),
             value: settings.value.preloadNext,
             onChanged: settings.isReady && !settings.isSaving
@@ -194,7 +194,7 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
         ),
         if (widget.preloadCache case final cache?) ...[
           const SizedBox(height: 12),
-          const Text('下一首临时磁盘缓存'),
+          const Text('临时磁盘缓存总上限'),
           DropdownButton<int>(
             key: const ValueKey('preload-cache-capacity'),
             isExpanded: true,
@@ -204,7 +204,12 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                   in OnlinePlaybackPreferences.preloadCacheOptions)
                 DropdownMenuItem(
                   value: capacity,
-                  child: Text(capacity == 0 ? '不使用磁盘（仅缓冲开头）' : '$capacity MiB'),
+                  child: Text(switch (capacity) {
+                    0 => '不使用磁盘（仅缓冲开头）',
+                    OnlinePlaybackPreferences.defaultPreloadCacheMiB =>
+                      '$capacity MiB（默认）',
+                    _ => '$capacity MiB',
+                  }),
                 ),
             ],
             onChanged:
@@ -224,7 +229,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
                 : null,
           ),
           Text(
-            '本次运行占用 ${(cache.bytes / 1048576).toStringAsFixed(1)} MiB。开启磁盘缓存会尝试读完整首 MP3 或 FLAC，不作为离线下载保存。',
+            '本次运行占用 ${(cache.bytes / 1048576).toStringAsFixed(1)} MiB。'
+            '单首 MP3 或 FLAC 最多预存 ${PreloadDiskCache.trackBudget(settings.value.preloadCacheBytes) ~/ (1024 * 1024)} MiB，超出部分在播放时读取，不作为离线下载保存。',
           ),
           if (widget.onClearPreloadCache != null)
             TextButton(

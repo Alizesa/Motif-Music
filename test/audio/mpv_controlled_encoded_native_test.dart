@@ -115,7 +115,7 @@ void main() {
                       owner: owner,
                       input: input,
                     ),
-                    input.size,
+                    2 * input.size,
                   )
                   .input
               as CachedPreloadInput;

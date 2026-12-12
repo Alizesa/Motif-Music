@@ -71,6 +71,8 @@ void main() {
     }
     final store = MemoryPlaybackPreferencesStore()
       ..value = const OnlinePlaybackPreferences(
+        // These lease tests use a prefix-only input. Disk cases use real bytes.
+        preloadCacheMiB: 0,
         preferredSourceId: 'lx-A',
         fallbackOrder: ['lx-B'],
       );
@@ -127,9 +129,9 @@ void main() {
     await _flush();
   }
 
-  Future<void> endWindow({
-    int first = 156,
-    int last = 164,
+  Future<void> progress({
+    int first = 0,
+    int last = 6,
     int buffered = 180,
   }) async {
     for (var s = first; s <= last; s++) {
@@ -138,20 +140,20 @@ void main() {
     await _flush();
   }
 
-  test('default on waits for continuous playback and enough buffer, then hands off once at EOF', () async {
+  test('manual next early in a long song adopts the checked input without reopening the source', () async {
     await start();
     expect(settings.value.preloadNext, isTrue);
-    await endWindow(first: 153, last: 159);
+    await progress(last: 2);
     expect(source.warmed, isEmpty);
-    await endWindow(first: 160, last: 163, buffered: 165);
+    await progress(first: 3, last: 5, buffered: 12); // <10 s ahead.
     expect(source.warmed, isEmpty);
-    await endWindow(first: 164, last: 166);
+    engine.tick(6, buffered: 16); // Exactly 10 s ahead, nowhere near EOF.
+    await _flush();
     expect(source.warmed, [tracks[1]]);
-    expect(source.played, [tracks[0]]);
+    expect(playback.currentTrack, tracks[0]);
     expect(engine.openCount, 1);
     final ready = source.lastWarm!;
-    engine.completeTrack();
-    await _flush();
+    expect(await playback.next(), isTrue);
     expect(playback.currentTrack, tracks[1]);
     expect(engine.controlled, same(ready.input));
     expect(ready.owner.cancelled, isFalse);
@@ -161,16 +163,88 @@ void main() {
     expect(qq.calls, isEmpty);
   });
 
+  test('manual skip before stable playback uses foreground immediately, then starts fresh', () async {
+    await start();
+    await progress(last: 2);
+    expect(await playback.next(), isTrue);
+    expect(source.warmed, isEmpty);
+    expect(source.played, tracks.take(2));
+    await progress(last: 2);
+    expect(source.warmed, isEmpty);
+    await progress(first: 3, last: 3);
+    expect(source.warmed, [tracks[2]]);
+  });
+
+  test('unknown duration requires ten seconds ahead, not an implicit buffered-to-end', () async {
+    engine.mediaDuration = Duration.zero;
+    await start();
+    await progress(last: 3, buffered: 8);
+    expect(source.warmed, isEmpty);
+    await progress(first: 4, last: 6, buffered: 16);
+    expect(source.warmed, [tracks[1]]);
+  });
+
+  test('short track within half a second of fully buffered is eligible with less than ten seconds ahead', () async {
+    engine.mediaDuration = const Duration(milliseconds: 9500);
+    await start();
+    await progress(last: 3, buffered: 8);
+    expect(source.warmed, isEmpty);
+    await progress(first: 4, last: 6, buffered: 9);
+    expect(source.warmed, [tracks[1]]);
+  });
+
+  test(
+    'natural EOF still adopts the same input prepared near the beginning',
+    () async {
+      await start();
+      await progress(last: 3);
+      expect(source.warmed, [tracks[1]]);
+      await progress(first: 4, last: 179);
+      expect(engine.openCount, 1);
+      engine.completeTrack();
+      await _flush();
+      expect(playback.currentTrack, tracks[1]);
+      expect(engine.controlled, same(source.lastWarm!.input));
+      expect(source.warmed, [tracks[1]]);
+      expect(source.played, [tracks[0]]);
+    },
+  );
+
+  testWidgets(
+    'eligible progress for three minutes retains one lease; repeated checks never fetch again',
+    (tester) async {
+      final stream = source.create(OnlineQuality.standard);
+      var prepares = 0;
+      final preload = NextTrackPreloader(
+        prepare: (_, _, _, _) async {
+          prepares++;
+          return stream;
+        },
+      );
+      for (var second = 0; second < 180; second += 3) {
+        preload.onEligibleProgress(tracks[1], settings.value);
+        await tester.pump(const Duration(seconds: 3));
+      }
+      expect(prepares, 1);
+      expect(
+        await preload.take(tracks[1], settings.value, PcmCancellation()),
+        same(stream),
+      );
+      stream.input.close();
+      preload.reset();
+    },
+  );
+
   test('changing modes cancels the old preload; shuffle EOF opens the exact warmed identity', () async {
     await start();
-    await endWindow();
+    await progress();
     final old = source.lastWarm!;
     await playback.cycleMode();
     expect(old.owner.cancelled, isTrue);
-    await endWindow();
+    await progress();
     expect(source.warmed, hasLength(1));
     await playback.cycleMode();
-    await endWindow();
+    await progress();
     expect(source.warmed, hasLength(2));
     final planned = source.warmed.last;
     expect(planned, isNot(playback.currentTrack));
@@ -186,10 +260,53 @@ void main() {
       isTrue,
     );
     await start();
-    await endWindow();
+    await progress();
     expect(source.warmed, isEmpty);
     expect(await playback.next(), isTrue);
     expect(source.played, tracks.take(2));
+  });
+
+  EncodedFixtureTransport warmCheckedMp3() {
+    final wire = EncodedFixtureTransport(mp3Fixture(id3: false, timing: true))
+      ..ranges = false;
+    source.warm = (track, quality, work) async => ControlledOnlineStream(
+      uri: Uri.parse('motif-controlled:test/next'),
+      sourceId: source.sourceId,
+      requestedQuality: quality,
+      owner: PcmCancellation(),
+      input: await openLxAudio(
+        wire,
+        work,
+        check: const LxAudioCheck(12000),
+        preload: LxPreloadBudget(),
+      ),
+    );
+    return wire;
+  }
+
+  test('default disk budget warms a real checked MP3 at song start and manual next reuses it', () async {
+    await settings.save(
+      const OnlinePlaybackPreferences(preferredSourceId: 'lx-A'),
+    );
+    final wire = warmCheckedMp3();
+    final filled = Completer<void>();
+    cache.addListener(() {
+      if (!filled.isCompleted && cache.bytes == wire.bytes.length) {
+        filled.complete();
+      }
+    });
+    await start();
+    await progress(last: 3, buffered: 13);
+    await filled.future.timeout(const Duration(seconds: 4));
+    expect(playback.currentTrack, tracks.first);
+    expect(await playback.next(), isTrue);
+    final input = engine.controlled! as CachedPreloadInput;
+    expect(input.complete, isTrue);
+    final reader = await input.openAt(input.size - 8, PcmCancellation());
+    expect(await reader.read(8), wire.bytes.sublist(input.size - 8));
+    reader.close();
+    expect(source.played, [tracks.first]);
+    expect(wire.opens, hasLength(1));
   });
 
   for (final eof in [false, true]) {
@@ -207,22 +324,9 @@ void main() {
           }
           await file.writeFrom(bytes);
         };
-        final wire = EncodedFixtureTransport(mp3Fixture(timing: true))
-          ..ranges = false;
-        source.warm = (track, quality, work) async => ControlledOnlineStream(
-          uri: Uri.parse('motif-controlled:test/pause'),
-          sourceId: source.sourceId,
-          requestedQuality: quality,
-          owner: PcmCancellation(),
-          input: await openLxAudio(
-            wire,
-            work,
-            check: const LxAudioCheck(12000),
-            preload: LxPreloadBudget(),
-          ),
-        );
+        final wire = warmCheckedMp3();
         await start();
-        await endWindow();
+        await progress();
         try {
           await entered.future.timeout(const Duration(seconds: 3));
           if (eof) {
@@ -253,8 +357,8 @@ void main() {
     source.warm = (_, _, _) async =>
         throw const OnlineException(OnlineErrorKind.unavailable);
     await start();
-    await endWindow();
-    await endWindow(first: 165, last: 170);
+    await progress();
+    await progress(first: 7, last: 12);
     expect(source.warmed, [tracks[1]]);
     expect(backup.warmed, [tracks[1]]);
     expect(playback.error, isNull);
@@ -271,7 +375,7 @@ void main() {
         final gate = Completer<ControlledOnlineStream>();
         source.warm = (_, _, _) => gate.future;
         await start();
-        await endWindow();
+        await progress();
         expect(source.warmed, [tracks[1]]);
         Future<bool>? moving;
         if (natural) {
@@ -301,7 +405,7 @@ void main() {
       final gate = Completer<ControlledOnlineStream>();
       source.warm = (_, _, _) => gate.future;
       await start();
-      await endWindow();
+      await progress();
       expect(source.warmed, [tracks[1]]);
       expect(await playback.next().timeout(const Duration(seconds: 2)), isTrue);
       expect(source.warmScope!.cancelled, isTrue);
@@ -320,7 +424,7 @@ void main() {
       final gate = Completer<ControlledOnlineStream>();
       source.warm = (_, _, _) => gate.future;
       await start();
-      await endWindow();
+      await progress();
       final stale = playback.next();
       await _flush();
       expect(await playback.select(2), isTrue);
@@ -341,7 +445,7 @@ void main() {
       final gate = Completer<ControlledOnlineStream>();
       source.warm = (_, _, _) => gate.future;
       await start();
-      await endWindow();
+      await progress();
       engine.stall();
       await _flush();
       expect(source.warmScope!.cancelled, isTrue);
@@ -356,7 +460,7 @@ void main() {
 
   test('foreground rechecks local availability and releases the unused prefetched input', () async {
     await start();
-    await endWindow();
+    await progress();
     final warmed = source.lastWarm!;
     final before = localChecks;
     localFound = true;
@@ -381,7 +485,7 @@ void main() {
       '$action invalidates the ready resource without disturbing current playback',
       () async {
         await start();
-        await endWindow();
+        await progress();
         final warmed = source.lastWarm!;
         switch (action) {
           case 'disable':
@@ -412,12 +516,41 @@ void main() {
     );
   }
 
+  for (final seek in [false, true]) {
+    test(
+      '${seek ? "seeking" : "resuming"} permits a fresh preload only after playback is stable again',
+      () async {
+        await start();
+        await progress(last: 3);
+        final old = source.lastWarm!;
+        final from = seek ? 40 : 3;
+        if (seek) {
+          await playback.seek(Duration(seconds: from));
+        } else {
+          await playback.togglePlay();
+          await _flush();
+          expect(playback.isPlaying, isFalse);
+          await playback.togglePlay();
+          await _flush();
+        }
+        expect(old.owner.cancelled, isTrue);
+        await progress(first: from, last: from + 2);
+        expect(source.warmed, [tracks[1]]);
+        await progress(first: from + 3, last: from + 3);
+        expect(source.warmed, [tracks[1], tracks[1]]);
+        expect(await playback.next(), isTrue);
+        expect(engine.controlled, same(source.lastWarm!.input));
+        expect(source.played, [tracks[0]]);
+      },
+    );
+  }
+
   test('does not promote a selected LX backup past the QQ primary', () async {
     await settings.save(
       settings.value.copyWith(preferredSourceId: 'qq', fallbackOrder: ['lx-A']),
     );
     await start();
-    await endWindow();
+    await progress();
     expect(qq.calls, hasLength(1));
     expect(localChecks, 1);
     expect(source.warmed, isEmpty);
@@ -429,7 +562,7 @@ void main() {
   ) async {
     final stream = source.create(OnlineQuality.standard);
     final preload = NextTrackPreloader(prepare: (_, _, _, _) async => stream);
-    preload.start(tracks[1], settings.value);
+    preload.onEligibleProgress(tracks[1], settings.value);
     await tester.pump();
     await tester.pump(const Duration(seconds: 20));
     expect((stream.input as _WarmInput).closed, isTrue);
@@ -445,7 +578,7 @@ void main() {
   ) async {
     final gate = Completer<ControlledOnlineStream>();
     final preload = NextTrackPreloader(prepare: (_, _, _, _) => gate.future);
-    preload.start(tracks[1], settings.value);
+    preload.onEligibleProgress(tracks[1], settings.value);
     var done = false;
     final claimed = preload
         .take(tracks[1], settings.value, PcmCancellation())
@@ -473,7 +606,7 @@ void main() {
           return gate.future;
         },
       );
-      preload.start(tracks[1], settings.value);
+      preload.onEligibleProgress(tracks[1], settings.value);
       await tester.pump(const Duration(seconds: 10));
       expect(scope!.cancelled, isTrue);
       final late = source.create(OnlineQuality.standard);
@@ -492,6 +625,7 @@ class _WarmEngine extends FakeAudioEngine
   final _positions = StreamController<Duration>.broadcast();
   final _waits = StreamController<bool>.broadcast();
   ControlledEncodedInput? controlled;
+  Duration mediaDuration = const Duration(seconds: 180);
   int _buffered = 180;
   bool _waiting = false;
   @override
@@ -499,7 +633,7 @@ class _WarmEngine extends FakeAudioEngine
     playing: !_waiting,
     waiting: _waiting,
     bufferedThrough: Duration(seconds: _buffered),
-    duration: const Duration(seconds: 180),
+    duration: mediaDuration,
   );
   @override
   Stream<bool> get waitingForPlaybackBuffer => _waits.stream;
