@@ -200,56 +200,44 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
     if (doc == null) return _message('正在加载歌词…', loading: true);
     if (doc.instrumental) return _message('纯音乐，无歌词');
     if (doc.lines.isEmpty) return _message('暂无歌词');
-    final theme = Theme.of(context);
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
         child: LayoutBuilder(
           builder: (context, box) => Column(
             children: [
-              if (box.maxHeight >= 144)
+              if (box.maxHeight >= 144 &&
+                  (doc.hasTranslation || doc.hasRomanization))
                 Padding(
-                  padding: const EdgeInsetsDirectional.fromSTEB(26, 4, 16, 0),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: LyricInk.of(context).rest,
+                  padding: const EdgeInsetsDirectional.only(top: 4, end: 16),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: PopupMenuButton<bool>(
+                      key: const Key('lyric-layers'),
+                      tooltip: '歌词显示选项',
+                      icon: const Icon(Icons.translate_rounded),
+                      onSelected: (translation) => setState(() {
+                        if (translation) {
+                          _translation = !_translation;
+                        } else {
+                          _romanization = !_romanization;
+                        }
+                      }),
+                      itemBuilder: (_) => [
+                        if (doc.hasTranslation)
+                          CheckedPopupMenuItem(
+                            value: true,
+                            checked: _translation,
+                            child: const Text('译文'),
                           ),
-                        ),
-                      ),
-                      if (doc.hasTranslation || doc.hasRomanization)
-                        PopupMenuButton<bool>(
-                          key: const Key('lyric-layers'),
-                          tooltip: '歌词显示选项',
-                          icon: const Icon(Icons.translate_rounded),
-                          onSelected: (translation) => setState(() {
-                            if (translation) {
-                              _translation = !_translation;
-                            } else {
-                              _romanization = !_romanization;
-                            }
-                          }),
-                          itemBuilder: (_) => [
-                            if (doc.hasTranslation)
-                              CheckedPopupMenuItem(
-                                value: true,
-                                checked: _translation,
-                                child: const Text('译文'),
-                              ),
-                            if (doc.hasRomanization)
-                              CheckedPopupMenuItem(
-                                value: false,
-                                checked: _romanization,
-                                child: const Text('音译'),
-                              ),
-                          ],
-                        ),
-                    ],
+                        if (doc.hasRomanization)
+                          CheckedPopupMenuItem(
+                            value: false,
+                            checked: _romanization,
+                            child: const Text('音译'),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               Expanded(

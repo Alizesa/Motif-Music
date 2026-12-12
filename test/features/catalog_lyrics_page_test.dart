@@ -180,6 +180,115 @@ void main() {
       .widget<Semantics>(find.byKey(ValueKey('lyric-line-$ms')))
       .properties
       .selected!;
+  void expectReadingPosition(WidgetTester t, Finder original) {
+    final viewport = t.getRect(find.byType(CustomScrollView));
+    final fraction =
+        (t.getCenter(original).dy - viewport.top) / viewport.height;
+    expect(fraction, closeTo(.37, .015));
+  }
+
+  testWidgets(
+    'current original stays in the upper middle on advance, far seek and reverse',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      final original = find.byKey(const Key('active-lyric-words'));
+      for (final second in [1, 2, 70, 69, 109, 0]) {
+        engine.clock.add(Duration(seconds: second));
+        await t.pumpAndSettle();
+        expect(selected(t, second * 1000), isTrue);
+        expectReadingPosition(t, original);
+      }
+      expect(ids, hasLength(1));
+      expect(engine.seeks, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'refocus restores the original pivot after it has scrolled out of the lazy list',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      await engine.pause();
+      await t.pumpAndSettle();
+      final original = find.byKey(const Key('active-lyric-words'));
+      expectReadingPosition(t, original);
+      await t.drag(find.byType(CustomScrollView), const Offset(0, -1800));
+      await t.pumpAndSettle();
+      expect(original, findsNothing);
+      await t.tap(find.byKey(const Key('lyric-refocus')));
+      await t.pumpAndSettle();
+      expectReadingPosition(t, original);
+      expect(engine.seeks, isEmpty);
+      expect(player.isPlaying, isFalse);
+    },
+  );
+
+  testWidgets(
+    'two-line header shows live metadata and fits long names at large text size',
+    (t) async {
+      await mount(t, size: const Size(320, 568), scale: 2, catalog: false);
+      final bar = find.byType(AppBar);
+      Finder heading(String text) =>
+          find.descendant(of: bar, matching: find.text(text));
+      expect(heading('暂无播放'), findsOneWidget);
+      await engine.openQueue([
+        const AudioTrack(uri: 'file:///untitled.flac', title: ' '),
+      ]);
+      await t.pumpAndSettle();
+      expect(heading('未知曲目'), findsOneWidget);
+      expect(
+        find.descendant(of: bar, matching: find.byType(Text)),
+        findsOneWidget,
+      );
+      const title = '回到海边的漫长旅途 · 现场录音特别版';
+      const artist = '群星合唱团、海岸室内乐团';
+      await engine.openQueue([
+        const AudioTrack(
+          uri: 'file:///long.flac',
+          title: title,
+          artist: artist,
+        ),
+      ]);
+      await t.pumpAndSettle();
+      final name = heading(title), singer = heading(artist);
+      final nameStyle = t.widget<Text>(name),
+          singerStyle = t.widget<Text>(singer);
+      expect(
+        nameStyle.style!.fontSize,
+        greaterThan(singerStyle.style!.fontSize!),
+      );
+      for (final text in [nameStyle, singerStyle]) {
+        expect(text.maxLines, 1);
+        expect(text.overflow, TextOverflow.ellipsis);
+      }
+      final nameRect = t.getRect(name), singerRect = t.getRect(singer);
+      expect(nameRect.top, greaterThanOrEqualTo(t.getRect(bar).top));
+      expect(nameRect.bottom, lessThanOrEqualTo(singerRect.top));
+      expect(singerRect.bottom, lessThanOrEqualTo(t.getRect(bar).bottom));
+      expect(
+        singerRect.right,
+        lessThanOrEqualTo(t.getRect(find.byTooltip('更多操作')).left),
+      );
+      await player.playQueue(tracks);
+      await tab(t, '歌词');
+      expect(heading('Song 1'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(TrackLyricsPane),
+          matching: find.text('Song 1'),
+        ),
+        findsNothing,
+      );
+      await player.next();
+      await t.pumpAndSettle();
+      expect(heading('Song 2'), findsOneWidget);
+      expect(heading('Artist'), findsOneWidget);
+      expect(heading('Song 1'), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'only capped QQ account playback displays its standard quality notice',
     (t) async {
@@ -297,6 +406,7 @@ void main() {
       await t.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '音译'));
       await t.pumpAndSettle();
       expect(find.text('Reading 0'), findsOneWidget);
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
       expect(ids, hasLength(1));
     },
   );
@@ -348,6 +458,7 @@ void main() {
         find.byKey(const ValueKey('lyric-line-2000')).hitTestable(),
         findsOneWidget,
       );
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
       await t.tap(find.byKey(const ValueKey('lyric-line-3000')));
       await t.pumpAndSettle();
       expect(engine.seeks, [const Duration(seconds: 3)]);
@@ -466,7 +577,13 @@ void main() {
     expect(find.text('当前曲目没有关联的在线歌词'), findsOneWidget);
     expect(ids, isEmpty);
     await tab(t, '歌手');
-    expect(find.text('Local artist'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('credit-singer-Local artist')),
+        matching: find.text('Local artist'),
+      ),
+      findsOneWidget,
+    );
   });
   testWidgets(
     'sequential-only checked audio can follow lyrics but cannot seek through them',
@@ -510,6 +627,13 @@ void main() {
       expect(
         find.byKey(const ValueKey('lyric-line-12000')).hitTestable(),
         findsOneWidget,
+      );
+      expectReadingPosition(
+        t,
+        find.descendant(
+          of: find.byKey(const ValueKey('lyric-line-12000')),
+          matching: find.byType(Text),
+        ),
       );
       expect(ids, hasLength(1));
       expect(engine.seeks, isEmpty);

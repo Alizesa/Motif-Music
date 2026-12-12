@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 
 import '../../lyrics/timed_lyrics.dart';
@@ -29,9 +30,9 @@ class LyricTimeline extends StatefulWidget {
 }
 
 class _LyricTimelineState extends State<LyricTimeline> {
-  static const _anchor = .33;
+  static const _anchor = .37;
   final _scroll = ScrollController(keepScrollOffset: false);
-  final _marks = <int, GlobalKey>{};
+  final _originals = <int, GlobalKey>{};
   GlobalKey _center = GlobalKey();
   (Size, TextScaler)? _viewport;
   int _pivot = 0, _generation = 0, _line = -1;
@@ -97,21 +98,40 @@ class _LyricTimelineState extends State<LyricTimeline> {
           widget.playback.currentTrack?.identity != widget.identity) {
         return;
       }
+      final position = _scroll.position;
+      if (!position.hasContentDimensions || position.viewportDimension <= 0) {
+        return;
+      }
       final target = _line < 0 ? 0 : _line;
-      final box = _marks[target]?.currentContext?.findRenderObject();
-      if (box == null || !box.attached) {
+      final box = _originals[target]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) {
+        if (_pivot == target && position.pixels == 0) return;
         setState(() {
+          // Measure the original text once the new pivot has been laid out.
+          _viewport = null;
           _pivot = target;
           _generation++;
           _center = GlobalKey();
-          _marks.clear();
+          _originals.clear();
         });
         return;
       }
+      // The pivot already starts at the anchor. Move by the measured distance
+      // to the original text, not another fraction of the row with its layers.
+      // For very tall paragraphs keep the beginning visible.
+      final top = box
+          .localToGlobal(Offset.zero, ancestor: RenderAbstractViewport.of(box))
+          .dy;
+      final desiredTop =
+          (position.viewportDimension * _anchor - box.size.height / 2).clamp(
+            0.0,
+            position.viewportDimension,
+          );
+      if (!top.isFinite || (top - desiredTop).abs() < .5) return;
       unawaited(
-        _scroll.position.ensureVisible(
-          box,
-          alignment: _anchor,
+        position.moveTo(
+          position.pixels + top - desiredTop,
+          clamp: true,
           duration: _animate && !MediaQuery.disableAnimationsOf(context)
               ? const Duration(milliseconds: 230)
               : Duration.zero,
@@ -158,7 +178,6 @@ class _LyricTimelineState extends State<LyricTimeline> {
     final enabled =
         _seekable && row.startMs <= widget.playback.duration.inMilliseconds;
     return Padding(
-      key: _marks.putIfAbsent(index, GlobalKey.new),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Semantics(
         key: ValueKey('lyric-line-${row.startMs}'),
@@ -172,17 +191,19 @@ class _LyricTimelineState extends State<LyricTimeline> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (active && row.words.isNotEmpty)
-                  WordTimedLyric(
-                    key: const Key('active-lyric-words'),
-                    line: row,
-                    playback: widget.playback,
-                    active: widget.active,
-                    style: style,
-                    ink: ink,
-                  )
-                else
-                  Text(row.text, style: style),
+                KeyedSubtree(
+                  key: _originals.putIfAbsent(index, GlobalKey.new),
+                  child: active && row.words.isNotEmpty
+                      ? WordTimedLyric(
+                          key: const Key('active-lyric-words'),
+                          line: row,
+                          playback: widget.playback,
+                          active: widget.active,
+                          style: style,
+                          ink: ink,
+                        )
+                      : Text(row.text, style: style),
+                ),
                 if (widget.romanization && row.romanization != null)
                   _layer(row.romanization!, theme, ink),
                 if (widget.translation && row.translation != null)
@@ -214,7 +235,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
     builder: (context, box) {
       final ink = LyricInk.of(context);
       final viewport = (box.biggest, MediaQuery.textScalerOf(context));
-      if (_viewport != null && _viewport != viewport) _focus();
+      if (_viewport != viewport) _focus();
       _viewport = viewport;
       return Stack(
         children: [

@@ -86,8 +86,15 @@ void main() {
       expect(engine.disposeCount, 0);
       await tester.tap(find.byKey(const Key('mini-open-player')));
       await tester.pumpAndSettle();
-      expect(find.text('正在播放'), findsOneWidget);
-      expect(find.text('track-1.flac'), findsOneWidget);
+      final header = find.byType(AppBar);
+      expect(
+        find.descendant(of: header, matching: find.text('track-1.flac')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: header, matching: find.text('正在播放')),
+        findsNothing,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       await library.close();
       expect(engine.disposeCount, 1);

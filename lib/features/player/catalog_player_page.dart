@@ -97,12 +97,47 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
   Widget build(BuildContext context) {
     final playback = widget.playback, info = _details;
     final track = info.track;
+    final title = switch (info.title?.trim()) {
+      null => '暂无播放',
+      '' => '未知曲目',
+      final name => name,
+    };
+    final artist = info.artist.trim();
+    final theme = Theme.of(context);
     final width = MediaQuery.sizeOf(context).width;
     final narrowToolbar =
         width < 380 && MediaQuery.textScalerOf(context).scale(20) > 26;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('正在播放', maxLines: 1, overflow: TextOverflow.ellipsis),
+        toolbarHeight: 64,
+        title: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+                height: 1.15,
+              ),
+            ),
+            if (artist.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                artist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 13,
+                  height: 1.2,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
         actions: [
           if (narrowToolbar)
             PopupMenuButton<_PlayerAction>(
