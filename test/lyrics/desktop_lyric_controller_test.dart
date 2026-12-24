@@ -1,0 +1,308 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/features/settings/desktop_lyric_settings_page.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_controller.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_host.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_layout.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_settings.dart';
+import 'package:motif/lyrics/timed_lyrics.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/qq/qq_track.dart';
+
+import '../online/playback_fakes.dart';
+import '../support/desktop_lyric_store.dart';
+
+class _Clock extends ChangeNotifier implements OnlinePlaybackController {
+  @override
+  QqTrack? currentTrack;
+  @override
+  bool isLoading = false;
+  @override
+  String? error;
+  @override
+  Duration position = Duration.zero;
+  @override
+  Duration duration = const Duration(minutes: 3);
+  void tick(int ms) {
+    position = Duration(milliseconds: ms);
+    notifyListeners();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Host implements DesktopLyricHost {
+  final permissions = <bool>[];
+  Completer<LyricDisplay>? displayGate;
+  bool allowed = true;
+  int hides = 0, updates = 0, displays = 0;
+  final frames = <(int, bool, int)>[];
+  Int32List? rects;
+  void Function()? changed;
+  @override
+  void watchDisplay(void Function()? f) {
+    changed = f;
+  }
+
+  @override
+  Future<bool> permission({bool request = false}) async {
+    permissions.add(request);
+    return allowed;
+  }
+
+  @override
+  Future<LyricDisplay> display() async {
+    displays++;
+    if (displayGate case final gate?) return gate.future;
+    return (width: 400, height: 600, scale: 1.0);
+  }
+
+  @override
+  Future<void> present(
+    int id,
+    int w,
+    int h,
+    Uint8List pixels,
+    Int32List clip,
+    int opacity,
+    bool vertical,
+  ) async {
+    expect(pixels.length, w * h * 4);
+    frames.add((id, vertical, opacity));
+    rects = clip;
+  }
+
+  @override
+  Future<void> highlight(int id, Int32List clip) async {
+    expect(id, frames.last.$1);
+    updates++;
+    rects = clip;
+  }
+
+  @override
+  Future<void> hide() async {
+    hides++;
+  }
+}
+
+Future<void> until(bool Function() done) async {
+  final timer = Stopwatch()..start();
+  while (!done()) {
+    if (timer.elapsed > const Duration(seconds: 5)) {
+      fail('Desktop lyric update did not settle');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 3));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Clock clock;
+  late MemoryDesktopLyricStore store;
+  late _Host host;
+  late DesktopLyricController c;
+  final owners = <PcmCancellation>[], loads = <QqTrack>[];
+  late Future<TimedLyrics> Function(QqTrack, PcmCancellation) read;
+  TimedLyrics doc() => TimedLyrics([
+    LyricLine(0, 'Hello', words: [const LyricWord(0, 4000, 'Hello')]),
+    LyricLine(5000, '次句'),
+  ]);
+  void setup() {
+    clock = _Clock();
+    store = MemoryDesktopLyricStore();
+    host = _Host();
+    loads.clear();
+    owners.clear();
+    read = (_, _) async => doc();
+    c = DesktopLyricController(
+      playback: clock,
+      store: store,
+      host: host,
+      load: (track, owner) {
+        loads.add(track);
+        owners.add(owner);
+        return read(track, owner);
+      },
+    );
+  }
+
+  setUp(setup);
+  tearDown(() {
+    c.dispose();
+    clock.dispose();
+  });
+  test('default off does not load or prompt; user denial is actionable and never saved as enabled', () async {
+    clock.currentTrack = playbackTrack(1);
+    await c.initialize();
+    clock.tick(600);
+    expect(host.permissions, isEmpty);
+    expect(loads, isEmpty);
+    host.allowed = false;
+    await c.save(c.value.copyWith(enabled: true));
+    expect(host.permissions, [true]);
+    expect(store.saved.enabled, isFalse);
+    expect(c.message, contains('悬浮窗权限'));
+    expect(loads, isEmpty);
+  });
+  test('restored consent uses non-interactive check and reuses the mask on confirmed position changes', () async {
+    clock.currentTrack = playbackTrack(1);
+    store.saved = const DesktopLyricSettings(enabled: true);
+    await c.initialize();
+    await until(() => host.frames.length == 1);
+    expect(host.permissions, [false]);
+    expect(host.rects, isEmpty);
+    clock.tick(900);
+    await until(() => host.updates == 1);
+    final old = host.rects!.toList();
+    clock.tick(900);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(host.updates, 1);
+    clock.tick(3100);
+    await until(() => host.updates == 2);
+    expect(host.rects!.last, old.last);
+    expect(host.rects![2], greaterThan(old[2]));
+    clock.tick(900);
+    await until(() => host.updates == 3);
+    expect(host.rects, old);
+    expect(host.frames, hasLength(1));
+    await c.save(c.value.copyWith(vertical: true, fontSize: 36, opacity: 65));
+    await until(() => host.frames.length == 2);
+    expect(host.frames.last.$2, isTrue);
+    expect(host.frames.last.$3, 65);
+    host.changed!();
+    await until(() => host.frames.length == 3);
+    expect(host.displays, 2);
+    expect(loads, hasLength(1));
+    clock.tick(5200);
+    await until(() => host.frames.length == 4);
+    expect(host.updates, 3);
+    host.allowed = false;
+    await c.onResume();
+    expect(c.value.enabled, isFalse);
+    expect(host.permissions, [false, false]);
+    expect(host.changed, isNull);
+    expect(host.hides, 1);
+  });
+  test('changing/disabling track cancels shared-reader leases and drops late documents', () async {
+    final gates = <Completer<TimedLyrics>>[];
+    read = (_, _) {
+      final gate = Completer<TimedLyrics>();
+      gates.add(gate);
+      return gate.future;
+    };
+    clock.currentTrack = playbackTrack(1);
+    await c.initialize();
+    await c.save(c.value.copyWith(enabled: true));
+    expect(gates, hasLength(1));
+    clock.currentTrack = playbackTrack(2);
+    clock.tick(0);
+    expect(owners.first.cancelled, isTrue);
+    gates[0].complete(doc());
+    await Future<void>.delayed(Duration.zero);
+    expect(host.frames, isEmpty);
+    gates[1].complete(doc());
+    await until(() => host.frames.isNotEmpty);
+    clock.isLoading = true;
+    clock.tick(0);
+    expect(host.hides, 1);
+    clock.isLoading = false;
+    clock.currentTrack = playbackTrack(3);
+    clock.tick(0);
+    await c.save(c.value.copyWith(enabled: false));
+    expect(owners.last.cancelled, isTrue);
+    gates.last.complete(doc());
+    await Future<void>.delayed(Duration.zero);
+    expect(host.frames, hasLength(1));
+    clock.currentTrack = null;
+    clock.tick(10);
+    expect(loads, hasLength(3));
+  });
+  test('local-only, instrumental and failed lyrics never leave stale words or retry per tick', () async {
+    store.saved = const DesktopLyricSettings(enabled: true);
+    await c.initialize();
+    expect(loads, isEmpty);
+    clock.currentTrack = playbackTrack(1);
+    clock.tick(0);
+    await until(() => host.frames.length == 1);
+    read = (_, _) async => TimedLyrics.instrumental();
+    clock.currentTrack = playbackTrack(2);
+    clock.tick(0);
+    await Future<void>.delayed(Duration.zero);
+    expect(host.hides, 1);
+    expect(host.frames, hasLength(1));
+    read = (_, _) async => throw StateError('source');
+    clock.currentTrack = playbackTrack(3);
+    clock.tick(0);
+    await Future<void>.delayed(Duration.zero);
+    clock.tick(2000);
+    expect(loads, hasLength(3));
+  });
+  test('an in-flight display request cannot reopen an overlay after disable or disposal', () async {
+    clock.currentTrack = playbackTrack(1);
+    host.displayGate = Completer<LyricDisplay>();
+    await c.initialize();
+    await c.save(c.value.copyWith(enabled: true));
+    await until(() => host.displays == 1);
+    await c.save(c.value.copyWith(enabled: false));
+    c.dispose();
+    host.displayGate!.complete((width: 400, height: 600, scale: 1.0));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(owners.single.cancelled, isTrue);
+    expect(host.frames, isEmpty);
+    expect(host.changed, isNull);
+  });
+  test('turning off always removes the window, including when storage is unavailable', () async {
+    clock.currentTrack = playbackTrack(1);
+    store.saved = const DesktopLyricSettings(enabled: true);
+    await c.initialize();
+    await until(() => host.frames.isNotEmpty);
+    store.fail = true;
+    final saving = c.save(c.value.copyWith(enabled: false));
+    expect(host.hides, 1);
+    expect(host.changed, isNull);
+    await saving;
+    expect(c.value.enabled, isFalse);
+    expect(c.message, contains('已关闭'));
+    clock.tick(1000);
+    expect(host.updates, 0);
+  });
+  testWidgets(
+    'settings offer only enable, direction, size and opacity; a failed save keeps the previous value',
+    (t) async {
+      t.view.physicalSize = const Size(320, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await c.initialize();
+      await t.pumpWidget(
+        MaterialApp(home: DesktopLyricSettingsPage(controller: c)),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('启用桌面歌词'), findsOneWidget);
+      expect(find.textContaining('90°'), findsNothing);
+      await t.tap(find.text('竖排'));
+      await t.pumpAndSettle();
+      expect(store.saved.vertical, isTrue);
+      expect(host.permissions, isEmpty);
+      final sliders = find.byType(Slider);
+      expect(sliders, findsNWidgets(2));
+      t.widget<Slider>(sliders.first).onChangeEnd!(36);
+      await t.pumpAndSettle();
+      expect(store.saved.fontSize, 36);
+      t.widget<Slider>(sliders.last).onChangeEnd!(60);
+      await t.pumpAndSettle();
+      expect(store.saved.opacity, 60);
+      store.fail = true;
+      await t.tap(find.text('启用桌面歌词'));
+      await t.pumpAndSettle();
+      expect(c.value.enabled, isFalse);
+      expect(host.changed, isNull);
+      expect(find.textContaining('未能生效'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+}

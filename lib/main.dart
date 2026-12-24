@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'audio/audio_engine.dart';
 import 'features/home/motif_home_page.dart';
 import 'library/application/library_controller.dart';
+import 'lyrics/desktop/desktop_lyric_settings.dart';
 import 'lyrics/lyric_disk_cache.dart';
 import 'online/qq/auth/qq_auth_client.dart';
 import 'online/qq/auth/qq_session_manager.dart';
@@ -31,6 +32,7 @@ class MotifApp extends StatefulWidget {
     this.libraryControllerFactory,
     this.qqMusicClientFactory,
     this.onlinePreferencesStore,
+    this.desktopLyricStore,
     this.qqSessionFactory,
     this.qqAuthClientFactory,
     this.qqAccountApiFactory,
@@ -40,6 +42,7 @@ class MotifApp extends StatefulWidget {
   final LibraryController Function()? libraryControllerFactory;
   final QqMusicClient Function()? qqMusicClientFactory;
   final OnlinePlaybackPreferencesStore? onlinePreferencesStore;
+  final DesktopLyricStore? desktopLyricStore;
   final QqSessionManager Function()? qqSessionFactory;
   final QqAuthClient Function()? qqAuthClientFactory;
   final QqAccountApi Function(QqSessionManager, QqAuthClient)?
@@ -124,6 +127,7 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
         qqMusic: _qqMusic,
         engineFactory: widget.engineFactory,
         preferencesStore: widget.onlinePreferencesStore,
+        desktopLyricStore: widget.desktopLyricStore,
         sessions: _sessions,
         authClient: _auth,
         accountApi: _accountApi,

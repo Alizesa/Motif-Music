@@ -4,12 +4,14 @@ class ApplicationSettingsPage extends StatelessWidget {
   const ApplicationSettingsPage({
     super.key,
     required this.onOpenQuality,
+    required this.onOpenDesktopLyrics,
     required this.onOpenSources,
     required this.onOpenAudioTest,
     required this.onOpenDiagnostics,
   });
 
   final VoidCallback onOpenQuality;
+  final VoidCallback onOpenDesktopLyrics;
   final VoidCallback onOpenSources;
   final VoidCallback onOpenAudioTest;
   final VoidCallback onOpenDiagnostics;
@@ -34,6 +36,14 @@ class ApplicationSettingsPage extends StatelessWidget {
                       subtitle: const Text('在线音质、本地版本与预加载'),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: onOpenQuality,
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.lyrics_outlined),
+                      title: const Text('桌面歌词'),
+                      subtitle: const Text('悬浮显示、文字方向与样式'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: onOpenDesktopLyrics,
                     ),
                     const Divider(height: 1),
                     ListTile(

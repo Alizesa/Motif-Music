@@ -24,6 +24,7 @@ import 'package:motif/online/qq/qq_account_api.dart';
 import '../online/online_fakes.dart';
 import '../online/playback_fakes.dart';
 import '../online/qq_auth_fakes.dart';
+import '../support/desktop_lyric_store.dart';
 import '../support/library_fixtures.dart';
 
 Future<void> _withTargetPlatform(
@@ -87,6 +88,7 @@ void main() {
           authClient: auth,
           engineFactory: () => engine,
           preferencesStore: MemoryPlaybackPreferencesStore(),
+          desktopLyricStore: MemoryDesktopLyricStore(),
           saveDiagnosticReport: saveDiagnosticReport,
         ),
       ),
@@ -1330,6 +1332,7 @@ void main() {
         checkDock();
         for (final entry in [
           find.text('播放音质'),
+          find.text('桌面歌词'),
           find.byKey(const Key('settings-source-management')),
           find.byKey(const Key('settings-diagnostics')),
         ]) {

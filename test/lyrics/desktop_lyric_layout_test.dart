@@ -1,0 +1,166 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_layout.dart';
+import 'package:motif/lyrics/desktop/desktop_lyric_settings.dart';
+import 'package:motif/lyrics/desktop/vertical_lyric_runs.dart';
+import 'package:motif/lyrics/timed_lyrics.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const display = (width: 800, height: 600, scale: 1.0);
+  test(
+    'vertical runs match LX phrase, fullwidth punctuation and bracket rules',
+    () {
+      List<String> cells(String text) =>
+          verticalLyricRuns(text)
+              .map((r) => '${r.sideways ? "R" : "U"}:${r.text}')
+              .toList();
+      expect(cells('天S.O.S / Hello, world!海'), [
+        'U:天',
+        'R:S.O.S / Hello, world!',
+        'U:海',
+      ]);
+      expect(cells('ＡＢ１２，９！...【】…﹁'), [
+        'R:ＡＢ１２',
+        'U:，',
+        'R:９',
+        'U:！',
+        'U:.',
+        'U:.',
+        'U:.',
+        'R:【',
+        'R:】',
+        'R:…',
+        'U:﹁',
+      ]);
+      final glyphs = verticalLyricRuns('🎵e\u0301　「歌」');
+      expect(glyphs.map((r) => r.start), [0, 2, 4, 5, 6, 7]);
+      expect(glyphs.map((r) => r.sideways), [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true,
+      ]);
+      expect(cells('👨‍👩‍👧‍👦1️⃣'), ['U:👨‍👩‍👧‍👦', 'U:1️⃣']);
+    },
+  );
+  for (final vertical in [false, true]) {
+    test(
+      'real glyph raster, exact start/end and reversible ${vertical ? "vertical" : "horizontal"} word sweep',
+      () async {
+        final line = LyricLine(
+          1000,
+          'AB',
+          words: [const LyricWord(1000, 2000, 'AB')],
+        );
+        final layout = DesktopLyricLayout.build(
+          line,
+          DesktopLyricSettings(vertical: vertical),
+          display,
+        );
+        addTearDown(layout.dispose);
+        final pixels = await layout.raster(0);
+        expect(pixels.length, layout.width(0) * layout.height(0) * 4);
+        final alpha = [for (var i = 3; i < pixels.length; i += 4) pixels[i]];
+        expect(alpha, contains(0));
+        expect(alpha.any((a) => a > 190), isTrue);
+        expect(layout.highlights(0, 1000), isEmpty);
+        final quarter = layout.highlights(0, 1250),
+            half = layout.highlights(0, 1500),
+            end = layout.highlights(0, 2000);
+        expect(quarter.length, 4);
+        expect(half.first, quarter.first);
+        expect(half[1], quarter[1]);
+        expect(quarter[vertical ? 3 : 2], lessThan(half[vertical ? 3 : 2]));
+        expect(half[vertical ? 3 : 2], lessThan(end[vertical ? 3 : 2]));
+        expect(layout.highlights(0, 1250), quarter);
+        expect(layout.highlights(0, 2500), end);
+      },
+    );
+  }
+  for (final vertical in [false, true]) {
+    test(
+      'long mixed lyrics page within the display and word clock ($vertical)',
+      () async {
+        final words = [
+          for (var i = 0; i < 40; i++)
+            LyricWord(i * 500, (i + 1) * 500, '中Hello!'),
+        ];
+        final line = LyricLine(
+          0,
+          words.map((w) => w.text).join(),
+          words: words,
+        );
+        final layout = DesktopLyricLayout.build(
+          line,
+          DesktopLyricSettings(vertical: vertical, fontSize: 36),
+          (width: 180, height: 160, scale: 1.0),
+        );
+        addTearDown(layout.dispose);
+        expect(layout.pages.length, greaterThan(1));
+        expect(layout.pageAt(0), 0);
+        expect(layout.pageAt(20000), layout.pages.length - 1);
+        for (final p in {0, layout.pages.length - 1}) {
+          expect(layout.width(p), lessThanOrEqualTo(180));
+          expect(layout.height(p), lessThanOrEqualTo(160));
+          expect(
+            (await layout.raster(p)).length,
+            layout.width(p) * layout.height(p) * 4,
+          );
+        }
+      },
+    );
+  }
+  test('untimed lyrics have no simulated word sweep, even when paginated', () {
+    final layout = DesktopLyricLayout.build(
+      LyricLine(1000, 'Hello 世界 ' * 25),
+      const DesktopLyricSettings(),
+      (width: 160, height: 110, scale: 1.0),
+    );
+    addTearDown(layout.dispose);
+    expect(layout.pages.length, greaterThan(1));
+    expect(layout.highlights(0, 999), isEmpty);
+    expect(layout.highlights(0, 1000), [
+      0,
+      0,
+      layout.width(0),
+      layout.height(0),
+    ]);
+    expect(layout.highlights(0, 1500), layout.highlights(0, 1000));
+    expect(layout.pageAt(3999, endMs: 4000), layout.pages.length - 1);
+  });
+  test(
+    'settings persist separately, bound values and refuse malformed files',
+    () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'motif-lyric-settings-',
+      );
+      final store = FileDesktopLyricStore(() async => dir);
+      try {
+        expect((await store.load()).enabled, isFalse);
+        final s = const DesktopLyricSettings().copyWith(
+          enabled: true,
+          vertical: true,
+          fontSize: 999,
+          opacity: 0,
+        );
+        await store.save(s);
+        final restored = await FileDesktopLyricStore(() async => dir).load();
+        expect(restored.toJson(), s.toJson());
+        expect(restored.fontSize, 48);
+        expect(restored.opacity, 20);
+        final f = File.fromUri(dir.uri.resolve('desktop-lyrics.json'));
+        await f.writeAsString('{"enabled":true}');
+        await expectLater(store.load(), throwsFormatException);
+        await f.writeAsString(' ' * 4097);
+        await expectLater(store.load(), throwsFormatException);
+        expect((await dir.list().toList()).length, 1);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    },
+  );
+}

@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "desktop_lyric_channel.h"
 
 #include <optional>
 
@@ -25,6 +26,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  desktop_lyrics_ = std::make_unique<DesktopLyricChannel>(GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +42,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  desktop_lyrics_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

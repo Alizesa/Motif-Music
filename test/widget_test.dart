@@ -9,6 +9,7 @@ import 'package:motif/library/data/library_database.dart';
 import 'package:motif/main.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
 
+import 'support/desktop_lyric_store.dart';
 import 'support/library_fixtures.dart';
 import 'online/playback_fakes.dart';
 import 'online/qq_auth_fakes.dart';
@@ -41,6 +42,7 @@ void main() {
           MotifApp(
             qqSessionFactory: () => QqSessionManager(vault: MemoryQqVault()),
             onlinePreferencesStore: MemoryPlaybackPreferencesStore(),
+            desktopLyricStore: MemoryDesktopLyricStore(),
             engineFactory: () {
               engineCreations++;
               return engine;

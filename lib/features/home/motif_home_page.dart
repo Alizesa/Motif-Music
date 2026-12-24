@@ -35,6 +35,10 @@ import '../player/player_prototype_page.dart';
 import '../search/qq_search_page.dart';
 import '../search/qq_collection_page.dart';
 import '../../online/qq/qq_catalog_item.dart';
+import '../../lyrics/desktop/desktop_lyric_controller.dart';
+import '../../lyrics/desktop/desktop_lyric_host.dart';
+import '../../lyrics/desktop/desktop_lyric_settings.dart';
+import '../settings/desktop_lyric_settings_page.dart';
 import '../settings/application_settings_page.dart';
 import '../settings/diagnostics_settings_page.dart';
 import '../settings/music_source_settings_page.dart';
@@ -57,6 +61,7 @@ class MotifHomePage extends StatefulWidget {
     required this.qqMusic,
     this.engineFactory,
     this.preferencesStore,
+    this.desktopLyricStore,
     this.thirdPartySources = const [],
     this.sessions,
     this.authClient,
@@ -68,6 +73,7 @@ class MotifHomePage extends StatefulWidget {
   final QqMusicClient qqMusic;
   final AudioEngine Function()? engineFactory;
   final OnlinePlaybackPreferencesStore? preferencesStore;
+  final DesktopLyricStore? desktopLyricStore;
   final List<MusicSourceRegistration> thirdPartySources;
   final QqSessionManager? sessions;
   final QqAuthClient? authClient;
@@ -88,6 +94,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final OnlinePlaybackSettingsController _settings;
   late final PreloadDiskCache _preloadCache;
   late final OnlinePlaybackController _playback;
+  late final DesktopLyricController _desktopLyrics;
   int _selectedIndex = 0;
   final _playbackNotice = PlaybackErrorNotice();
   QqHomeController? _home;
@@ -168,6 +175,15 @@ class _MotifHomePageState extends State<MotifHomePage>
       ),
       confirmLocal: _confirmLocal,
     )..addListener(_showPlaybackError);
+    _desktopLyrics = DesktopLyricController(
+      playback: _playback,
+      load: widget.qqMusic.lyrics,
+      host: SystemDesktopLyricHost(),
+      store:
+          widget.desktopLyricStore ??
+          FileDesktopLyricStore(getApplicationSupportDirectory),
+    );
+    unawaited(_desktopLyrics.initialize());
     unawaited(_settings.initialize());
     final sessions = widget.sessions;
     final api = widget.accountApi ?? widget.qqMusic.accountApi;
@@ -199,6 +215,9 @@ class _MotifHomePageState extends State<MotifHomePage>
     _diagnostics.record(DiagnosticEvent.lifecycle, {
       DiagnosticField.state: state,
     });
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_desktopLyrics.onResume());
+    }
     if (state == AppLifecycleState.detached) unawaited(_downloads.close());
   }
 
@@ -210,6 +229,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     unawaited(_sessionSubscription?.cancel() ?? Future.value());
     (widget.accountApi ?? widget.qqMusic.accountApi)?.verify = null;
     _playback.removeListener(_showPlaybackError);
+    _desktopLyrics.dispose();
     _playbackNotice.dispose();
     _playback.dispose();
     _downloads.dispose();
@@ -390,6 +410,8 @@ class _MotifHomePageState extends State<MotifHomePage>
   Future<void> _openSettings() => _push(
     ApplicationSettingsPage(
       onOpenQuality: _openQualitySettings,
+      onOpenDesktopLyrics: () =>
+          _push(DesktopLyricSettingsPage(controller: _desktopLyrics)),
       onOpenSources: _openSourceSettings,
       onOpenAudioTest: _openPlayerPrototype,
       onOpenDiagnostics: _openDiagnostics,
