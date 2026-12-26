@@ -9,7 +9,6 @@
         android:icon="@mipmap/ic_launcher">
         <service
             android:name="com.alizesa.motif.lxprobe.ProbeService"
-            android:enabled="${motifLxFixtureEnabled}"
             android:exported="false"
             android:isolatedProcess="true" />
         <activity

@@ -57,13 +57,12 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
-if("$ENV{MOTIF_LX_APP_FIXTURE}" STREQUAL "true")
-  # Test builds package the LX controller and its isolated worker.
-  set(MOTIF_LX_RUNTIME_ONLY ON)
-  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tool/lx_prototype"
-    "${CMAKE_CURRENT_BINARY_DIR}/motif-lx-fixture")
-  add_dependencies(${BINARY_NAME} motif_lx_probe motif_lx_worker)
-endif()
+# Package the isolated LX controller and worker in every build. The optional
+# app fixture only controls its fixed sample UI and entry point.
+set(MOTIF_LX_RUNTIME_ONLY ON)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tool/lx_prototype"
+  "${CMAKE_CURRENT_BINARY_DIR}/motif-lx-fixture")
+add_dependencies(${BINARY_NAME} motif_lx_probe motif_lx_worker)
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.

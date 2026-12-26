@@ -23,7 +23,7 @@ typedef LxRequestHandler = LxExchangeHandler;
 final class LxNativeWorker {
   const LxNativeWorker();
 
-  bool get available => const LxFixtureRuntime().isAvailable;
+  bool get available => Platform.isAndroid || Platform.isWindows;
 
   Future<Map<String, Object?>> run(
     Uint8List script, {

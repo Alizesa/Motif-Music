@@ -29,9 +29,7 @@ class MainActivity : FlutterActivity() {
         libraryScanner?.close()
         libraryScanner = SafLibraryScanner(this, flutterEngine.dartExecutor.binaryMessenger)
         lxFixture?.close()
-        if (BuildConfig.MOTIF_LX_FIXTURE) {
-            lxFixture = LxFixtureBridge(this, flutterEngine.dartExecutor.binaryMessenger)
-        }
+        lxFixture = LxFixtureBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

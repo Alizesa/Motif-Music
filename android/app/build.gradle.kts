@@ -31,12 +31,10 @@ android {
         java.srcDir(lxPrototype.resolve("android/app/src/main/java"))
         aidl.srcDir(lxPrototype.resolve("android/app/src/main/aidl"))
     }
-    if (lxFixtureEnabled) {
-        externalNativeBuild {
-            cmake {
-                path = lxPrototype.resolve("CMakeLists.txt")
-                version = "3.22.1"
-            }
+    externalNativeBuild {
+        cmake {
+            path = lxPrototype.resolve("CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -59,13 +57,10 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         buildConfigField("boolean", "MOTIF_LX_FIXTURE", lxFixtureEnabled.toString())
-        manifestPlaceholders["motifLxFixtureEnabled"] = lxFixtureEnabled.toString()
-        if (lxFixtureEnabled) {
-            externalNativeBuild {
-                cmake {
-                    arguments += "-DMOTIF_LX_RUNTIME_ONLY=ON"
-                    targets += "motif_lx_probe"
-                }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DMOTIF_LX_RUNTIME_ONLY=ON"
+                targets += "motif_lx_probe"
             }
         }
     }
@@ -87,7 +82,7 @@ android {
             signingConfig = signingConfigs.getByName(
                 if (testSigningAvailable) "internalTest" else "debug",
             )
-            if (lxFixtureEnabled) proguardFiles("lx-fixture.pro")
+            proguardFiles("lx-fixture.pro")
         }
     }
 }
