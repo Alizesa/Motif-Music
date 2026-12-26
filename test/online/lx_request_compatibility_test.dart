@@ -102,36 +102,45 @@ void main() {
     }
   });
 
-  test('LX headers retain script values and common defaults without application credentials', () {
+  test('LX headers retain script values, explicit credentials and common defaults', () {
     final parsed = request({
       'headers': {
-        'Referer': 'https://music.example.test/player?id=42#fragment',
-        'Origin': 'https://music.example.test',
+        'Referer': 'https://music.example.test:8443/player?id=42#fragment',
+        'Origin': 'https://music.example.test:8443',
+        'Authorization': 'Bearer fixture-token',
+        'Cookie': 'fixture=only',
+        'Cookie2': 'fixture2=only',
         'X-Request-Key': 'fixture-key',
         'X-Requested-With': 'XMLHttpRequest',
       },
     });
     expect(
       parsed.headers['referer'],
-      'https://music.example.test/player?id=42',
+      'https://music.example.test:8443/player?id=42',
     );
-    expect(parsed.headers['origin'], 'https://music.example.test');
+    expect(parsed.headers['origin'], 'https://music.example.test:8443');
+    expect(parsed.headers['authorization'], 'Bearer fixture-token');
+    expect(parsed.headers['cookie'], 'fixture=only');
+    expect(parsed.headers['cookie2'], 'fixture2=only');
     expect(parsed.headers['x-request-key'], 'fixture-key');
     expect(parsed.headers['accept'], 'application/json');
     expect(parsed.headers['user-agent'], contains('Mozilla/5.0'));
-    expect(parsed.headers, isNot(contains('cookie')));
-    expect(parsed.headers, isNot(contains('authorization')));
   });
 
-  test('script URLs keep their declared scheme while unsafe authorities stay rejected', () {
+  test('script URLs keep their declared scheme and valid ports while unsafe authorities stay rejected', () {
     expect(
       checkedLxUrl('http://audio.example.test/song.mp3?key=fixture'),
       Uri.parse('http://audio.example.test/song.mp3?key=fixture'),
     );
+    expect(
+      checkedLxUrl('https://api.example.test:444/track'),
+      Uri.parse('https://api.example.test:444/track'),
+    );
     for (final raw in [
       'http://127.0.0.1/track',
       'http://8.8.8.8/track',
-      'http://api.example.test:81/track',
+      'http://api.example.test:0/track',
+      'http://api.example.test:65536/track',
       'http://user@api.example.test/track',
       'https://api.example.test/track#fragment',
       'https://api.example.test\\other/track',
@@ -141,13 +150,13 @@ void main() {
   });
 
   test(
-    'routing, account and injected header values remain unavailable to scripts',
+    'routing and injected header values remain unavailable to scripts',
     () {
       for (final headers in [
         {'Host': 'other.example.test'},
-        {'Cookie': 'fixture=only'},
-        {'Authorization': 'fixture-only'},
+        {'Set-Cookie': 'fixture=only'},
         {'Proxy-Authorization': 'fixture-only'},
+        {'Accept-Encoding': 'gzip'},
         {'Transfer-Encoding': 'chunked'},
         {'X-Key': 'a\r\nHost: other.example.test'},
         {'bad header': 'value'},
@@ -166,6 +175,42 @@ void main() {
       }
     },
   );
+
+  test('standard request methods accept bodies while CONNECT, TRACE and GET/HEAD bodies stay rejected', () {
+    for (final method in ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      final parsed = request({
+        'method': method.toLowerCase(),
+        'body': {'ok': true},
+      });
+      expect(parsed.method, method);
+      expect(parsed.headers['content-type'], 'application/json');
+      expect(jsonDecode(utf8.decode(parsed.body!)), {'ok': true});
+    }
+    for (final method in ['CONNECT', 'TRACE']) {
+      expect(
+        () => request({'method': method}),
+        throwsA(
+          isA<LxRequestException>().having(
+            (error) => error.reason,
+            'reason',
+            LxRequestFailure.method,
+          ),
+        ),
+      );
+    }
+    for (final method in ['GET', 'HEAD']) {
+      expect(
+        () => request({'method': method, 'body': 'fixture'}),
+        throwsA(
+          isA<LxRequestException>().having(
+            (error) => error.reason,
+            'reason',
+            LxRequestFailure.body,
+          ),
+        ),
+      );
+    }
+  });
 
   test(
     'form uses the LX component encoding and preserves empty or null fields',
@@ -354,7 +399,11 @@ void main() {
         'options': {
           'method': 'POST',
           'body': {'song': 42},
-          'headers': {'X-Request-Key': 'fixture-only'},
+          'headers': {
+            'Authorization': 'Bearer fixture-only',
+            'Cookie': 'fixture=only',
+            'X-Request-Key': 'fixture-only',
+          },
         },
       },
       onRedirect: () {
@@ -371,7 +420,7 @@ void main() {
           reason: 'Fixture',
           headers: calls.length == 1
               ? {
-                  'location': ['http://other.example.test/result'],
+                  'location': ['http://other.example.test:8080/result'],
                 }
               : {
                   'content-length': ['4'],
@@ -381,9 +430,11 @@ void main() {
       },
     );
     expect((await transport.api(parsed, PcmCancellation()))['body'], 'done');
-    expect(calls.last.$1, Uri.parse('http://other.example.test/result'));
+    expect(calls.last.$1, Uri.parse('http://other.example.test:8080/result'));
     expect(calls.last.$2, 'GET');
     expect(calls.last.$3, isNot(contains('x-request-key')));
+    expect(calls.last.$3, isNot(contains('authorization')));
+    expect(calls.last.$3, isNot(contains('cookie')));
     expect(calls.last.$4, isNull);
     expect(redirects, 1);
     expect(bodies.every((body) => body.closed), isTrue);
@@ -399,7 +450,7 @@ void main() {
           'https://user@other.example.test/',
           LxApiReplyIssue.redirectCredentials,
         ),
-        ('https://other.example.test:8443/', LxApiReplyIssue.redirectPort),
+        ('https://other.example.test:65536/', LxApiReplyIssue.redirectPort),
         ('/repeat', LxApiReplyIssue.redirectLimit),
         ('http://[bad', null),
         ('data:,not-web', null),

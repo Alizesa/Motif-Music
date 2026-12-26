@@ -54,7 +54,7 @@ String? lxHost(String value, {bool allowPublicIp = false}) {
   return host;
 }
 
-/// Public script endpoints keep their declared scheme and standard port. The
+/// Public script endpoints keep their declared scheme and valid TCP port. The
 /// dialer separately checks DNS answers and pins the actual TCP peer per hop.
 Uri? checkedLxUrl(
   Object? raw, {
@@ -68,8 +68,9 @@ Uri? checkedLxUrl(
   }
   final uri = Uri.tryParse(raw);
   if (uri == null ||
-      !((uri.scheme == 'https' && uri.port == 443) ||
-          (uri.scheme == 'http' && uri.port == 80)) ||
+      !const {'http', 'https'}.contains(uri.scheme) ||
+      uri.port < 1 ||
+      uri.port > 65535 ||
       uri.authority.contains('@') ||
       uri.hasFragment ||
       lxHost(uri.host, allowPublicIp: allowPublicIp) != uri.host) {
@@ -176,7 +177,7 @@ Future<LxWireResponse> openLxWeb(
       for (final entry in headers.entries) {
         request.write('${entry.key}: ${entry.value}\r\n');
       }
-      if (method == 'POST') {
+      if (method != 'GET' && method != 'HEAD') {
         request.write('Content-Length: ${payload?.length ?? 0}\r\n');
       }
       request.write('\r\n');

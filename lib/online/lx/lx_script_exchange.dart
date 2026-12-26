@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import '../../audio/controlled_pcm.dart';
 
-const lxMessageLimit = 64 * 1024;
+const lxMessageLimit = 768 * 1024;
 const lxScriptExchangeLimit = 2400;
 const lxScriptInFlightLimit = 64; // pending frames, not calls per song
 

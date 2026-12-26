@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { setImmediate as drainJobs, setTimeout as delay } from 'node:timers/promises';
@@ -137,6 +138,42 @@ const cancellation = await run('mobile', initialize + `
 });
 assert.equal(cancellation.url, 'https://media.example.test/cancel.mp3');
 assert.ok(active && cancelled);
+
+const publicKey = '-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB\n-----END PUBLIC KEY-----';
+const cryptoResult = await run('mobile', initialize + `
+  let alerts = 0;
+  const firstAlert = lx.send(lx.EVENT_NAMES.updateAlert, {log: 'first'}).then(() => { alerts++; });
+  const cbc = lx.utils.crypto.aesEncrypt(lx.utils.buffer.from('hello'), 'aes-128-cbc', '0CoJUm6Qyw8W8jud', '0102030405060708');
+  const ecb = lx.utils.crypto.aesEncrypt('some base64 text', 'aes-128-ecb', 'e82ckenh8dichen8', '');
+  const rsa = lx.utils.crypto.rsaEncrypt(new Uint8Array([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]), ${JSON.stringify(publicKey)});
+  lx.on(lx.EVENT_NAMES.request, async () => {
+    await firstAlert;
+    await lx.send(lx.EVENT_NAMES.updateAlert, {log: 'second'}).then(() => { alerts += 10; }, () => { alerts += 100; });
+    if (alerts !== 101) throw new Error('updateAlert contract');
+    return 'https://media.example.test/' + [
+      lx.utils.crypto.md5('hello'),
+      lx.utils.buffer.bufToString(cbc, 'hex'),
+      lx.utils.buffer.bufToString(ecb, 'hex'),
+      lx.utils.buffer.bufToString(rsa, 'hex'),
+      lx.utils.crypto.randomBytes(8).length,
+    ].join('/');
+  });
+`, () => assert.fail('Crypto and updateAlert stay local'));
+const encryptHex = (mode, key, iv, data) => {
+  const cipher = crypto.createCipheriv(mode, Buffer.from(key), iv === null ? null : Buffer.from(iv));
+  if (mode === 'aes-128-ecb') cipher.setAutoPadding(false);
+  return Buffer.concat([cipher.update(data), cipher.final()]).toString('hex');
+};
+const padded = Buffer.alloc(128);
+Buffer.from([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]).copy(padded, 112);
+assert.equal(cryptoResult.url, 'https://media.example.test/' + [
+  crypto.createHash('md5').update('hello').digest('hex'),
+  encryptHex('aes-128-cbc', '0CoJUm6Qyw8W8jud', '0102030405060708', 'hello'),
+  encryptHex('aes-128-ecb', 'e82ckenh8dichen8', null, 'some base64 text'),
+  crypto.publicEncrypt({key: publicKey, padding: crypto.constants.RSA_NO_PADDING}, padded).toString('hex'),
+  8,
+].join('/'));
+
 // Some scripts save a startup request's promise and await its fallback from
 // musicUrl. The startup request must never reach the broker, but dropping its
 // callback leaves both that promise and musicUrl unsettled.
@@ -291,6 +328,30 @@ for (const env of ['mobile', 'desktop']) {
   });
   assert.deepEqual(payloads, [{type:'Buffer',data:[0,255]}, {value:'old'}, {value:'old'}]);
   assert.equal(detached.url, 'https://media.example.test/form.mp3');
+
+  // A full 64 KiB byte body still fits the IPC frame after JSON expansion, and
+  // unrelated script metadata is stripped rather than charged to the body.
+  let boundaryLength = 0;
+  const boundary = await run(env, initialize + `
+    lx.on('request', () => new Promise((resolve, reject) => lx.request(
+      'https://api.example.test/boundary',
+      {method:'POST', body:new Uint8Array(64 * 1024).fill(255), localNote:'x'.repeat(66000)},
+      (err, resp, body) => err ? reject(err) : resolve(body))));`, ({options:o}) => {
+    assert.equal(Object.hasOwn(o, 'localNote'), false);
+    assert.equal(o.body.type, 'Buffer');
+    boundaryLength = o.body.data.length;
+    assert.equal(o.body.data[0], 255);
+    assert.equal(o.body.data[64 * 1024 - 1], 255);
+    return response('https://media.example.test/boundary.mp3');
+  });
+  assert.equal(boundary.url, 'https://media.example.test/boundary.mp3');
+  assert.equal(boundaryLength, 64 * 1024);
+
+  const tooLargeBytes = await run(env, initialize + `
+    lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/oversized-bytes',
+      {method:'POST', body:new Uint8Array(64 * 1024 + 1)}, () => resolve('unexpected'))));`,
+    () => assert.fail('Oversized byte request reached the broker'));
+  assert.deepEqual(tooLargeBytes, {error:'script'});
 
   const tooLarge = await run(env, initialize + `
     lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/oversized',

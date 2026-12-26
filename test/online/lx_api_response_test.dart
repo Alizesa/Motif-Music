@@ -31,7 +31,7 @@ Matcher _issue(LxApiReplyIssue issue, {int status = 200}) => throwsA(
 );
 
 void main() {
-  test('only script traffic admits canonical globally routable IP literals on standard ports', () async {
+  test('only script traffic admits canonical globally routable IP literals on valid ports', () async {
     // No network I/O. The managed (non-script) path keeps its hostname policy.
     for (final authority in ['8.8.8.8', '[2606:4700:4700::1111]']) {
       final url = 'https://$authority/test';
@@ -63,6 +63,10 @@ void main() {
       );
       expect(hops.last.authority, authority);
     }
+    expect(
+      checkedLxUrl('http://8.8.8.8:8080/', allowPublicIp: true),
+      Uri.parse('http://8.8.8.8:8080/'),
+    );
     for (final url in [
       'http://127.0.0.1/',
       'http://10.0.0.8/',
@@ -75,7 +79,8 @@ void main() {
       'http://010.000.000.001/',
       'http://0x7f000001/',
       'http://2130706433/',
-      'http://8.8.8.8:8080/',
+      'http://8.8.8.8:0/',
+      'http://8.8.8.8:65536/',
       'http://user@8.8.8.8/',
     ]) {
       expect(checkedLxUrl(url, allowPublicIp: true), isNull);
@@ -187,7 +192,7 @@ void main() {
       expect(b.closed, true);
     }
   });
-  test('wire, decoded, binary and desktop limits are independent; an oversized known length does not read payload', () async {
+  test('wire and decoded replies stay bounded while desktop raw replies fit the IPC frame', () async {
     final b = _Body([]);
     await expectLater(
       _read(b, {
@@ -200,9 +205,9 @@ void main() {
     expect(b.reads, 0);
     expect(b.closed, true);
     for (final (opts, limit) in <(Map<String, Object?>, int)>[
-      ({}, 48 * 1024),
-      ({'binary': true}, 32 * 1024),
-      ({'_responseBytes': true}, 16 * 1024),
+      ({}, 512 * 1024),
+      ({'binary': true}, 512 * 1024),
+      ({'_responseBytes': true}, 256 * 1024),
     ]) {
       for (final extra in [0, 1]) {
         final bytes = Uint8List(limit + extra)..fillRange(0, limit + extra, 97);
@@ -218,9 +223,9 @@ void main() {
         expect(b.closed, true);
       }
     }
-    final stream = _Body(Uint8List(60000));
+    final stream = _Body(Uint8List(512 * 1024 + 1));
     await expectLater(_read(stream, {}), _issue(LxApiReplyIssue.bodyLimit));
-    expect(stream.offset, 48 * 1024 + 1);
+    expect(stream.offset, 512 * 1024 + 1);
   });
   test(
     'bodyless responses do not decode the advertised representation',

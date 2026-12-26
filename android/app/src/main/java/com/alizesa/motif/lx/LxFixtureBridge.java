@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.RemoteException;
 import android.provider.OpenableColumns;
+import com.alizesa.motif.BuildConfig;
 import com.alizesa.motif.lxprobe.IFixtureCatalog;
 import com.alizesa.motif.lxprobe.IProbe;
 import com.alizesa.motif.lxprobe.IProbeResult;
@@ -37,7 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class LxFixtureBridge implements AutoCloseable {
-    private static final int MESSAGE_LIMIT = 64 * 1024;
+    private static final int MESSAGE_LIMIT = 768 * 1024;
     private static final int PICK_SCRIPT = 9413;
     private final Activity activity;
     private final Context context;
@@ -54,7 +55,9 @@ public final class LxFixtureBridge implements AutoCloseable {
         channel.setMethodCallHandler((call, result) -> {
             switch (call.method) {
                 case "run":
-                    if (!(call.arguments instanceof Boolean)) {
+                    if (!BuildConfig.MOTIF_LX_FIXTURE) {
+                        result.error("fixture-unavailable", null, null);
+                    } else if (!(call.arguments instanceof Boolean)) {
                         result.error("fixture-argument", null, null);
                     } else if (active != null) {
                         result.error("fixture-busy", null, null);

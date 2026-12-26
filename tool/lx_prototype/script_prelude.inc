@@ -7,7 +7,8 @@ R"LXJS(
   const utf8 = encodeURIComponent;
   const fromUtf8 = decodeURIComponent;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const limit = 65536;
+  const messageLimit = 768 * 1024;
+  const requestLimit = 64 * 1024;
   const allowedQualities = ['128k', '320k', 'flac', 'flac24bit'];
   const timers = new Map();
   const queued = [];
@@ -15,6 +16,7 @@ R"LXJS(
   let timerId = 0;
   let handler;
   let capabilities;
+  let updateAlertSent = false;
   let phase = 'init';
   let result;
   const active = new Map();
@@ -26,10 +28,10 @@ R"LXJS(
     if (value?.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
     if (ArrayBuffer.isView(value)) value = Array.from(value);
     if (Array.isArray(value)) {
-      if (value.length > limit) throw new RangeError('Input too long');
+      if (value.length > messageLimit) throw new RangeError('Input too long');
       return new Uint8Array(value);
     }
-    if (typeof value !== 'string' || value.length > limit) throw new TypeError('Invalid buffer');
+    if (typeof value !== 'string' || value.length > messageLimit) throw new TypeError('Invalid buffer');
     if (encoding === 'hex') {
       if (!/^(?:[0-9a-f]{2})*$/i.test(value)) throw new TypeError('Invalid hex');
       return new Uint8Array((value.match(/../g) || []).map(byte => parseInt(byte, 16)));
@@ -59,13 +61,13 @@ R"LXJS(
         bytes.push(encoded.charCodeAt(i));
       }
     }
-    if (bytes.length > limit) throw new RangeError('Input too long');
+    if (bytes.length > messageLimit) throw new RangeError('Input too long');
     return new Uint8Array(bytes);
   }
 
   function bufToString(buffer, encoding = 'utf8') {
     if ((!Array.isArray(buffer) && !ArrayBuffer.isView(buffer)) ||
-        !Number.isInteger(buffer.length) || buffer.length > limit) throw new TypeError('Invalid buffer');
+        !Number.isInteger(buffer.length) || buffer.length > messageLimit) throw new TypeError('Invalid buffer');
     if (encoding === 'base64') {
       let out = '';
       for (let i = 0; i < buffer.length; i += 3) {
@@ -85,21 +87,371 @@ R"LXJS(
     throw new TypeError('Unsupported encoding');
   }
 
-  // LX Mobile copies just its public request options when lx.request is called.
-  // Queue serialized fields, not script-owned objects that may change while
-  // another candidate occupies a slot. Only admitted calls get an exchange ID.
-  function captureRequest(url, {method = 'get', headers, body, form, formData, binary, timeout}) {
-    if (ArrayBuffer.isView(body)) {
-      if (body.length > limit) return null;
-      body = {type: 'Buffer', data: Array.from(body)};
+  function bytesFrom(value, name) {
+    if (typeof value === 'string') return bufferFrom(value, 'utf8');
+    if (value?.type === 'Buffer' && Array.isArray(value.data)) return bufferFrom(value.data);
+    if (Array.isArray(value) || (ArrayBuffer.isView(value) && Number.isInteger(value.length))) {
+      if (value.length > messageLimit) throw new RangeError('Input too long');
+      const out = new Uint8Array(value.length);
+      for (let i = 0; i < value.length; i++) out[i] = value[i] & 255;
+      return out;
     }
+    throw new TypeError('Invalid ' + name);
+  }
+
+  const md5Shifts = [
+    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21,
+  ];
+  const md5Constants = [
+    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391,
+  ];
+
+  function md5Hex(input) {
+    const paddedLength = (((input.length + 8) >>> 6) + 1) << 6;
+    const bytes = new Uint8Array(paddedLength);
+    bytes.set(input);
+    bytes[input.length] = 128;
+    const bits = input.length * 8;
+    bytes[paddedLength - 8] = bits & 255;
+    bytes[paddedLength - 7] = (bits >>> 8) & 255;
+    bytes[paddedLength - 6] = (bits >>> 16) & 255;
+    bytes[paddedLength - 5] = (bits >>> 24) & 255;
+    let a = 0x67452301;
+    let b = 0xefcdab89;
+    let c = 0x98badcfe;
+    let d = 0x10325476;
+    const words = new Uint32Array(16);
+    for (let offset = 0; offset < bytes.length; offset += 64) {
+      for (let i = 0; i < 16; i++) {
+        const at = offset + i * 4;
+        words[i] = bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) |
+          (bytes[at + 3] << 24);
+      }
+      let x = a, y = b, z = c, w = d;
+      for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) {
+          f = (y & z) | (~y & w);
+          g = i;
+        } else if (i < 32) {
+          f = (w & y) | (~w & z);
+          g = (5 * i + 1) & 15;
+        } else if (i < 48) {
+          f = y ^ z ^ w;
+          g = (3 * i + 5) & 15;
+        } else {
+          f = z ^ (y | ~w);
+          g = (7 * i) & 15;
+        }
+        const sum = (x + f + md5Constants[i] + words[g]) | 0;
+        const shift = md5Shifts[i];
+        const rotated = (sum << shift) | (sum >>> (32 - shift));
+        const next = (y + rotated) | 0;
+        x = w;
+        w = z;
+        z = y;
+        y = next;
+      }
+      a = (a + x) | 0;
+      b = (b + y) | 0;
+      c = (c + z) | 0;
+      d = (d + w) | 0;
+    }
+    let out = '';
+    for (const value of [a, b, c, d]) {
+      for (let i = 0; i < 4; i++) out += ((value >>> (i * 8)) & 255).toString(16).padStart(2, '0');
+    }
+    return out;
+  }
+
+  function aesMultiply(left, right) {
+    let result = 0;
+    for (let i = 0; i < 8; i++) {
+      if (right & 1) result ^= left;
+      const high = left & 128;
+      left = (left << 1) & 255;
+      if (high) left ^= 27;
+      right >>>= 1;
+    }
+    return result;
+  }
+
+  function makeAesSbox() {
+    const table = new Uint8Array(256);
+    for (let value = 0; value < 256; value++) {
+      let inverse = 0;
+      if (value) {
+        inverse = 1;
+        let base = value;
+        for (let power = 254; power > 0; power >>>= 1) {
+          if (power & 1) inverse = aesMultiply(inverse, base);
+          base = aesMultiply(base, base);
+        }
+      }
+      const rotate = shift => ((inverse << shift) | (inverse >>> (8 - shift))) & 255;
+      table[value] = inverse ^ rotate(1) ^ rotate(2) ^ rotate(3) ^ rotate(4) ^ 99;
+    }
+    return table;
+  }
+  const aesSbox = makeAesSbox();
+
+  function aesKeySchedule(key) {
+    const words = key.length / 4;
+    const rounds = words + 6;
+    const schedule = new Uint32Array(4 * (rounds + 1));
+    for (let i = 0; i < words; i++) {
+      schedule[i] = (key[i * 4] << 24) | (key[i * 4 + 1] << 16) |
+        (key[i * 4 + 2] << 8) | key[i * 4 + 3];
+    }
+    let rcon = 1;
+    for (let i = words; i < schedule.length; i++) {
+      let temp = schedule[i - 1];
+      if (i % words === 0) {
+        temp = ((temp << 8) | (temp >>> 24)) >>> 0;
+        temp = (aesSbox[(temp >>> 24) & 255] << 24) |
+          (aesSbox[(temp >>> 16) & 255] << 16) |
+          (aesSbox[(temp >>> 8) & 255] << 8) | aesSbox[temp & 255];
+        temp = (temp ^ (rcon << 24)) >>> 0;
+        rcon = ((rcon << 1) ^ ((rcon & 128) ? 27 : 0)) & 255;
+      } else if (words > 6 && i % words === 4) {
+        temp = (aesSbox[(temp >>> 24) & 255] << 24) |
+          (aesSbox[(temp >>> 16) & 255] << 16) |
+          (aesSbox[(temp >>> 8) & 255] << 8) | aesSbox[temp & 255];
+      }
+      schedule[i] = (schedule[i - words] ^ temp) >>> 0;
+    }
+    return { schedule, rounds };
+  }
+
+  function aesEncryptBlock(block, key) {
+    const state = Uint8Array.from(block);
+    const addRoundKey = round => {
+      for (let i = 0; i < 16; i++) {
+        const word = key.schedule[round * 4 + (i >> 2)];
+        state[i] ^= (word >>> (24 - (i & 3) * 8)) & 255;
+      }
+    };
+    addRoundKey(0);
+    for (let round = 1; round <= key.rounds; round++) {
+      for (let i = 0; i < 16; i++) state[i] = aesSbox[state[i]];
+      const shifted = Uint8Array.from(state);
+      for (let row = 1; row < 4; row++) {
+        for (let column = 0; column < 4; column++) {
+          state[column * 4 + row] = shifted[((column + row) & 3) * 4 + row];
+        }
+      }
+      if (round !== key.rounds) {
+        for (let column = 0; column < 4; column++) {
+          const at = column * 4;
+          const a0 = state[at], a1 = state[at + 1];
+          const a2 = state[at + 2], a3 = state[at + 3];
+          const all = a0 ^ a1 ^ a2 ^ a3;
+          const double = value => ((value << 1) ^ ((value & 128) ? 27 : 0)) & 255;
+          state[at] = a0 ^ all ^ double(a0 ^ a1);
+          state[at + 1] = a1 ^ all ^ double(a1 ^ a2);
+          state[at + 2] = a2 ^ all ^ double(a2 ^ a3);
+          state[at + 3] = a3 ^ all ^ double(a3 ^ a0);
+        }
+      }
+      addRoundKey(round);
+    }
+    return state;
+  }
+
+  function aesEncrypt(buffer, mode, keyValue, ivValue) {
+    if (mode !== 'aes-128-cbc' && mode !== 'aes-128-ecb') {
+      throw new Error('Unsupported AES mode');
+    }
+    const key = bytesFrom(keyValue, 'key');
+    if (key.length !== 16 && key.length !== 24 && key.length !== 32) {
+      throw new RangeError('Invalid AES key length');
+    }
+    let input = bytesFrom(buffer, 'buffer');
+    let iv = null;
+    if (mode === 'aes-128-cbc') {
+      const source = ivValue === '' ? new Uint8Array(0) : bytesFrom(ivValue, 'iv');
+      iv = new Uint8Array(16);
+      iv.set(source.subarray(0, 16));
+      const padding = 16 - (input.length % 16);
+      const padded = new Uint8Array(input.length + padding);
+      padded.set(input);
+      padded.fill(padding, input.length);
+      input = padded;
+    } else if (input.length % 16 !== 0) {
+      throw new RangeError('AES-ECB input must be a multiple of 16 bytes');
+    }
+    const schedule = aesKeySchedule(key);
+    const output = new Uint8Array(input.length);
+    let previous = iv;
+    for (let offset = 0; offset < input.length; offset += 16) {
+      const block = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) {
+        block[i] = input[offset + i] ^ (previous ? previous[i] : 0);
+      }
+      const encrypted = aesEncryptBlock(block, schedule);
+      output.set(encrypted, offset);
+      if (mode === 'aes-128-cbc') previous = encrypted;
+    }
+    return output;
+  }
+
+  function readDer(bytes, cursor, tag) {
+    if (cursor.at >= bytes.length || bytes[cursor.at++] !== tag) {
+      throw new TypeError('Invalid RSA public key');
+    }
+    if (cursor.at >= bytes.length) throw new TypeError('Invalid RSA public key');
+    let length = bytes[cursor.at++];
+    if (length & 128) {
+      const count = length & 127;
+      if (count === 0 || count > 2 || cursor.at + count > bytes.length) {
+        throw new TypeError('Invalid RSA public key');
+      }
+      length = 0;
+      for (let i = 0; i < count; i++) length = (length << 8) | bytes[cursor.at++];
+      if (length < 128) throw new TypeError('Invalid RSA public key');
+    }
+    const start = cursor.at;
+    const end = start + length;
+    if (end > bytes.length) throw new TypeError('Invalid RSA public key');
+    cursor.at = end;
+    return { start, end, length };
+  }
+
+  function readDerInteger(bytes, cursor) {
+    const value = readDer(bytes, cursor, 2);
+    if (value.length === 0 || bytes[value.start] & 128) {
+      throw new TypeError('Invalid RSA public key');
+    }
+    let start = value.start;
+    if (value.length > 1 && bytes[start] === 0) start++;
+    let result = 0n;
+    for (let i = start; i < value.end; i++) result = (result << 8n) | BigInt(bytes[i]);
+    return result;
+  }
+
+  function parseRsaPublicKey(value) {
+    if (typeof value !== 'string' || value.length > messageLimit) {
+      throw new TypeError('Invalid RSA key');
+    }
+    const clean = value.replace('-----BEGIN PUBLIC KEY-----', '')
+      .replace('-----END PUBLIC KEY-----', '').replace(/\s/g, '');
+    const der = bufferFrom(clean, 'base64');
+    const outer = readDer(der, { at: 0 }, 48);
+    const cursor = { at: outer.start };
+    const algorithm = readDer(der, cursor, 48);
+    const algorithmCursor = { at: algorithm.start };
+    const oid = readDer(der, algorithmCursor, 6);
+    const rsaOid = [42, 134, 72, 134, 247, 13, 1, 1, 1];
+    if (oid.length !== rsaOid.length ||
+        rsaOid.some((byte, index) => der[oid.start + index] !== byte)) {
+      throw new TypeError('Invalid RSA key');
+    }
+    if (algorithmCursor.at < algorithm.end) {
+      const nullParameter = readDer(der, algorithmCursor, 5);
+      if (nullParameter.length !== 0) throw new TypeError('Invalid RSA key');
+    }
+    if (algorithmCursor.at !== algorithm.end) {
+      throw new TypeError('Invalid RSA key');
+    }
+    const bits = readDer(der, cursor, 3);
+    if (cursor.at !== outer.end) throw new TypeError('Invalid RSA key');
+    if (bits.length < 2 || der[bits.start] !== 0) throw new TypeError('Invalid RSA key');
+    const keyCursor = { at: bits.start + 1 };
+    const rsa = readDer(der, keyCursor, 48);
+    if (rsa.end !== bits.end) throw new TypeError('Invalid RSA key');
+    const numbers = { at: rsa.start };
+    const modulus = readDerInteger(der, numbers);
+    const exponent = readDerInteger(der, numbers);
+    if (numbers.at !== rsa.end) throw new TypeError('Invalid RSA key');
+    const modulusBytes = (modulus.toString(16).length + 1) >> 1;
+    if (modulusBytes < 64 || modulusBytes > 512 ||
+        exponent < 3n || exponent > 0xffffffffn || !(exponent & 1n)) {
+      throw new TypeError('Invalid RSA key');
+    }
+    return { modulus, exponent, modulusBytes };
+  }
+
+  function bigIntToBytes(value, length) {
+    const output = new Uint8Array(length);
+    for (let i = length - 1; i >= 0; i--) {
+      output[i] = Number(value & 255n);
+      value >>= 8n;
+    }
+    if (value !== 0n) throw new RangeError('RSA value too large');
+    return output;
+  }
+
+  function rsaEncrypt(buffer, keyValue) {
+    const key = parseRsaPublicKey(keyValue);
+    const input = bytesFrom(buffer, 'buffer');
+    if (input.length > key.modulusBytes) throw new RangeError('RSA input too large');
+    let value = 0n;
+    for (const byte of input) value = (value << 8n) | BigInt(byte);
+    let result = 1n;
+    let factor = value % key.modulus;
+    let exponent = key.exponent;
+    while (exponent > 0n) {
+      if (exponent & 1n) result = (result * factor) % key.modulus;
+      exponent >>= 1n;
+      if (exponent) factor = (factor * factor) % key.modulus;
+    }
+    return bigIntToBytes(result, key.modulusBytes);
+  }
+
+  // LX Mobile copies just its public request options when lx.request is called.
+  // Limit the serialized request payload, not the IPC envelope: JSON and Buffer
+  // encoding can expand a valid 64 KiB body several times over. Queue only the
+  // declared fields so script-owned values and unrelated metadata are detached.
+  function captureRequest(url, {method = 'get', headers, body, form, formData, binary, timeout}) {
+    const withinRequestLimit = value => {
+      if (value === undefined) return true;
+      if (ArrayBuffer.isView(value)) {
+        return Number.isInteger(value.length) && value.length <= requestLimit;
+      }
+      if (value?.type === 'Buffer' && Array.isArray(value.data)) {
+        return value.data.length <= requestLimit;
+      }
+      const serialized = stringify(value);
+      return typeof serialized === 'string' && serialized.length <= requestLimit;
+    };
+    if (!withinRequestLimit(body) || !withinRequestLimit(form) || !withinRequestLimit(formData)) {
+      return null;
+    }
+    if (ArrayBuffer.isView(body)) body = {type: 'Buffer', data: Array.from(body)};
     const wire = {__proto__: null, method, headers, body, form, formData, binary: binary === true,
       _responseBytes: parameters.env === 'desktop', _followRedirects: parameters.env === 'mobile'};
     if (typeof timeout === 'number' && timeout > 0) wire.timeout = Math.min(timeout, 60000);
     const options = stringify(wire);
-    if (typeof options !== 'string' || options.length >= limit) return null;
+    if (typeof options !== 'string') return null;
     const fields = '"url":' + stringify(url) + ',"options":' + options;
-    return fields.length < limit ? fields : null;
+    // Leave room for the exchange's one-use numeric ID and surrounding braces.
+    return fields.length + 16 <= messageLimit ? fields : null;
+  }
+
+  function randomBytes(size) {
+    if (!Number.isInteger(size) || size < 0 || size > messageLimit) {
+      throw new RangeError('Invalid random byte count');
+    }
+    const bytes = new Uint8Array(size);
+    for (let i = 0; i < size; i++) bytes[i] = Math.floor(Math.random() * 256);
+    return bytes;
+  }
+
+  function md5(value) {
+    if (typeof value !== 'string' || value.length > messageLimit) {
+      throw new TypeError('param required a string');
+    }
+    return md5Hex(bufferFrom(fromUtf8(utf8(value)), 'utf8'));
   }
 
   const lx = Object.freeze({
@@ -107,7 +459,10 @@ R"LXJS(
     env: parameters.env,
     version: '2.0.0',
     currentScriptInfo: Object.freeze({ ...parameters.info, rawScript }),
-    utils: Object.freeze({ buffer: Object.freeze({ from: bufferFrom, bufToString }) }),
+    utils: Object.freeze({
+      buffer: Object.freeze({ from: bufferFrom, bufToString }),
+      crypto: Object.freeze({ aesEncrypt, rsaEncrypt, randomBytes, md5 }),
+    }),
     on(event, listener) {
       if (event !== events.request || typeof listener !== 'function') {
         return Promise.reject(new Error('Unsupported LX event'));
@@ -116,6 +471,16 @@ R"LXJS(
       return Promise.resolve();
     },
     send(event, data) {
+      if (event === events.updateAlert) {
+        if (updateAlertSent) {
+          return Promise.reject(new Error('The update alert can only be called once.'));
+        }
+        updateAlertSent = true;
+        if (!data || typeof data !== 'object' || typeof data.log !== 'string' || !data.log) {
+          return Promise.reject(new Error('log is required.'));
+        }
+        return Promise.resolve();
+      }
       if (event !== events.inited || capabilities) return Promise.reject(new Error('Unsupported LX event'));
       const sources = {};
       for (const platform of ['tx', 'kw', 'kg', 'wy', 'mg']) {
@@ -315,7 +680,7 @@ R"LXJS(
       const id = ++issued;
       const body = '{"id":' + id + ',' + entry.fields + '}';
       entry.fields = null;
-      if (body.length >= limit) return 'D{"error":"script"}';
+      if (body.length > messageLimit) return 'D{"error":"script"}';
       active.set(id, entry);
       return 'Q' + body;
     }

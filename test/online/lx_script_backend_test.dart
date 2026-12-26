@@ -253,14 +253,14 @@ void main() {
           if (issue == LxApiReplyIssue.redirectPort) {
             return response(
               302,
-              'https://$old:8443/never-opened?secret=fixture',
+              'https://$old:65536/never-opened?secret=fixture',
             );
           }
           if (redirected && u.scheme == 'http') {
             return response(302, 'https://$old/entity');
           }
           final bytes = Uint8List(
-            issue == LxApiReplyIssue.frameLimit ? 30000 : 1,
+            issue == LxApiReplyIssue.frameLimit ? 200000 : 1,
           );
           return (
             status: 200,
@@ -271,7 +271,7 @@ void main() {
                     ? '4000000'
                     : issue == LxApiReplyIssue.truncatedBody
                     ? '12'
-                    : '30000',
+                    : '200000',
               ],
             },
             body: CatalogBody(bytes),
@@ -347,7 +347,7 @@ void main() {
     );
   }
   test('unusable redirects remain visible if alone and only a selected backup is eligible', () async {
-    wire = (_, _, _, _, _) async => response(302, 'https://$old:8443/no');
+    wire = (_, _, _, _, _) async => response(302, 'https://$old:65536/no');
     a = (send, w) async {
       await firstMiss(send, w);
       return {'error': 'unavailable'};

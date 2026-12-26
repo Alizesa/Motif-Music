@@ -35,7 +35,7 @@ public final class ProbeService extends Service {
     private static final int CANARY_ACCESS_UNVERIFIED = 12;
     private static final int LOOPBACK_ACCESS_UNVERIFIED = 13;
     private static final int NO_OWNER = -1;
-    private static final int MESSAGE_LIMIT = 64 * 1024;
+    private static final int MESSAGE_LIMIT = 768 * 1024;
 
     private final AtomicInteger owner = new AtomicInteger(NO_OWNER);
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor();
