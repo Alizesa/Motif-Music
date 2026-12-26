@@ -21,7 +21,17 @@ export 'lx_http_connection.dart' show checkedLxUrl, isPublicLxAddress, lxHost;
 // LX Mobile userApi/request.js (not the generic music SDK fetch).
 const _apiDefaultTimeout = Duration(seconds: 13);
 const _apiMaxTimeout = Duration(seconds: 60);
-const _apiBodyLimit = 48 * 1024;
+const _apiRequestLimit = 64 * 1024;
+const _apiResponseLimit = 512 * 1024;
+const _apiMethods = {
+  'GET',
+  'HEAD',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+};
 
 Uri? _mediaRedirectTarget(
   Uri base,
@@ -65,7 +75,7 @@ Uri? _apiRedirect(Uri base, List<String>? values, int status) {
   if (lxHost(next.host, allowPublicIp: true) != next.host) {
     reject(LxApiReplyIssue.redirectHost);
   }
-  if (next.port != (next.scheme == 'https' ? 443 : 80)) {
+  if (next.port < 1 || next.port > 65535) {
     reject(LxApiReplyIssue.redirectPort);
   }
   if (next.toString().length > lxApiRedirectUrlLimit) {
@@ -81,7 +91,8 @@ String _checkedWebHeader(String value, {required bool origin}) {
       !const {'http', 'https'}.contains(uri.scheme) ||
       uri.userInfo.isNotEmpty ||
       lxHost(uri.host, allowPublicIp: true) != uri.host ||
-      uri.port != (uri.scheme == 'https' ? 443 : 80) ||
+      uri.port < 1 ||
+      uri.port > 65535 ||
       (origin &&
           ((uri.path.isNotEmpty && uri.path != '/') ||
               uri.hasQuery ||
@@ -138,7 +149,7 @@ final class LxApiRequest {
       throw const LxRequestException(LxRequestFailure.method);
     }
     final method = verb.toUpperCase();
-    if (!const {'GET', 'HEAD', 'POST'}.contains(method)) {
+    if (!_apiMethods.contains(method)) {
       throw const LxRequestException(LxRequestFailure.method);
     }
     final headers = <String, String>{
@@ -165,10 +176,7 @@ final class LxApiRequest {
             'trailer',
             'upgrade',
             'te',
-            'cookie',
-            'cookie2',
             'set-cookie',
-            'authorization',
             'proxy-authorization',
             'accept-encoding',
             'forwarded',
@@ -197,15 +205,17 @@ final class LxApiRequest {
     final mobile = options['_responseBytes'] != true;
     final form = options['form'];
     final multipart = options['formData'];
+    final allowsBody = method != 'GET' && method != 'HEAD';
     if (mobile &&
-        method == 'POST' &&
+        allowsBody &&
+        (method == 'POST' || value != null) &&
         form == null &&
         multipart == null &&
         !(value is Map && value['type'] == 'Buffer')) {
       headers.putIfAbsent('content-type', () => 'application/json');
     }
     if (value != null || form != null || multipart != null) {
-      if (method != 'POST' ||
+      if (!allowsBody ||
           (!mobile &&
               [value, form, multipart].where((part) => part != null).length >
                   1)) {
@@ -260,7 +270,7 @@ final class LxApiRequest {
           content.write(
             '--$boundary\r\nContent-Disposition: form-data; name="$key"\r\n\r\n${field?.toString() ?? 'null'}\r\n',
           );
-          if (content.length > _apiBodyLimit) {
+          if (content.length > _apiRequestLimit) {
             throw const FormatException('LX body size');
           }
         }
@@ -273,7 +283,7 @@ final class LxApiRequest {
           value['type'] == 'Buffer' &&
           value['data'] is List) {
         final bytes = value['data'] as List;
-        if (bytes.length > _apiBodyLimit ||
+        if (bytes.length > _apiRequestLimit ||
             bytes.any((byte) => byte is! int || byte < 0 || byte > 255)) {
           throw const LxRequestException(LxRequestFailure.body);
         }
@@ -290,7 +300,7 @@ final class LxApiRequest {
         body = utf8.encode(jsonEncode(value));
         headers.putIfAbsent('content-type', () => 'application/json');
       }
-      if (body.length > _apiBodyLimit) {
+      if (body.length > _apiRequestLimit) {
         throw const FormatException('LX body size');
       }
     }
@@ -418,7 +428,7 @@ final class LxScriptHttpTransport {
         return await decodeLxApiReply(
           reply,
           method,
-          maximum: _apiBodyLimit,
+          maximum: _apiResponseLimit,
           binary: request.binary,
           desktopBytes: request.responseBytes,
         );
@@ -531,7 +541,8 @@ final class LxMediaTransport implements FixtureRangeTransport {
     PcmCancellation cancellation,
   ) async {
     cancellation.check();
-    if (_wholeFile && (offset != 0 || validator != null)) {
+    final whole = _wholeFile && validator == null;
+    if (whole && offset != 0) {
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
     final scope = PcmCancellation();
@@ -554,9 +565,10 @@ final class LxMediaTransport implements FixtureRangeTransport {
         backends?.check(next);
         final reply = await _open(next, {
           'accept':
-              'audio/mpeg, audio/flac, audio/wav, application/octet-stream',
+              'audio/mpeg, audio/mp4, audio/aac, audio/flac, audio/wav, '
+              'application/octet-stream',
           if (_wholeFile) 'user-agent': _downloadUserAgent,
-          if (!_wholeFile) ...{
+          if (!whole) ...{
             'range': 'bytes=$offset-',
             'if-range': ?validator,
           },
@@ -570,7 +582,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
             DiagnosticField.status: reply.status,
             DiagnosticField.elapsedMs: watch.elapsedMilliseconds,
             DiagnosticField.redirects: hop,
-            DiagnosticField.ranged: !_wholeFile,
+            DiagnosticField.ranged: !whole,
             DiagnosticField.https: next.scheme == 'https',
             DiagnosticField.offset: offset,
             if (length != null && length >= 0 && length <= 512 * 1024 * 1024)
@@ -578,8 +590,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
           });
         }
         if (!const {301, 302, 303, 307, 308}.contains(reply.status)) {
-          if (!_wholeFile &&
-              offset == 0 &&
+          if (offset == 0 &&
               const {200, 206}.contains(reply.status)) {
             _representation = next;
           }

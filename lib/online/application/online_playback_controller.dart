@@ -408,10 +408,12 @@ class OnlinePlaybackController extends ChangeNotifier {
         _engineFailed = false;
         final input = managed?.input;
         final medium = switch (input) {
-          ControlledEncodedInput(:final format) =>
-            format == ControlledAudioFormat.mp3
-                ? DiagnosticMedium.mp3
-                : DiagnosticMedium.flac,
+          ControlledEncodedInput(:final format) => switch (format) {
+            ControlledAudioFormat.mp3 => DiagnosticMedium.mp3,
+            ControlledAudioFormat.flac => DiagnosticMedium.flac,
+            ControlledAudioFormat.m4a => DiagnosticMedium.m4a,
+            ControlledAudioFormat.aac => DiagnosticMedium.aac,
+          },
           ControlledPcmInput() => DiagnosticMedium.wave,
           _ =>
             resolved.localFile != null

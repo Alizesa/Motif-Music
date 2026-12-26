@@ -1,0 +1,646 @@
+part of 'lx_audio_media.dart';
+
+const _mp4BlockBytes = 16 * 1024;
+const _mp4MetadataLimit = 1024 * 1024;
+const _mp4BoxLimit = 512;
+const _mp4TimingLimit = 8192;
+const _mp4SampleLimit = 131072;
+
+const _mp4Moov = 0x6d6f6f76;
+const _mp4Mdat = 0x6d646174;
+const _mp4Moof = 0x6d6f6f66;
+const _mp4Trak = 0x7472616b;
+const _mp4Mvex = 0x6d766578;
+const _mp4Mdia = 0x6d646961;
+const _mp4Minf = 0x6d696e66;
+const _mp4Stbl = 0x7374626c;
+const _mp4Hdlr = 0x68646c72;
+const _mp4Mdhd = 0x6d646864;
+const _mp4Stsd = 0x73747364;
+const _mp4Stts = 0x73747473;
+const _mp4Stsz = 0x7374737a;
+const _mp4Soun = 0x736f756e;
+const _mp4Vide = 0x76696465;
+const _mp4Mp4a = 0x6d703461;
+const _mp4Alac = 0x616c6163;
+const _mp4Flac = 0x664c6143;
+const _mp4Opus = 0x4f707573;
+const _mp4Ac3 = 0x61632d33;
+const _mp4Ec3 = 0x65632d33;
+const _mp4Esds = 0x65736473;
+const _mp4Wave = 0x77617665;
+const _mp4Dfla = 0x64664c61;
+
+const _mimeAac = 'audio/mp4a-latm';
+const _mimeMp3 = 'audio/mpeg';
+
+final class _Mp4Info {
+  const _Mp4Info(
+    this.codec,
+    this.durationMs,
+    this.bitRate, {
+    this.depth,
+    this.rate,
+  });
+  final String codec;
+  final double durationMs, bitRate;
+  final int? depth, rate;
+}
+
+abstract interface class _Mp4Source {
+  int get size;
+  bool get canSeek;
+  Future<Uint8List> readAt(int position, int length);
+}
+
+final class _Mp4RangeSource implements _Mp4Source {
+  _Mp4RangeSource({
+    required this.transport,
+    required this.baseOffset,
+    required this.fullSize,
+    required this.size,
+    required this.validator,
+    required this.cancellation,
+    this.budget,
+    this.inspection,
+  });
+  final FixtureRangeTransport transport;
+  final int baseOffset, fullSize;
+  final String validator;
+  final PcmCancellation cancellation;
+  final LxPreloadBudget? budget;
+  final LxMediaInspection? inspection;
+  final _blocks = <int, Uint8List>{};
+  int _transferred = 0;
+
+  @override
+  final int size;
+  @override
+  bool get canSeek => true;
+
+  @override
+  Future<Uint8List> readAt(int position, int length) async {
+    if (position < 0 || length < 0 || position + length > size) {
+      throw _formatError;
+    }
+    if (length == 0) return Uint8List(0);
+    final result = Uint8List(length);
+    var written = 0, cursor = position;
+    while (written < length) {
+      final index = cursor ~/ _mp4BlockBytes;
+      final block = await _block(index);
+      final within = cursor - index * _mp4BlockBytes;
+      final count = math.min(length - written, block.length - within);
+      if (count <= 0) throw _formatError;
+      result.setRange(written, written + count, block, within);
+      written += count;
+      cursor += count;
+    }
+    return result;
+  }
+
+  Future<Uint8List> _block(int index) async {
+    final cached = _blocks.remove(index);
+    if (cached != null) {
+      _blocks[index] = cached;
+      return cached;
+    }
+    final start = index * _mp4BlockBytes;
+    final count = math.min(_mp4BlockBytes, size - start);
+    if (count <= 0 || _transferred + count > _mp4MetadataLimit) {
+      throw _formatError;
+    }
+    final scope = PcmCancellation();
+    final detach = cancellation.listen(scope.cancel);
+    FixtureRangeResponse? response;
+    try {
+      response = await scope.until(
+        transport.open(baseOffset + start, validator, scope),
+        discard: (late) => late.body.close(),
+      );
+      _requireMediaStatus(response.status, checked: true);
+      if (response.status != 206) throw _rangeError;
+      final envelope = _envelope(
+        response,
+        baseOffset + start,
+        inspection: inspection,
+      );
+      if (envelope.size != fullSize || envelope.tag != validator) {
+        throw _rangeError;
+      }
+      final bytes = Uint8List(count);
+      var filled = 0;
+      while (filled < count) {
+        final chunk = await scope.until(
+          response.body.read(math.min(32 * 1024, count - filled)),
+        );
+        if (chunk.isEmpty || chunk.length > count - filled) {
+          throw _formatError;
+        }
+        if (budget != null && !budget!.reserveMedia(chunk.length)) {
+          throw const LxPreloadLimit();
+        }
+        bytes.setRange(filled, filled + chunk.length, chunk);
+        filled += chunk.length;
+        _transferred += chunk.length;
+        inspection?.probeBytes += chunk.length;
+      }
+      if (_blocks.length >= 4) _blocks.remove(_blocks.keys.first);
+      _blocks[index] = bytes;
+      return bytes;
+    } finally {
+      response?.body.close();
+      detach();
+      scope.cancel();
+    }
+  }
+}
+
+final class _Mp4SequentialSource implements _Mp4Source {
+  _Mp4SequentialSource(
+    this._probe,
+    Uint8List initial, {
+    required this.size,
+    this.fallback,
+  }) {
+    _append(initial);
+  }
+  final _Probe _probe;
+  final _Mp4RangeSource? fallback;
+  @override
+  final int size;
+  Uint8List _buffer = Uint8List(4096);
+  int _length = 0;
+
+  @override
+  bool get canSeek => fallback != null;
+
+  Uint8List get bytes =>
+      Uint8List.fromList(Uint8List.sublistView(_buffer, 0, _length));
+
+  void _append(Uint8List data) {
+    final needed = _length + data.length;
+    if (needed > _buffer.length) {
+      var capacity = _buffer.length;
+      while (capacity < needed) {
+        capacity *= 2;
+      }
+      final next = Uint8List(capacity)..setRange(0, _length, _buffer);
+      _buffer = next;
+    }
+    _buffer.setRange(_length, needed, data);
+    _length = needed;
+  }
+
+  @override
+  Future<Uint8List> readAt(int position, int length) async {
+    if (position < 0 || length < 0 || position + length > size) {
+      throw _formatError;
+    }
+    if (length == 0) return Uint8List(0);
+    final target = position + length;
+    if (target <= _length) {
+      return Uint8List.fromList(
+        Uint8List.sublistView(_buffer, position, target),
+      );
+    }
+    final fallback = this.fallback;
+    if (fallback != null &&
+        (position - _length > _mp4BlockBytes || target > _mp4MetadataLimit)) {
+      return fallback.readAt(position, length);
+    }
+    if (target > _mp4MetadataLimit) throw _formatError;
+    while (_length < target) {
+      final count = math.min(target - _length, 32 * 1024);
+      _append(await _probe.read(count));
+    }
+    return Uint8List.fromList(Uint8List.sublistView(_buffer, position, target));
+  }
+}
+
+final class _Mp4Box {
+  const _Mp4Box(this.type, this.data, this.end);
+  final int type, data, end;
+}
+
+final class _Mp4State {
+  int boxes = 0;
+}
+
+final class _Mp4Track {
+  int handler = 0;
+  String? codec, mime;
+  int timescale = 0, duration = 0, sampleDuration = 0;
+  int sampleBytes = 0, sampleCount = 0, sizeCount = 0;
+  int? depth, rate;
+}
+
+Future<_Mp4Info> _readMp4(
+  _Mp4Source source, {
+  LxMediaInspection? inspection,
+}) async {
+  if (source.size < 8) throw _formatError;
+  inspection?.stage = LxMediaProbeStage.mp4Boxes;
+  final state = _Mp4State();
+  var movie = false, fragmented = false, hasVideo = false;
+  var mediaBytes = 0;
+  _Mp4Track? audio;
+  for (var position = 0; position < source.size;) {
+    final box = await _mp4Box(source, position, source.size, state);
+    if (box.type == _mp4Moov) {
+      if (movie) throw _formatError;
+      movie = true;
+      final parsed = await _mp4Movie(source, box, state);
+      audio = parsed.audio;
+      hasVideo = hasVideo || parsed.hasVideo;
+      fragmented = fragmented || parsed.fragmented;
+    } else if (box.type == _mp4Mdat) {
+      if (!movie && !source.canSeek) throw _rangeError;
+      mediaBytes += box.end - box.data;
+    } else if (box.type == _mp4Moof) {
+      fragmented = true;
+    }
+    position = box.end;
+  }
+  final track = audio;
+  if (!movie ||
+      mediaBytes <= 0 ||
+      fragmented ||
+      hasVideo ||
+      track == null ||
+      track.handler != _mp4Soun ||
+      track.codec == null ||
+      track.timescale <= 0 ||
+      track.sampleDuration <= 0 ||
+      track.sampleBytes <= 0 ||
+      track.sampleBytes > mediaBytes ||
+      track.sampleCount != track.sizeCount) {
+    throw _formatError;
+  }
+  inspection?.stage = LxMediaProbeStage.mp4Metadata;
+  final trackDuration = track.duration > 0
+      ? math.min(track.duration, track.sampleDuration)
+      : track.sampleDuration;
+  final durationMs = trackDuration * 1000 / track.timescale;
+  final bitRate = track.sampleBytes * 8000 / durationMs;
+  if (!durationMs.isFinite || durationMs <= 0 || !bitRate.isFinite) {
+    throw _formatError;
+  }
+  return _Mp4Info(
+    track.codec!,
+    durationMs,
+    bitRate,
+    depth: track.depth,
+    rate: track.rate,
+  );
+}
+
+Future<({_Mp4Track? audio, bool hasVideo, bool fragmented})> _mp4Movie(
+  _Mp4Source source,
+  _Mp4Box parent,
+  _Mp4State state,
+) async {
+  _Mp4Track? audio;
+  var hasVideo = false, fragmented = false;
+  for (var position = parent.data; position < parent.end;) {
+    final box = await _mp4Box(source, position, parent.end, state);
+    if (box.type == _mp4Trak) {
+      final track = _Mp4Track();
+      await _mp4Track(source, box, track, state, 0);
+      if (track.handler == _mp4Vide) hasVideo = true;
+      if (track.handler == _mp4Soun && audio == null) audio = track;
+    } else if (box.type == _mp4Mvex) {
+      fragmented = true;
+    }
+    position = box.end;
+  }
+  return (audio: audio, hasVideo: hasVideo, fragmented: fragmented);
+}
+
+Future<void> _mp4Track(
+  _Mp4Source source,
+  _Mp4Box parent,
+  _Mp4Track track,
+  _Mp4State state,
+  int level,
+) async {
+  for (var position = parent.data; position < parent.end;) {
+    final box = await _mp4Box(source, position, parent.end, state);
+    if ((level == 0 && box.type == _mp4Mdia) ||
+        (level == 1 && box.type == _mp4Minf) ||
+        (level == 2 && box.type == _mp4Stbl)) {
+      await _mp4Track(source, box, track, state, level + 1);
+    } else if (level == 1 && box.type == _mp4Hdlr) {
+      if (box.end - box.data < 12) throw _formatError;
+      final data = await source.readAt(box.data, 12);
+      track.handler = _be32(data, 8);
+    } else if (level == 1 && box.type == _mp4Mdhd) {
+      final version = (await source.readAt(box.data, 1))[0];
+      if (version == 0) {
+        if (box.end - box.data < 20) throw _formatError;
+        final data = await source.readAt(box.data, 20);
+        track.timescale = _be32(data, 12);
+        final duration = _be32(data, 16);
+        track.duration = duration == 0xffffffff ? 0 : duration;
+      } else if (version == 1) {
+        if (box.end - box.data < 32) throw _formatError;
+        final data = await source.readAt(box.data, 32);
+        track.timescale = _be32(data, 20);
+        if (data[24] & 0x80 != 0) throw _formatError;
+        track.duration = _be64(data, 24);
+      } else {
+        throw _formatError;
+      }
+    } else if (level == 3 && box.type == _mp4Stsd) {
+      await _mp4Descriptions(source, box, track, state);
+    } else if (level == 3 && box.type == _mp4Stts) {
+      await _mp4Timing(source, box, track);
+    } else if (level == 3 && box.type == _mp4Stsz) {
+      await _mp4SampleSizes(source, box, track);
+    }
+    position = box.end;
+  }
+}
+
+Future<void> _mp4Descriptions(
+  _Mp4Source source,
+  _Mp4Box parent,
+  _Mp4Track track,
+  _Mp4State state,
+) async {
+  if (parent.end - parent.data < 8) throw _formatError;
+  final header = await source.readAt(parent.data, 8);
+  final count = _be32(header, 4);
+  if (count == 0 || count > 16) throw _formatError;
+  var position = parent.data + 8;
+  String? codec, mime;
+  int? depth, rate;
+  var supported = true;
+  for (var index = 0; index < count; index++) {
+    final entry = await _mp4Box(source, position, parent.end, state);
+    if (entry.end - entry.data < 28) supported = false;
+    final info = entry.end - entry.data >= 28
+        ? await _mp4Entry(source, entry, state)
+        : null;
+    if (info == null) {
+      supported = false;
+    } else if (codec == null) {
+      codec = info.codec;
+      mime = info.mime;
+      depth = info.depth;
+      rate = info.rate;
+    } else if (codec != info.codec || mime != info.mime) {
+      supported = false;
+    } else if (depth != info.depth || rate != info.rate) {
+      depth = null;
+      rate = null;
+    }
+    position = entry.end;
+  }
+  if (position != parent.end) throw _formatError;
+  if (supported) {
+    track.codec = codec;
+    track.mime = mime;
+    track.depth = depth;
+    track.rate = rate;
+  }
+}
+
+Future<({String codec, String mime, int? depth, int? rate})?> _mp4Entry(
+  _Mp4Source source,
+  _Mp4Box entry,
+  _Mp4State state,
+) async {
+  switch (entry.type) {
+    case _mp4Mp4a:
+      final header = await source.readAt(entry.data, 28);
+      final version = (header[8] << 8) | header[9];
+      if (version > 1) return null;
+      final start = entry.data + (version == 1 ? 44 : 28);
+      if (start > entry.end) return null;
+      final mime = await _mp4Codec(
+        source,
+        start,
+        entry.end,
+        state,
+        allowWave: true,
+      );
+      return switch (mime) {
+        _mimeAac => (codec: 'aac', mime: mime!, depth: null, rate: null),
+        _mimeMp3 => (codec: 'mp3', mime: mime!, depth: null, rate: null),
+        _ => null,
+      };
+    case _mp4Alac:
+      return (codec: 'alac', mime: 'audio/alac', depth: null, rate: null);
+    case _mp4Flac:
+      final config = await _mp4FlacConfig(source, entry, state);
+      return (
+        codec: 'flac',
+        mime: 'audio/flac',
+        depth: config?.depth,
+        rate: config?.rate,
+      );
+    case _mp4Opus:
+      return (codec: 'opus', mime: 'audio/opus', depth: null, rate: null);
+    case _mp4Ac3:
+      return (codec: 'ac3', mime: 'audio/ac3', depth: null, rate: null);
+    case _mp4Ec3:
+      return (codec: 'eac3', mime: 'audio/eac3', depth: null, rate: null);
+    default:
+      return null;
+  }
+}
+
+Future<String?> _mp4Codec(
+  _Mp4Source source,
+  int start,
+  int end,
+  _Mp4State state, {
+  required bool allowWave,
+}) async {
+  for (var position = start; position < end;) {
+    final box = await _mp4Box(source, position, end, state);
+    if (box.type == _mp4Esds) {
+      if (box.end - box.data < 5) throw _formatError;
+      final es = await _mp4Descriptor(source, box.data + 4, box.end, 3);
+      if (es.end - es.start < 3) throw _formatError;
+      final header = await source.readAt(es.start, 3);
+      final flags = header[2];
+      var cursor = es.start + 3;
+      if (flags & 0x80 != 0) cursor += 2;
+      if (cursor > es.end) throw _formatError;
+      if (flags & 0x40 != 0) {
+        if (cursor >= es.end) throw _formatError;
+        final length = (await source.readAt(cursor, 1))[0];
+        cursor += 1 + length;
+        if (cursor > es.end) throw _formatError;
+      }
+      if (flags & 0x20 != 0) cursor += 2;
+      if (cursor > es.end) throw _formatError;
+      final decoder = await _mp4Descriptor(source, cursor, es.end, 4);
+      if (decoder.end - decoder.start < 13) throw _formatError;
+      final config = await source.readAt(decoder.start, 13);
+      if (((config[1] & 0xff) >> 2) != 5) return null;
+      final object = config[0] & 0xff;
+      if (const {0x40, 0x66, 0x67, 0x68}.contains(object)) return _mimeAac;
+      if (object == 0x69 || object == 0x6b) return _mimeMp3;
+      return null;
+    }
+    if (allowWave && box.type == _mp4Wave) {
+      final mime = await _mp4Codec(
+        source,
+        box.data,
+        box.end,
+        state,
+        allowWave: false,
+      );
+      if (mime != null) return mime;
+    }
+    position = box.end;
+  }
+  return null;
+}
+
+Future<({int start, int end})> _mp4Descriptor(
+  _Mp4Source source,
+  int position,
+  int end,
+  int expected,
+) async {
+  if (position >= end) throw _formatError;
+  if ((await source.readAt(position, 1))[0] != expected) {
+    throw _formatError;
+  }
+  var cursor = position + 1, size = 0;
+  for (var index = 0; index < 4; index++) {
+    if (cursor >= end) throw _formatError;
+    final value = (await source.readAt(cursor++, 1))[0];
+    size = (size << 7) | (value & 0x7f);
+    if (value & 0x80 == 0) {
+      if (size > end - cursor) throw _formatError;
+      return (start: cursor, end: cursor + size);
+    }
+  }
+  throw _formatError;
+}
+
+Future<({int depth, int rate})?> _mp4FlacConfig(
+  _Mp4Source source,
+  _Mp4Box entry,
+  _Mp4State state,
+) async {
+  final header = await source.readAt(entry.data, 28);
+  final version = (header[8] << 8) | header[9];
+  if (version > 1) return null;
+  var position = entry.data + (version == 1 ? 44 : 28);
+  if (position > entry.end) return null;
+  while (position < entry.end) {
+    final child = await _mp4Box(source, position, entry.end, state);
+    if (child.type == _mp4Dfla) {
+      if (child.end - child.data < 38) return null;
+      final config = await source.readAt(child.data, 38);
+      if (_be32(config, 0) != 0) return null;
+      final integrity = LxFlacIntegrity(Uint8List.sublistView(config, 4, 38));
+      if (!integrity.validStreamInfo) return null;
+      return (depth: integrity.depth, rate: integrity.rate);
+    }
+    position = child.end;
+  }
+  return null;
+}
+
+Future<void> _mp4Timing(_Mp4Source source, _Mp4Box box, _Mp4Track track) async {
+  if (box.end - box.data < 8) throw _formatError;
+  final header = await source.readAt(box.data, 8);
+  final count = _be32(header, 4);
+  if (count == 0 || count > _mp4TimingLimit) throw _formatError;
+  if (box.end - box.data != 8 + count * 8) throw _formatError;
+  var duration = 0, samplesTotal = 0;
+  for (var first = 0; first < count; first += 128) {
+    final entries = math.min(128, count - first);
+    final data = await source.readAt(box.data + 8 + first * 8, entries * 8);
+    for (var index = 0; index < entries; index++) {
+      final samples = _be32(data, index * 8);
+      final delta = _be32(data, index * 8 + 4);
+      if (samples == 0 || delta == 0) throw _formatError;
+      if (samples * delta > 0x7fffffffffffffff - duration) {
+        throw _formatError;
+      }
+      duration += samples * delta;
+      samplesTotal += samples;
+      if (duration > 0x7fffffffffffffff || samplesTotal > 0x7fffffffffffffff) {
+        throw _formatError;
+      }
+    }
+  }
+  track.sampleDuration = duration;
+  track.sampleCount += samplesTotal;
+}
+
+Future<void> _mp4SampleSizes(
+  _Mp4Source source,
+  _Mp4Box box,
+  _Mp4Track track,
+) async {
+  if (box.end - box.data < 12) throw _formatError;
+  final header = await source.readAt(box.data, 12);
+  final size = _be32(header, 4);
+  final count = _be32(header, 8);
+  if (count == 0) throw _formatError;
+  track.sizeCount = count;
+  if (size != 0) {
+    if (box.end - box.data != 12) throw _formatError;
+    track.sampleBytes = size * count;
+    return;
+  }
+  if (count > _mp4SampleLimit || box.end - box.data != 12 + count * 4) {
+    throw _formatError;
+  }
+  var total = 0;
+  for (var first = 0; first < count; first += 256) {
+    final entries = math.min(256, count - first);
+    final data = await source.readAt(box.data + 12 + first * 4, entries * 4);
+    for (var index = 0; index < entries; index++) {
+      total += _be32(data, index * 4);
+    }
+  }
+  track.sampleBytes = total;
+}
+
+Future<_Mp4Box> _mp4Box(
+  _Mp4Source source,
+  int position,
+  int end,
+  _Mp4State state,
+) async {
+  if (++state.boxes > _mp4BoxLimit ||
+      position < 0 ||
+      position > end ||
+      end > source.size ||
+      end - position < 8) {
+    throw _formatError;
+  }
+  final header = await source.readAt(position, 8);
+  var size = _be32(header, 0);
+  var headerSize = 8;
+  if (size == 1) {
+    if (end - position < 16) throw _formatError;
+    final extended = await source.readAt(position + 8, 8);
+    if (extended[0] & 0x80 != 0) throw _formatError;
+    size = _be64(extended, 0);
+    headerSize = 16;
+  } else if (size == 0) {
+    size = end - position;
+  }
+  if (size < headerSize || size > end - position) throw _formatError;
+  return _Mp4Box(_be32(header, 4), position + headerSize, position + size);
+}
+
+int _be32(Uint8List bytes, int offset) =>
+    (bytes[offset] << 24) |
+    (bytes[offset + 1] << 16) |
+    (bytes[offset + 2] << 8) |
+    bytes[offset + 3];
+
+int _be64(Uint8List bytes, int offset) =>
+    (_be32(bytes, offset) << 32) | _be32(bytes, offset + 4);

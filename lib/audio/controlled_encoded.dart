@@ -7,7 +7,26 @@ import '../diagnostics/diagnostic_failure.dart';
 import '../diagnostics/diagnostic_recorder.dart';
 import 'controlled_pcm.dart';
 
-enum ControlledAudioFormat { mp3, flac }
+enum ControlledAudioFormat {
+  mp3,
+  flac,
+  m4a,
+  aac;
+
+  String get mimeType => switch (this) {
+    ControlledAudioFormat.mp3 => 'audio/mpeg',
+    ControlledAudioFormat.flac => 'audio/flac',
+    ControlledAudioFormat.m4a => 'audio/mp4',
+    ControlledAudioFormat.aac => 'audio/aac',
+  };
+
+  String get demuxerName => switch (this) {
+    ControlledAudioFormat.mp3 => 'mp3',
+    ControlledAudioFormat.flac => 'flac',
+    ControlledAudioFormat.m4a => 'mov',
+    ControlledAudioFormat.aac => 'aac',
+  };
+}
 
 /// A checked single-file representation. External URLs stay in its transport.
 abstract interface class ControlledEncodedInput
@@ -128,10 +147,7 @@ final class ControlledAudioServer {
         );
       }
       response.headers
-        ..contentType = ContentType(
-          'audio',
-          input.format == ControlledAudioFormat.mp3 ? 'mpeg' : 'flac',
-        )
+        ..contentType = ContentType.parse(input.format.mimeType)
         ..set(HttpHeaders.acceptRangesHeader, input.seekable ? 'bytes' : 'none')
         ..set(HttpHeaders.cacheControlHeader, 'no-store')
         ..set('X-Content-Type-Options', 'nosniff');

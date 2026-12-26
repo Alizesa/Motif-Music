@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/domain/playback_source.dart';
 
 import '../support/lx_encoded_fixture.dart';
 import '../support/lx_fixture_range.dart';
@@ -70,6 +72,102 @@ void main() {
   });
 
   test(
+    'detects M4A and ADTS AAC and maps byte seeks to the same resource',
+    () async {
+      for (final (bytes, format, codec) in [
+        (m4aFixture(), ControlledAudioFormat.m4a, 'aac'),
+        (aacFixture(), ControlledAudioFormat.aac, 'aac'),
+      ]) {
+        final transport = EncodedFixtureTransport(bytes);
+        final input = await openLxAudio(
+          transport,
+          PcmCancellation(),
+          check: const LxAudioCheck(12000, expectedCodec: codec),
+        ) as ControlledEncodedInput;
+        expect(input.format, format);
+        expect(input.seekable, isTrue);
+        expect(input.size, bytes.length);
+        final first = await input.openAt(0, PcmCancellation());
+        expect(await first.read(4), bytes.sublist(0, 4));
+        first.close();
+        final next = await input.openAt(1000, PcmCancellation());
+        expect(transport.opens.last, (1000, '"same-file"'));
+        expect(await next.read(8), bytes.sublist(1000, 1008));
+        next.close();
+        input.close();
+        expect(transport.readers.every((reader) => reader.closed), isTrue);
+      }
+    },
+  );
+
+  test(
+    'M4A with trailing moov uses validated ranges without buffering mdat',
+    () async {
+      final bytes = m4aFixture(frames: 44, sampleSize: 512, moovAtEnd: true);
+      final transport = EncodedFixtureTransport(bytes);
+      final input = await openLxAudio(
+        transport,
+        PcmCancellation(),
+        check: const LxAudioCheck(1022, downloadQuality: OnlineQuality.high),
+      ) as ControlledEncodedInput;
+      expect(input.format, ControlledAudioFormat.m4a);
+      expect(input.size, bytes.length);
+      expect(transport.opens.length, greaterThan(1));
+      expect(
+        transport.opens.skip(1).every((entry) => entry.$2 == '"same-file"'),
+        isTrue,
+      );
+      final first = await input.openAt(0, PcmCancellation());
+      expect(await first.read(4), [0, 0, 0, 24]);
+      first.close();
+      final seek = await input.openAt(bytes.length - 16, PcmCancellation());
+      expect(await seek.read(16), bytes.sublist(bytes.length - 16));
+      seek.close();
+      input.close();
+      expect(transport.readers.every((reader) => reader.closed), isTrue);
+    },
+  );
+
+  test('faststart M4A plays sequentially without a validator', () async {
+    final bytes = m4aFixture();
+    final transport = EncodedFixtureTransport(bytes)
+      ..tag = null
+      ..ranges = false;
+    final input = await openLxAudio(
+      transport,
+      PcmCancellation(),
+      check: const LxAudioCheck(12000),
+    ) as ControlledEncodedInput;
+    expect(input.format, ControlledAudioFormat.m4a);
+    expect(input.seekable, isFalse);
+    final reader = await input.openAt(0, PcmCancellation());
+    final saved = BytesBuilder();
+    while (true) {
+      final part = await reader.read(4096);
+      if (part.isEmpty) break;
+      saved.add(part);
+    }
+    expect(saved.takeBytes(), bytes);
+    reader.close();
+    input.close();
+  });
+
+  test('M4A with trailing moov cannot be proven without a validator', () async {
+    final transport = EncodedFixtureTransport(m4aFixture(moovAtEnd: true))
+      ..tag = null
+      ..ranges = false;
+    await expectLater(
+      openLxAudio(
+        transport,
+        PcmCancellation(),
+        check: const LxAudioCheck(12000),
+      ),
+      throwsA(isA<FixtureMediaException>()),
+    );
+    expect(transport.readers.every((reader) => reader.closed), isTrue);
+  });
+
+  test(
     'PCM WAV still uses the checked PCM path without a second initial request',
     () async {
       final transport = WaveFixtureTransport();
@@ -110,6 +208,18 @@ void main() {
         34,
         ...List.filled(500, 0),
       ]),
+      Uint8List.fromList([
+        0,
+        0,
+        0,
+        24,
+        102,
+        116,
+        121,
+        112,
+        ...List.filled(16, 0),
+      ]),
+      Uint8List.fromList([255, 241, 80, 64, 12, 159, 252, 0, 0, 32, 7]),
     ]) {
       final transport = EncodedFixtureTransport(Uint8List.fromList(bytes));
       await expectLater(

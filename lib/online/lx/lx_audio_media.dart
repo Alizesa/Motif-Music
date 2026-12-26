@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../../audio/controlled_encoded.dart';
@@ -12,6 +13,8 @@ import 'lx_media_type.dart';
 import 'lx_preload_budget.dart';
 
 part 'lx_mp3_duration.dart';
+part 'lx_mp4_duration.dart';
+part 'lx_adts_duration.dart';
 part 'lx_segmented_media.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
@@ -92,7 +95,24 @@ Future<ControlledAudioInput> openLxAudio(
     final Uint8List audio;
     final int dataOffset;
     var seekable = envelope.ranges && envelope.tag != null;
-    if (_text(magic) == 'fLaC') {
+    if (_isAdts(magic)) {
+      inspection?.stage = LxMediaProbeStage.aacFrames;
+      format = ControlledAudioFormat.aac;
+      dataOffset = probe.offset - magic.length;
+      final adts = await _probeAdts(
+        probe,
+        magic,
+        envelope.size - dataOffset,
+        dataOffset,
+        transport,
+        sequential || !seekable ? null : envelope.tag,
+        check,
+        sequential: sequential,
+      );
+      header = Uint8List(0);
+      audio = adts.prefix;
+      completion = adts.completion;
+    } else if (_text(magic) == 'fLaC') {
       inspection?.stage = LxMediaProbeStage.flacMetadata;
       format = ControlledAudioFormat.flac;
       var block = await probe.read(4);
@@ -180,7 +200,7 @@ Future<ControlledAudioInput> openLxAudio(
       // Drop optional tags, artwork and reference metadata. The decoder only
       // needs STREAMINFO and the audio frames, all read from this one resource.
       header = Uint8List.fromList([...magic, 0x80, 0, 0, 34, ...info]);
-    } else {
+    } else if (_isMpeg(magic)) {
       format = ControlledAudioFormat.mp3;
       final frame = magic;
       dataOffset = probe.offset - 4;
@@ -207,10 +227,49 @@ Future<ControlledAudioInput> openLxAudio(
               sequential || !seekable ? null : envelope.tag,
             );
       header = Uint8List(0);
+    } else {
+      final extraMagic = await probe.read(4);
+      if (_text(extraMagic) != 'ftyp' || probe.offset != 8) {
+        throw _formatError;
+      }
+      inspection?.stage = LxMediaProbeStage.mp4Boxes;
+      final fallback = envelope.tag == null
+          ? null
+          : _Mp4RangeSource(
+              transport: transport,
+              baseOffset: 0,
+              fullSize: envelope.size,
+              size: envelope.size,
+              validator: envelope.tag!,
+              cancellation: cancellation,
+              budget: preload,
+              inspection: inspection,
+            );
+      final source = _Mp4SequentialSource(
+        probe,
+        Uint8List.fromList([...magic, ...extraMagic]),
+        size: envelope.size,
+        fallback: fallback,
+      );
+      final info = await _readMp4(source, inspection: inspection);
+      format = ControlledAudioFormat.m4a;
+      dataOffset = 0;
+      header = Uint8List(0);
+      audio = source.bytes;
+      check?.verify(
+        info.codec,
+        info.durationMs,
+        bitRate: info.bitRate,
+        depth: info.depth,
+        rate: info.rate,
+      );
     }
     inspection?.stage = LxMediaProbeStage.payloadBounds;
     if (dataOffset + audio.length > envelope.size ||
-        (check == null && dataOffset + audio.length == envelope.size)) {
+        (check == null &&
+            format != ControlledAudioFormat.m4a &&
+            format != ControlledAudioFormat.aac &&
+            dataOffset + audio.length == envelope.size)) {
       throw _formatError;
     }
     inspection?.stage = LxMediaProbeStage.preloadPrefix;
@@ -583,6 +642,8 @@ bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
     LxDeclaredMediaType.flac,
     LxDeclaredMediaType.wave,
     LxDeclaredMediaType.binary,
+    LxDeclaredMediaType.mp4,
+    LxDeclaredMediaType.aac,
   }.contains(declaredType)) {
     throw _formatError;
   }

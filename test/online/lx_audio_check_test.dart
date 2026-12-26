@@ -68,13 +68,40 @@ void main() {
       throwsA(isA<LxAudioCheckFailure>()),
     );
   });
+  test('AAC and M4A accept matching lossy tiers and reject lossless', () async {
+    for (final (bytes, standard, high) in [
+      (aacFixture(frames: 44, payloadBytes: 200), true, false),
+      (aacFixture(frames: 44, payloadBytes: 500), false, true),
+      (m4aFixture(frames: 44, sampleSize: 256), true, false),
+      (m4aFixture(frames: 44, sampleSize: 512), false, true),
+    ]) {
+      for (final (quality, pass) in [
+        (OnlineQuality.standard, standard),
+        (OnlineQuality.high, high),
+        (OnlineQuality.lossless, false),
+      ]) {
+        final result = openLxAudio(
+          EncodedFixtureTransport(bytes),
+          PcmCancellation(),
+          check: LxAudioCheck(1022, downloadQuality: quality),
+        );
+        if (pass) {
+          (await result).close();
+        } else {
+          await expectLater(result, throwsA(isA<LxAudioCheckFailure>()));
+        }
+      }
+    }
+  });
   test(
-    'supported MIME aliases still require actual compatible MP3/FLAC/PCM bytes',
+    'supported MIME aliases still require actual compatible audio bytes',
     () async {
       for (final (type, bytes, codec, ms) in [
         ('audio/x-mpeg', mp3Fixture(), 'mp3', 12000),
         ('audio/x-mp3', mp3Fixture(), 'mp3', 12000),
         ('audio/x-flac', flacFixture(), 'flac', 12000),
+        ('audio/x-m4a', m4aFixture(), 'aac', 12000),
+        ('audio/mp4a-latm', aacFixture(), 'aac', 12000),
         (
           'audio/vnd.wave',
           WaveFixtureTransport().bytes,

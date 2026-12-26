@@ -170,35 +170,40 @@ void main() {
           ),
         );
         final engine = MpvAudioEngine(player: player);
-        final transport = EncodedFixtureTransport(
-          format == ControlledAudioFormat.mp3
-              ? mp3Fixture()
-              : Uint8List.fromList([
-                  73,
-                  68,
-                  51,
-                  4,
-                  0,
-                  0,
-                  0,
-                  0,
-                  0,
-                  12,
-                  84,
-                  73,
-                  84,
-                  50,
-                  0,
-                  0,
-                  0,
-                  2,
-                  0,
-                  0,
-                  3,
-                  65,
-                  ...flacFixture(withVerbatimFrames: true),
-                ]),
-        );
+        final bytes = switch (format) {
+          ControlledAudioFormat.mp3 => mp3Fixture(),
+          ControlledAudioFormat.flac => Uint8List.fromList([
+            73,
+            68,
+            51,
+            4,
+            0,
+            0,
+            0,
+            0,
+            0,
+            12,
+            84,
+            73,
+            84,
+            50,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            3,
+            65,
+            ...flacFixture(withVerbatimFrames: true),
+          ]),
+          ControlledAudioFormat.m4a => m4aFixture(),
+          ControlledAudioFormat.aac => aacFixture(),
+        };
+        final expectedCodec = format == ControlledAudioFormat.m4a
+            ? 'aac'
+            : format.name;
+        final transport = EncodedFixtureTransport(bytes);
         final input = await openLxAudio(
           transport,
           PcmCancellation(),
@@ -227,11 +232,11 @@ void main() {
           await duration.timeout(const Duration(seconds: 8));
           expect(
             await player.getRawProperty('audio-codec-name'),
-            startsWith(format.name),
+            startsWith(expectedCodec),
           );
           expect(
             await player.getRawProperty('options/demuxer-lavf-format'),
-            format.name,
+            format.demuxerName,
           );
           expect(
             await player.getRawProperty('options/access-references'),

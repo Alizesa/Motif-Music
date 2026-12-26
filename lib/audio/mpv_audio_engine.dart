@@ -513,9 +513,9 @@ final class MpvAudioEngine
       track.scope.check();
       final options = {
         'demuxer': 'lavf',
-        'demuxer-lavf-format': track.input.format.name,
+        'demuxer-lavf-format': track.input.format.demuxerName,
         'demuxer-lavf-o':
-            'protocol_whitelist=none,format_whitelist=${track.input.format.name}',
+            'protocol_whitelist=none,format_whitelist=${track.input.format.demuxerName}',
         'access-references': 'no',
         'load-unsafe-playlists': 'no',
         'autoload-files': 'no',

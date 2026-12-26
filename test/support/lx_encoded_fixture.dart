@@ -91,6 +91,175 @@ Uint8List flacFixture({
       .takeBytes();
 }
 
+// Self-generated silent ADTS AAC frames, with no third-party recording.
+Uint8List aacFixture({int frames = 518, int payloadBytes = 4}) {
+  assert(payloadBytes >= 4);
+  final frameLength = 7 + payloadBytes;
+  final data = Uint8List(frames * frameLength);
+  for (var pos = 0; pos < data.length; pos += frameLength) {
+    data.setAll(pos, [
+      255,
+      241,
+      80,
+      64 | ((frameLength >> 11) & 3),
+      (frameLength >> 3) & 255,
+      ((frameLength & 7) << 5) | 31,
+      252,
+      0,
+      0,
+      32,
+      7,
+    ]);
+  }
+  return data;
+}
+
+// Self-generated M4A with a single silent AAC-LC track, no third-party data.
+Uint8List m4aFixture({
+  int frames = 518,
+  int sampleSize = 4,
+  bool moovAtEnd = false,
+}) {
+  assert(sampleSize >= 4);
+  final durationTs = frames * 1024;
+  final durationMs = (durationTs * 1000 / 44100).round();
+  final samples = Uint8List(frames * sampleSize);
+  for (var pos = 0; pos < samples.length; pos += sampleSize) {
+    samples.setAll(pos, const [0, 0, 32, 7]);
+  }
+  final ftyp = _mp4Box('ftyp', _hexBytes('4d3441200000000069736f6d6d703432'));
+  final mdat = _mp4Box('mdat', samples);
+
+  Uint8List buildMoov(int mdatDataOffset) {
+    final mvhd = _mp4Box(
+      'mvhd',
+      _patchU32(_hexBytes(_mvhdBodyHex), 16, durationMs),
+    );
+    final tkhd = _mp4Box(
+      'tkhd',
+      _patchU32(_hexBytes(_tkhdBodyHex), 20, durationMs),
+    );
+    final mdhd = _mp4Box('mdhd', [
+      ...List.filled(12, 0),
+      ..._u32(44100),
+      ..._u32(durationTs),
+      0x55,
+      0xc4,
+      0,
+      0,
+    ]);
+    final hdlr = _mp4Box('hdlr', [
+      ...List.filled(8, 0),
+      ...'soun'.codeUnits,
+      ...List.filled(12, 0),
+      ...'SoundHandler'.codeUnits,
+      0,
+    ]);
+    final smhd = _mp4Box('smhd', List.filled(8, 0));
+    final esds = _mp4Box(
+      'esds',
+      _hexBytes('00000000031600010004114015000000000000000000000005021208'),
+    );
+    final mp4a = _mp4Box('mp4a', [
+      ..._hexBytes('000000000000000100000000000000000001001000000000ac440000'),
+      ...esds,
+    ]);
+    final stsd = _mp4Box('stsd', [0, 0, 0, 0, 0, 0, 0, 1, ...mp4a]);
+    final stts = _mp4Box('stts', [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      ..._u32(frames),
+      ..._u32(1024),
+    ]);
+    final stsc = _mp4Box('stsc', [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      ..._u32(1),
+      ..._u32(frames),
+      ..._u32(1),
+    ]);
+    final stsz = _mp4Box('stsz', [
+      0,
+      0,
+      0,
+      0,
+      ..._u32(sampleSize),
+      ..._u32(frames),
+    ]);
+    final stco = _mp4Box('stco', [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      ..._u32(mdatDataOffset),
+    ]);
+    final stbl = _mp4Box('stbl', [...stsd, ...stts, ...stsc, ...stsz, ...stco]);
+    final minf = _mp4Box('minf', [...smhd, ...stbl]);
+    final mdia = _mp4Box('mdia', [...mdhd, ...hdlr, ...minf]);
+    final trak = _mp4Box('trak', [...tkhd, ...mdia]);
+    return _mp4Box('moov', [...mvhd, ...trak]);
+  }
+
+  final placeholder = buildMoov(0);
+  final mdatDataOffset = moovAtEnd
+      ? ftyp.length + 8
+      : ftyp.length + placeholder.length + 8;
+  final moov = buildMoov(mdatDataOffset);
+  return (BytesBuilder()
+        ..add(ftyp)
+        ..add(moovAtEnd ? mdat : moov)
+        ..add(moovAtEnd ? moov : mdat))
+      .takeBytes();
+}
+
+const _mvhdBodyHex =
+    '000000000000000000000000000003e8000000000001000001000000000000000000000000010000000000000000000000000000000100000000000000000000000000004000000000000000000000000000000000000000000000000000000000000002';
+
+const _tkhdBodyHex =
+    '000000030000000000000000000000010000000000000000000000000000000000000000010000000001000000000000000000000000000000010000000000000000000000000000400000000000000000000000';
+
+List<int> _hexBytes(String value) => [
+  for (var index = 0; index < value.length; index += 2)
+    int.parse(value.substring(index, index + 2), radix: 16),
+];
+
+List<int> _patchU32(List<int> body, int offset, int value) {
+  final result = Uint8List.fromList(body);
+  ByteData.sublistView(result).setUint32(offset, value);
+  return result;
+}
+
+List<int> _u32(int value) => [
+  (value >> 24) & 255,
+  (value >> 16) & 255,
+  (value >> 8) & 255,
+  value & 255,
+];
+
+Uint8List _mp4Box(String type, List<int> body) {
+  final data = Uint8List(8 + body.length);
+  ByteData.sublistView(data).setUint32(0, data.length);
+  data.setAll(4, type.codeUnits);
+  data.setAll(8, body);
+  return data;
+}
+
 List<int> _flacNumber(int value) {
   if (value < 128) return [value];
   final length = value < 2048

@@ -90,7 +90,13 @@ final class _DownloadTransport implements FixtureRangeTransport {
     String? validator,
     PcmCancellation request,
   ) async {
-    if (body != null || offset != 0 || validator != null) {
+    if (body != null) {
+      if (validator == null || offset < 0) {
+        throw const FixtureMediaException(FixtureMediaFailure.range);
+      }
+      return transport.open(offset, validator, request);
+    }
+    if (offset != 0 || validator != null) {
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
     // openLxAudio owns cancellation of the open; don't attach a second

@@ -19,6 +19,9 @@ enum LxMediaProbeStage {
   mp3FirstFrame,
   mp3NextFrame,
   mp3Timing,
+  mp4Boxes,
+  mp4Metadata,
+  aacFrames,
   payloadBounds,
   preloadPrefix,
   cachedRejection,
@@ -63,6 +66,8 @@ final class LxMediaInspection {
       'mp3' => DiagnosticMedium.mp3,
       'flac' => DiagnosticMedium.flac,
       'wav' => DiagnosticMedium.wave,
+      'm4a' => DiagnosticMedium.m4a,
+      'aac' => DiagnosticMedium.aac,
       _ => null,
     };
     measuredMs = ms.isFinite && ms >= 0 && ms <= 0x1fffffffffffff

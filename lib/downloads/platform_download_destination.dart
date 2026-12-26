@@ -161,7 +161,7 @@ final class FileDownloadWriter implements DownloadWriter {
 
   @override
   Future<DownloadReceipt> finish(String basename, String extension) async {
-    if (!const {'mp3', 'flac', 'wav'}.contains(extension) ||
+    if (!const {'mp3', 'flac', 'm4a', 'aac', 'wav'}.contains(extension) ||
         basename != downloadBasename(basename, const []) ||
         output == null) {
       throw const FileSystemException('Invalid download name');

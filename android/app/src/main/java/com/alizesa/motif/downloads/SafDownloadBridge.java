@@ -199,6 +199,8 @@ public final class SafDownloadBridge implements AutoCloseable {
         switch (extension) {
             case "mp3": mime = "audio/mpeg"; break;
             case "flac": mime = "audio/flac"; break;
+            case "m4a": mime = "audio/mp4"; break;
+            case "aac": mime = "audio/aac"; break;
             case "wav": mime = "audio/wav"; break;
             default: throw new IllegalArgumentException();
         }

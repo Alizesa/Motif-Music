@@ -170,7 +170,7 @@ void main() {
                 await onRequest({
                   'url': 'https://$_api/first',
                   'options': {
-                    'headers': {'Authorization': 'fixture-only'},
+                    'headers': {'Host': 'other.example.test'},
                   },
                 }, cancellation),
                 {'error': 'denied'},
@@ -629,11 +629,12 @@ void main() {
       () async {
         if (format != null) {
           mediaInput = await openLxAudio(
-            EncodedFixtureTransport(
-              format == ControlledAudioFormat.mp3
-                  ? mp3Fixture()
-                  : flacFixture(),
-            ),
+            EncodedFixtureTransport(switch (format) {
+              ControlledAudioFormat.mp3 => mp3Fixture(),
+              ControlledAudioFormat.flac => flacFixture(),
+              ControlledAudioFormat.m4a => m4aFixture(),
+              ControlledAudioFormat.aac => aacFixture(),
+            }),
             PcmCancellation(),
           );
         }
@@ -715,11 +716,15 @@ void main() {
     },
   );
 
-  test('unsafe URLs and application credential headers are still rejected', () {
+  test('unsafe URLs and routing headers are still rejected', () {
+    expect(
+      checkedLxUrl('https://$_api:444/t'),
+      Uri.parse('https://$_api:444/t'),
+    );
     for (final raw in [
       'https://user@$_api/t',
-      'http://$_api:81/t',
-      'https://$_api:444/t',
+      'http://$_api:0/t',
+      'https://$_api:65536/t',
       'https://127.0.0.1/t',
       'https://$_api/t#secret',
       'https://$_api\\other/t',
@@ -739,7 +744,7 @@ void main() {
       () => LxApiRequest.parse({
         'url': 'https://$_api/t',
         'options': {
-          'headers': {'Authorization': 'fixture-only'},
+          'headers': {'Host': 'other.example.test'},
         },
       }),
       throwsA(isA<OnlineException>()),
@@ -1106,7 +1111,7 @@ void main() {
   test('automatic media destinations still reject unsafe redirects before opening them', () async {
     for (final target in [
       'https://127.0.0.1/song',
-      'http://public.example.test:81/song',
+      'http://public.example.test:65536/song',
       'https://user@other.example.test/song',
       'file:///etc/passwd',
     ]) {

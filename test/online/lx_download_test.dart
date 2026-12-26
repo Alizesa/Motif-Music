@@ -3,8 +3,10 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
+import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_download.dart';
 
 import '../support/lx_encoded_fixture.dart';
@@ -14,6 +16,8 @@ void main() {
   for (final entry in [
     ('mp3', mp3Fixture()),
     ('flac', flacFixture()),
+    ('m4a', m4aFixture()),
+    ('aac', aacFixture()),
     ('wav', WaveFixtureTransport().bytes),
   ]) {
     test(
@@ -36,6 +40,26 @@ void main() {
       },
     );
   }
+
+  test(
+    'downloads trailing-moov M4A after validating through the same ranges',
+    () async {
+      final bytes = m4aFixture(frames: 44, sampleSize: 512, moovAtEnd: true);
+      final transport = EncodedFixtureTransport(bytes);
+      final saved = BytesBuilder();
+      final extension = await downloadLxAudio(
+        transport,
+        PcmCancellation(),
+        (chunk) async => saved.add(chunk),
+        (length) => expect(length, bytes.length),
+        check: const LxAudioCheck(1022, downloadQuality: OnlineQuality.high),
+      );
+      expect(extension, 'm4a');
+      expect(saved.takeBytes(), bytes);
+      expect(transport.opens.length, greaterThan(1));
+      expect(transport.readers.every((reader) => reader.closed), isTrue);
+    },
+  );
 
   test('accepts a sequential media response without Range or ETag', () async {
     final transport = EncodedFixtureTransport(mp3Fixture())

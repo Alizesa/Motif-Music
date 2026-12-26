@@ -135,7 +135,7 @@ enum DiagnosticOperation { playback, download, preload, catalog }
 
 enum DiagnosticSource { qq, lx, other }
 
-enum DiagnosticMedium { file, directStream, mp3, flac, wave }
+enum DiagnosticMedium { file, directStream, mp3, flac, wave, m4a, aac }
 
 enum DiagnosticStage {
   preferences,

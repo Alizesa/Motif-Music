@@ -53,15 +53,13 @@ final class LxAudioCheck {
     }
     final highRes = (depth ?? 0) > 16 || (rate ?? 0) > 48000;
     final knownFlac = codec == 'flac' && (depth ?? 0) > 0 && (rate ?? 0) > 0;
+    final lossy = codec == 'mp3' || codec == 'aac';
     final matches = switch (downloadQuality ?? playbackQuality) {
       null => true,
       OnlineQuality.standard =>
-        codec == 'mp3' && bitRate != null && bitRate > 0 && bitRate <= 160000,
+        lossy && bitRate != null && bitRate > 0 && bitRate <= 160000,
       OnlineQuality.high =>
-        codec == 'mp3' &&
-            bitRate != null &&
-            bitRate > 160000 &&
-            bitRate <= 384000,
+        lossy && bitRate != null && bitRate > 160000 && bitRate <= 384000,
       OnlineQuality.lossless => knownFlac && !highRes,
       OnlineQuality.hiRes => knownFlac && highRes,
     };
