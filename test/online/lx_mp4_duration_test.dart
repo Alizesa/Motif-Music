@@ -27,6 +27,43 @@ void main() {
     check: LxAudioCheck(expectedMs, downloadQuality: quality),
   );
 
+  test('stco chunks must fit entirely in an mdat payload', () async {
+    for (final delta in [-1, 1, 1000000]) {
+      final bytes = m4aFixture(lastOffsetDelta: delta);
+      await expectLater(
+        download(bytes, 12000, reject: true),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+  });
+
+  test('co64 checks every stsc run against individual stsz sizes', () async {
+    Uint8List fixture(int delta) => m4aFixture(
+      frames: 3,
+      sampleSize: 8,
+      sampleSizes: [4, 8, 12],
+      chunkSamples: [1, 2],
+      wideOffsets: true,
+      lastOffsetDelta: delta,
+    );
+    expect(await download(fixture(0), 70), 'm4a');
+    for (final delta in [-1, 1, 1 << 32]) {
+      await expectLater(
+        download(fixture(delta), 70, reject: true),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+  });
+
+  test('stsc must account for exactly the declared sample count', () async {
+    for (final count in [0, 517, 519]) {
+      await expectLater(
+        download(m4aFixture(chunkSamples: [count]), 12000, reject: true),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+  });
+
   for (final wide in [false, true]) {
     test('M4A edit list v${wide ? 1 : 0} measures presentation time', () async {
       final bytes = m4aFixture(

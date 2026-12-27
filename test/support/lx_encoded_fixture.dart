@@ -121,6 +121,10 @@ Uint8List m4aFixture({
   bool moovAtEnd = false,
   List<(int, int)> edits = const [],
   bool wideEdits = false,
+  bool wideOffsets = false,
+  List<int>? sampleSizes,
+  List<int>? chunkSamples,
+  int lastOffsetDelta = 0,
 }) {
   assert(sampleSize >= 4);
   final durationTs = frames * 1024;
@@ -179,37 +183,39 @@ Uint8List m4aFixture({
       ..._u32(frames),
       ..._u32(1024),
     ]);
+    final chunks = chunkSamples ?? [frames];
     final stsc = _mp4Box('stsc', [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1,
-      ..._u32(1),
-      ..._u32(frames),
-      ..._u32(1),
+      ..._u32(0),
+      ..._u32(chunks.length),
+      for (var i = 0; i < chunks.length; i++) ...[
+        ..._u32(i + 1),
+        ..._u32(chunks[i]),
+        ..._u32(1),
+      ],
     ]);
     final stsz = _mp4Box('stsz', [
-      0,
-      0,
-      0,
-      0,
-      ..._u32(sampleSize),
+      ..._u32(0),
+      ..._u32(sampleSizes == null ? sampleSize : 0),
       ..._u32(frames),
+      if (sampleSizes != null)
+        for (final size in sampleSizes) ..._u32(size),
     ]);
-    final stco = _mp4Box('stco', [
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1,
-      ..._u32(mdatDataOffset),
+    final offsets = <int>[];
+    var offset = mdatDataOffset, sample = 0;
+    for (final count in chunks) {
+      offsets.add(offset);
+      for (var i = 0; i < count; i++) {
+        offset += sampleSizes?[sample++] ?? sampleSize;
+      }
+    }
+    offsets.last += lastOffsetDelta;
+    final stco = _mp4Box(wideOffsets ? 'co64' : 'stco', [
+      ..._u32(0),
+      ..._u32(offsets.length),
+      for (final start in offsets) ...[
+        if (wideOffsets) ..._u32(start >> 32),
+        ..._u32(start),
+      ],
     ]);
     final stbl = _mp4Box('stbl', [...stsd, ...stts, ...stsc, ...stsz, ...stco]);
     final minf = _mp4Box('minf', [...smhd, ...stbl]);

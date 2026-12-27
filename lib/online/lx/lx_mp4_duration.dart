@@ -21,6 +21,9 @@ const _mp4Hdlr = 0x68646c72;
 const _mp4Mdhd = 0x6d646864;
 const _mp4Stsd = 0x73747364;
 const _mp4Stts = 0x73747473;
+const _mp4Stsc = 0x73747363;
+const _mp4Stco = 0x7374636f;
+const _mp4Co64 = 0x636f3634;
 const _mp4Stsz = 0x7374737a;
 const _mp4Soun = 0x736f756e;
 const _mp4Vide = 0x76696465;
@@ -237,6 +240,8 @@ final class _Mp4Track {
   String? codec, mime;
   int timescale = 0, duration = 0, sampleDuration = 0;
   int sampleBytes = 0, sampleCount = 0, sizeCount = 0;
+  int descriptionCount = 0, fixedSize = 0, offsetWidth = 0;
+  ByteData? sizes, chunkRuns, offsets;
   int? depth, rate;
 }
 
@@ -248,7 +253,7 @@ Future<_Mp4Info> _readMp4(
   inspection?.stage = LxMediaProbeStage.mp4Boxes;
   final state = _Mp4State();
   var movie = false, fragmented = false, hasVideo = false;
-  var mediaBytes = 0;
+  final media = <_Mp4Box>[];
   _Mp4Track? audio;
   for (var position = 0; position < source.size;) {
     final box = await _mp4Box(source, position, source.size, state);
@@ -261,7 +266,7 @@ Future<_Mp4Info> _readMp4(
       fragmented = fragmented || parsed.fragmented;
     } else if (box.type == _mp4Mdat) {
       if (!movie && !source.canSeek) throw _rangeError;
-      mediaBytes += box.end - box.data;
+      media.add(box);
     } else if (box.type == _mp4Moof) {
       fragmented = true;
     }
@@ -269,7 +274,7 @@ Future<_Mp4Info> _readMp4(
   }
   final track = audio;
   if (!movie ||
-      mediaBytes <= 0 ||
+      media.isEmpty ||
       fragmented ||
       hasVideo ||
       track == null ||
@@ -278,11 +283,11 @@ Future<_Mp4Info> _readMp4(
       track.timescale <= 0 ||
       track.sampleDuration <= 0 ||
       track.sampleBytes <= 0 ||
-      track.sampleBytes > mediaBytes ||
       track.sampleCount != track.sizeCount) {
     throw _formatError;
   }
   inspection?.stage = LxMediaProbeStage.mp4Metadata;
+  _validateMp4Chunks(track, media);
   final trackDuration = track.duration > 0
       ? math.min(track.duration, track.sampleDuration)
       : track.sampleDuration;
@@ -434,11 +439,21 @@ Future<void> _mp4Track(
         throw _formatError;
       }
     } else if (level == 3 && box.type == _mp4Stsd) {
+      if (track.descriptionCount != 0) throw _formatError;
       await _mp4Descriptions(source, box, track, state);
     } else if (level == 3 && box.type == _mp4Stts) {
+      if (track.sampleCount != 0) throw _formatError;
       await _mp4Timing(source, box, track);
     } else if (level == 3 && box.type == _mp4Stsz) {
+      if (track.sizeCount != 0) throw _formatError;
       await _mp4SampleSizes(source, box, track);
+    } else if (level == 3 && box.type == _mp4Stsc) {
+      if (track.chunkRuns != null) throw _formatError;
+      track.chunkRuns = await _mp4Table(source, box, 12);
+    } else if (level == 3 && (box.type == _mp4Stco || box.type == _mp4Co64)) {
+      if (track.offsets != null) throw _formatError;
+      track.offsetWidth = box.type == _mp4Co64 ? 8 : 4;
+      track.offsets = await _mp4Table(source, box, track.offsetWidth);
     }
     position = box.end;
   }
@@ -454,6 +469,7 @@ Future<void> _mp4Descriptions(
   final header = await source.readAt(parent.data, 8);
   final count = _be32(header, 4);
   if (count == 0 || count > 16) throw _formatError;
+  track.descriptionCount = count;
   var position = parent.data + 8;
   String? codec, mime;
   int? depth, rate;
@@ -645,12 +661,12 @@ Future<void> _mp4Timing(_Mp4Source source, _Mp4Box box, _Mp4Track track) async {
       final samples = _be32(data, index * 8);
       final delta = _be32(data, index * 8 + 4);
       if (samples == 0 || delta == 0) throw _formatError;
-      if (samples * delta > 0x7fffffffffffffff - duration) {
+      if (samples > (0x7fffffffffffffff - duration) ~/ delta) {
         throw _formatError;
       }
       duration += samples * delta;
       samplesTotal += samples;
-      if (duration > 0x7fffffffffffffff || samplesTotal > 0x7fffffffffffffff) {
+      if (samplesTotal > 0xffffffff) {
         throw _formatError;
       }
     }
@@ -668,25 +684,101 @@ Future<void> _mp4SampleSizes(
   final header = await source.readAt(box.data, 12);
   final size = _be32(header, 4);
   final count = _be32(header, 8);
-  if (count == 0) throw _formatError;
+  if (_be32(header, 0) != 0 || count == 0) throw _formatError;
   track.sizeCount = count;
   if (size != 0) {
     if (box.end - box.data != 12) throw _formatError;
+    if (size > source.size ~/ count) throw _formatError;
+    track.fixedSize = size;
     track.sampleBytes = size * count;
     return;
   }
   if (count > _mp4SampleLimit || box.end - box.data != 12 + count * 4) {
     throw _formatError;
   }
-  var total = 0;
-  for (var first = 0; first < count; first += 256) {
-    final entries = math.min(256, count - first);
-    final data = await source.readAt(box.data + 12 + first * 4, entries * 4);
-    for (var index = 0; index < entries; index++) {
-      total += _be32(data, index * 4);
+  final sizes = ByteData.sublistView(
+    await source.readAt(box.data + 12, count * 4),
+  );
+  track.sizes = sizes;
+  for (var i = 0; i < sizes.lengthInBytes; i += 4) {
+    final bytes = sizes.getUint32(i);
+    if (bytes == 0) throw _formatError;
+    track.sampleBytes += bytes;
+  }
+}
+
+Future<ByteData> _mp4Table(_Mp4Source source, _Mp4Box box, int width) async {
+  if (box.end - box.data < 8) throw _formatError;
+  final header = await source.readAt(box.data, 8);
+  final count = _be32(header, 4);
+  if (_be32(header, 0) != 0 ||
+      count == 0 ||
+      count > _mp4SampleLimit ||
+      count * width > _mp4MetadataLimit ||
+      box.end - box.data != 8 + count * width) {
+    throw _formatError;
+  }
+  return ByteData.sublistView(await source.readAt(box.data + 8, count * width));
+}
+
+void _validateMp4Chunks(_Mp4Track track, List<_Mp4Box> media) {
+  final runs = track.chunkRuns, offsets = track.offsets;
+  if (runs == null || offsets == null || runs.getUint32(0) != 1) {
+    throw _formatError;
+  }
+  final width = track.offsetWidth;
+  final chunks = offsets.lengthInBytes ~/ width;
+  final spans = <({int start, int bytes})>[];
+  var sample = 0;
+  // stsc uses one-based chunk and description indices. Each run ends at
+  // the next first_chunk, or immediately after the last offset.
+  for (var i = 0; i < runs.lengthInBytes; i += 12) {
+    final first = runs.getUint32(i);
+    final perChunk = runs.getUint32(i + 4);
+    final description = runs.getUint32(i + 8);
+    final next = i + 12 < runs.lengthInBytes
+        ? runs.getUint32(i + 12)
+        : chunks + 1;
+    if (first >= next ||
+        next > chunks + 1 ||
+        perChunk == 0 ||
+        description == 0 ||
+        description > track.descriptionCount) {
+      throw _formatError;
+    }
+    for (var chunk = first; chunk < next; chunk++) {
+      if (perChunk > track.sizeCount - sample) throw _formatError;
+      final index = (chunk - 1) * width;
+      final start = width == 4
+          ? offsets.getUint32(index)
+          : offsets.getUint64(index);
+      var bytes = perChunk * track.fixedSize;
+      if (track.sizes case final sizes?) {
+        for (var j = sample; j < sample + perChunk; j++) {
+          bytes += sizes.getUint32(j * 4);
+        }
+      }
+      spans.add((start: start, bytes: bytes));
+      sample += perChunk;
     }
   }
-  track.sampleBytes = total;
+  if (sample != track.sizeCount) throw _formatError;
+  // Physical chunk order may differ from decode order. No chunk may span
+  // metadata, cross mdat boundaries or reuse another chunk's bytes.
+  spans.sort((a, b) => a.start.compareTo(b.start));
+  var mdat = 0, previousEnd = 0;
+  for (final span in spans) {
+    while (mdat < media.length && span.start >= media[mdat].end) {
+      mdat++;
+    }
+    if (mdat == media.length ||
+        span.start < previousEnd ||
+        span.start < media[mdat].data ||
+        span.bytes > media[mdat].end - span.start) {
+      throw _formatError;
+    }
+    previousEnd = span.start + span.bytes;
+  }
 }
 
 Future<_Mp4Box> _mp4Box(
