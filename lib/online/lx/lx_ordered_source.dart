@@ -58,6 +58,18 @@ abstract interface class LxPreloadSource
   });
 }
 
+/// Script initialization failures apply across platforms for one selection.
+/// A missing song or bad media on one platform leaves the others eligible.
+final class LxScriptFailures {
+  final _failed = <PlaybackUrlResolver>{};
+
+  bool allows(PlaybackUrlResolver source) => !_failed.contains(source);
+
+  void record(PlaybackUrlResolver source, OnlineException error) {
+    if (error.kind == OnlineErrorKind.scriptFailed) _failed.add(source);
+  }
+}
+
 /// Keep QQ and other explicitly selected providers in position. Within each
 /// uninterrupted run of scripts, exhaust the original platform before matching
 /// another one, just as for a script-only download.
@@ -138,7 +150,7 @@ Future<T> trySourceOrder<T>({
   try {
     OnlineException? last;
     LxAudioCheckFailure? audioFailure;
-    final failedScripts = <PlaybackUrlResolver>{};
+    final failedScripts = LxScriptFailures();
     var attempts = 0;
     DiagnosticSource? failedSource;
     for (final (source, platform) in orderedSourceCandidates(
@@ -147,7 +159,7 @@ Future<T> trySourceOrder<T>({
       allowQualityFallback: allowQualityFallback,
     )) {
       check();
-      if (!registered(source) || failedScripts.contains(source)) continue;
+      if (!registered(source) || !failedScripts.allows(source)) continue;
       try {
         if (attempts > 0) onFallback?.call(source, platform);
         attempts++;
@@ -181,7 +193,7 @@ Future<T> trySourceOrder<T>({
           elapsed.start();
           timer = Timer(remaining, work.cancel);
         }
-        if (e.kind == OnlineErrorKind.scriptFailed) failedScripts.add(source);
+        failedScripts.record(source, e);
         if (e is LxAudioCheckFailure && audioFailure == null) {
           audioFailure = e;
           failedSource = source.sourceId == 'qq'

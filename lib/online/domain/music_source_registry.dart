@@ -323,6 +323,9 @@ class MusicSourceRegistry {
       return null;
     }
     final needsTxDetail = _needsQualityDetail(track, quality);
+    final failedScripts = LxScriptFailures();
+    // Keep filtering lazy so a failed script's later platforms do not use
+    // one of the remaining speculative attempts.
     final selected =
         _preloadCandidates(
               preferredSourceId,
@@ -331,14 +334,16 @@ class MusicSourceRegistry {
               quality,
             )
             .takeWhile((entry) => entry.$2 != LxPlatform.tx || !needsTxDetail)
+            .where((entry) => failedScripts.allows(entry.$1))
             .take(LxPreloadBudget.maxCandidates)
-            .toList(growable: false);
-    if (selected.isEmpty) return null;
+            .iterator;
+    if (!selected.moveNext()) return null;
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
     final budget = LxPreloadBudget();
     OnlineException? failure;
-    for (final (source, platform) in selected) {
+    do {
+      final (source, platform) = selected.current;
       if (identical(source, _builtIn.first.resolver) &&
           (track.mediaMid?.isEmpty ?? true)) {
         break;
@@ -395,6 +400,7 @@ class MusicSourceRegistry {
         trace?.record(DiagnosticEvent.sourceFailure, diagnosticFailure(error));
         cancellation.check();
         if (!canTryNextSource(error)) rethrow;
+        failedScripts.record(source, error);
         failure = error;
       } finally {
         if (!accepted && stream != null) {
@@ -402,7 +408,7 @@ class MusicSourceRegistry {
           stream.input.close();
         }
       }
-    }
+    } while (selected.moveNext());
     if (failure != null) throw failure;
     return null;
   }

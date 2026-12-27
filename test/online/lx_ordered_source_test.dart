@@ -48,6 +48,7 @@ void main() {
   late List<EncodedFixtureTransport> bodies;
   late List<PcmCancellation> mediaScopes;
   late Set<String> unavailable;
+  late Set<String> brokenScripts;
   late PcmCancellation owner;
   late BytesBuilder saved;
   late List<int> totals;
@@ -69,6 +70,7 @@ void main() {
     attempts = [];
     opens = [];
     unavailable = {};
+    brokenScripts = {};
     status = {};
     redirects = {};
     bodies = [];
@@ -117,6 +119,7 @@ void main() {
         final p = event['source'];
         final tier = (event['info'] as Map)['type'];
         attempts.add('$p/$name/$tier');
+        if (brokenScripts.contains(name)) return {'error': 'script'};
         for (var i = 0; i < (requestsForSource[name] ?? scriptRequests); i++) {
           await onRequest({
             'url': 'https://api.fixture.invalid/candidate-$i',
@@ -616,6 +619,18 @@ void main() {
     result.input.close();
     expect(opens, ['A', 'A']);
   });
+  test('preload skips the same failed scripts as foreground playback', () async {
+    brokenScripts.add('A');
+    unavailable.add('tx/B');
+    for (final warm in [true, false]) {
+      attempts.clear();
+      final stream = warm ? (await preload())! : await play();
+      expect(stream.sourceId, ids['B']);
+      expect(attempts, ['tx/A/128k', 'tx/B/128k', 'kw/B/128k']);
+      stream.input.close();
+    }
+  });
+
   test('the warm script budget is shared by primary and backup', () async {
     requestsForSource = {'A': 3, 'B': 3};
     unavailable.add('tx/A');
