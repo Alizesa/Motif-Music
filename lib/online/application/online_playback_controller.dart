@@ -27,6 +27,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     required this.resolver,
     required this.settings,
     required this.confirmLocal,
+    this.canConfirmLocal,
     this.diagnostics,
     this.preloadCache,
   }) {
@@ -112,6 +113,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   final TrackPlaybackResolver resolver;
   final OnlinePlaybackSettingsController settings;
   final ConfirmLocalPlayback confirmLocal;
+  final bool Function()? canConfirmLocal;
   final DiagnosticRecorder? diagnostics;
   final PreloadDiskCache? preloadCache;
   DiagnosticTrace? _playingTrace;
@@ -143,6 +145,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool _completed = false;
   int _generation = 0;
   int? _openingGeneration;
+  ({int generation, bool navigating})? _confirmation;
   bool _engineFailed = false;
   String? _error;
   Duration _position = Duration.zero;
@@ -164,6 +167,13 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool get canSeek =>
       _seekAllowed && !_loading && hasMedia && _duration > Duration.zero;
   bool get isLoading => _loading;
+  // A version picker may stay open indefinitely. Only real work or a still
+  // playing previous song needs the CPU while a choice is outstanding.
+  bool get needsPlaybackWakeLock =>
+      (_playing && !_completed) ||
+      (_loading && _confirmation?.generation != _generation);
+  bool get confirmingNavigation =>
+      _confirmation == (generation: _generation, navigating: true);
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
   String? get error =>
@@ -337,7 +347,11 @@ class OnlinePlaybackController extends ChangeNotifier {
     });
   }
 
-  Future<bool> select(int index) {
+  Future<bool> select(int index) => _select(index, navigating: false);
+
+  Future<bool> _navigateTo(int index) => _select(index, navigating: true);
+
+  Future<bool> _select(int index, {required bool navigating}) {
     if (index < 0 || index >= queue.tracks.length || _closed) {
       return Future.value(false);
     }
@@ -353,11 +367,16 @@ class OnlinePlaybackController extends ChangeNotifier {
         () => queue.select(
           queue.tracks.indexWhere((t) => t.identity == track.identity),
         ),
+        navigating: navigating,
       ),
     );
   }
 
-  Future<bool> _load(QqTrack track, void Function() commitQueue) async {
+  Future<bool> _load(
+    QqTrack track,
+    void Function() commitQueue, {
+    bool navigating = false,
+  }) async {
     if (_closed) return false;
     _clearPreloadPause();
     _preloader.keepFor(track);
@@ -390,9 +409,23 @@ class OnlinePlaybackController extends ChangeNotifier {
         fallbackSourceId: preferences.fallbackSourceId,
         fallbackOrder: preferences.fallbackOrder,
         scriptOrder: preferences.scriptOrder,
-        confirm: (track, local) {
+        confirm: (track, local) async {
           _preloader.cancel();
-          return confirmLocal(track, local);
+          // Check after matching: the screen may have turned off during I/O.
+          // This also covers queue navigation from background media keys.
+          if (navigating && canConfirmLocal?.call() == false) {
+            return const LocalPlaybackChoice.online();
+          }
+          _confirmation = (generation: generation, navigating: navigating);
+          _notify();
+          try {
+            return await confirmLocal(track, local);
+          } finally {
+            if (isCurrent()) {
+              _confirmation = null;
+              _notify();
+            }
+          }
         },
         isCurrent: isCurrent,
         cancellation: intent,
@@ -654,7 +687,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<void> _completeLocal() async {
     if (mode != PlaybackMode.repeatOne && queue.tracks.isNotEmpty) {
-      await select(0);
+      await _navigateTo(0);
     } else {
       final generation = _generation + 1;
       try {
@@ -673,20 +706,20 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading) return false;
     _action(DiagnosticAction.next);
     final generation = _generation;
-    if (_current == null && queue.tracks.isNotEmpty) return select(0);
+    if (_current == null && queue.tracks.isNotEmpty) return _navigateTo(0);
     if (_current != null) {
       if (automatic && mode == PlaybackMode.repeatOne) {
-        return select(queue.currentIndex);
+        return _navigateTo(queue.currentIndex);
       }
       if (_remaining == 0 && continuation.isActive) {
         await continuation.check();
         if (_closed || _loading || generation != _generation) return false;
       }
       if (automatic && mode == PlaybackMode.repeatOne) {
-        return select(queue.currentIndex);
+        return _navigateTo(queue.currentIndex);
       }
       if (!automatic && queue.tracks.length == 1) return false;
-      return select(_neighbor());
+      return _navigateTo(_neighbor());
     }
     try {
       var moved = false;
@@ -707,7 +740,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _action(DiagnosticAction.previous);
     if (_current != null) {
       return queue.tracks.length > 1
-          ? select(_neighbor(previous: true))
+          ? _navigateTo(_neighbor(previous: true))
           : false;
     }
     final generation = _generation;

@@ -24,6 +24,8 @@ void main() {
   late OnlinePlaybackSettingsController settings;
   late OnlinePlaybackController playback;
   late DiagnosticRecorder diagnostics;
+  late bool foreground;
+  late Completer<LocalPlaybackChoice?> choice;
   late Future<LocalPlaybackResolution> Function(QqTrack) match;
 
   LocalPlaybackResolution noMatch() => LocalPlaybackResolution(
@@ -42,6 +44,8 @@ void main() {
     await settings.initialize();
     match = (_) async => noMatch();
     diagnostics = DiagnosticRecorder();
+    foreground = true;
+    choice = Completer<LocalPlaybackChoice?>();
     playback = OnlinePlaybackController(
       engine: engine,
       diagnostics: diagnostics,
@@ -56,7 +60,8 @@ void main() {
         matchLocal: (track, _) => match(track),
         prepareLocal: (file) async => file,
       ),
-      confirmLocal: (_, _) async => null,
+      canConfirmLocal: () => foreground,
+      confirmLocal: (_, _) => choice.future,
     );
   });
 
@@ -363,6 +368,51 @@ void main() {
     expect(playback.queue.tracks[playback.queue.currentIndex], original[1]);
     expect(playback.queue.tracks, hasLength(200));
   });
+  LocalPlaybackResolution ambiguous() => LocalPlaybackResolution(
+    status: LocalPlaybackStatus.needsConfirmation,
+    reason: LocalPlaybackReason.conflictingMetadata,
+    candidates: [playbackFile(2)],
+  );
+
+  test(
+    'screen off during local lookup lets EOF and media keys continue online',
+    () async {
+      final tracks = List.generate(3, (i) => playbackTrack(i + 1));
+      await playback.playQueue(tracks);
+      final lookup = Completer<LocalPlaybackResolution>();
+      match = (_) => lookup.future;
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.needsPlaybackWakeLock, isTrue);
+      foreground = false;
+      lookup.complete(ambiguous());
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.currentTrack, tracks[1]);
+      expect(playback.isLoading, isFalse);
+      engine.requestNavigation(AudioQueueNavigation.next);
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.currentTrack, tracks[2]);
+      expect(qq.calls, hasLength(3));
+    },
+  );
+
+  test(
+    'a foreground version choice alone does not keep the CPU awake',
+    () async {
+      await playback.playQueue([playbackTrack(1), playbackTrack(2)]);
+      match = (_) async => ambiguous();
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      expect(playback.isLoading, isTrue);
+      expect(playback.needsPlaybackWakeLock, isFalse);
+      expect(qq.calls, hasLength(1));
+      choice.complete(const LocalPlaybackChoice.file(2));
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.opened.single.uri, playbackFile(2).location.locator);
+      expect(playback.needsPlaybackWakeLock, isTrue);
+    },
+  );
+
   test('each native completion lazily advances one catalog entry', () async {
     await playback.playQueue(List.generate(3, (i) => playbackTrack(i + 1)));
     engine.completeTrack();

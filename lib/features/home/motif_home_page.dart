@@ -97,6 +97,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final OnlinePlaybackController _playback;
   static const _androidPlayback = MethodChannel('motif/playback');
   bool _playbackActive = false;
+  ModalBottomSheetRoute<LocalPlaybackChoice>? _versionPicker;
   late final DesktopLyricController _desktopLyrics;
   int _selectedIndex = 0;
   final _playbackNotice = PlaybackErrorNotice();
@@ -177,6 +178,9 @@ class _MotifHomePageState extends State<MotifHomePage>
         prepareLocal: widget.library.preparePlaybackFile,
       ),
       confirmLocal: _confirmLocal,
+      canConfirmLocal: () =>
+          !Platform.isAndroid ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     )..addListener(_showPlaybackError);
     if (Platform.isAndroid) _playback.addListener(_syncAndroidPlayback);
     _desktopLyrics = DesktopLyricController(
@@ -217,7 +221,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   void _syncAndroidPlayback() {
     // Keep the CPU available across an automatic track change, even when
     // mpv has already reported the previous item as paused at EOF.
-    final active = _playback.isPlaying || _playback.isLoading;
+    final active = _playback.needsPlaybackWakeLock;
     if (active == _playbackActive) return;
     _playbackActive = active;
     unawaited(_androidPlayback.invokeMethod<void>('setActive', active));
@@ -230,6 +234,20 @@ class _MotifHomePageState extends State<MotifHomePage>
     });
     if (state == AppLifecycleState.resumed) {
       unawaited(_desktopLyrics.onResume());
+    }
+    if (Platform.isAndroid &&
+        (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached)) {
+      // The screen can turn off just after a foreground confirmation opens.
+      // Resolve that exact route without waiting for another rendered frame.
+      final picker = _versionPicker;
+      if (_playback.confirmingNavigation && picker != null && picker.isActive) {
+        picker.navigator?.removeRoute(
+          picker,
+          const LocalPlaybackChoice.online(),
+        );
+      }
     }
     if (!Platform.isAndroid && state == AppLifecycleState.detached) {
       unawaited(_downloads.close());
@@ -483,8 +501,15 @@ class _MotifHomePageState extends State<MotifHomePage>
     LocalPlaybackResolution resolution,
   ) {
     if (!mounted) return Future.value();
-    return showModalBottomSheet<LocalPlaybackChoice>(
-      context: context,
+    final navigator = Navigator.of(context);
+    final labels = MaterialLocalizations.of(context);
+    final picker = _versionPicker = ModalBottomSheetRoute<LocalPlaybackChoice>(
+      capturedThemes: InheritedTheme.capture(
+        from: context,
+        to: navigator.context,
+      ),
+      barrierLabel: labels.scrimLabel,
+      barrierOnTapHint: labels.scrimOnTapHint(labels.bottomSheetLabel),
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => SafeArea(
@@ -559,6 +584,9 @@ class _MotifHomePageState extends State<MotifHomePage>
         ),
       ),
     );
+    return navigator.push(picker).whenComplete(() {
+      if (identical(_versionPicker, picker)) _versionPicker = null;
+    });
   }
 
   @override
