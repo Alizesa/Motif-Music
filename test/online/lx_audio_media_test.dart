@@ -8,6 +8,7 @@ import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
@@ -99,6 +100,43 @@ void main() {
       }
     },
   );
+
+  test('variable ADTS frames over 512 KiB are counted only in foreground', () async {
+    final pair = (BytesBuilder()
+          ..add(aacFixture(frames: 1, payloadBytes: 364))
+          ..add(aacFixture(frames: 1, payloadBytes: 365)))
+        .takeBytes();
+    final bytes = Uint8List(800 * pair.length);
+    for (var i = 0; i < bytes.length; i += pair.length) {
+      bytes.setAll(i, pair);
+    }
+    const check = LxAudioCheck(37152, playbackQuality: OnlineQuality.standard);
+    final warm = EncodedFixtureTransport(bytes);
+    await expectLater(
+      openLxAudio(warm, PcmCancellation(), preload: LxPreloadBudget(), check: check),
+      throwsA(isA<LxPreloadLimit>()),
+    );
+    expect(warm.readers.single.offset, lessThan(LxPreloadBudget.maxMediaBytes));
+    expect(warm.readers.single.closed, isTrue);
+
+    final transport = EncodedFixtureTransport(bytes);
+    final input = await openLxAudio(transport, PcmCancellation(), check: check)
+        as ControlledEncodedInput;
+    expect(transport.readers.single.offset, bytes.length);
+    final reader = await input.openAt(0, PcmCancellation());
+    expect(await reader.read(pair.length), pair);
+    reader.close();
+    input.close();
+    expect(transport.opens, [(0, null)]);
+    await expectLater(
+      openLxAudio(
+        EncodedFixtureTransport(Uint8List.sublistView(bytes, 0, bytes.length - 1)),
+        PcmCancellation(),
+        check: check,
+      ),
+      throwsA(isA<FixtureMediaException>()),
+    );
+  });
 
   test(
     'M4A with trailing moov uses validated ranges without buffering mdat',

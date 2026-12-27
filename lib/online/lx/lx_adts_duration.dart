@@ -96,7 +96,12 @@ Future<void> _finishAdtsFrame(
   if (payload > 0) prefix.add(await probe.read(payload));
 }
 
-Future<({Uint8List prefix, Sink<Uint8List> Function()? completion})> _probeAdts(
+typedef _AdtsProbeResult = ({
+  Uint8List prefix,
+  Sink<Uint8List> Function()? completion,
+});
+
+Future<_AdtsProbeResult> _probeAdts(
   _Probe probe,
   Uint8List magic,
   int audioBytes,
@@ -137,7 +142,7 @@ Future<({Uint8List prefix, Sink<Uint8List> Function()? completion})> _probeAdts(
   if (sequential && check != null) {
     return (
       prefix: prefix.takeBytes(),
-      completion: () => _AdtsCompletion(check),
+      completion: () => _AdtsCompletion(check, dataOffset),
     );
   }
   if (check == null) {
@@ -145,16 +150,20 @@ Future<({Uint8List prefix, Sink<Uint8List> Function()? completion})> _probeAdts(
   }
   final head = prefix.takeBytes();
   final remaining = audioBytes - head.length;
-  final scanLimit = validator == null
-      ? math.max(0, lxMaximumAudioMetadata - dataOffset)
-      : 512 * 1024;
   final budget = probe.budget;
   final canScan =
-      audioBytes <= scanLimit &&
+      audioBytes <= lxMaximumAudioMetadata - dataOffset &&
       (budget == null ||
           (remaining <= budget.mediaBytesLeft &&
               probe.offset + remaining <= _preloadFirstResponseLimit));
-  if (canScan) {
+
+  // A nominally constant AAC bitrate still permits different frame lengths.
+  // Count the original response when range samples cannot prove the duration.
+  Future<_AdtsProbeResult> scanAll() async {
+    if (!canScan) {
+      if (budget != null) throw const LxPreloadLimit();
+      throw _unknownAdts;
+    }
     final all = Uint8List(audioBytes)..setAll(0, head);
     await probe.readInto(all, head.length, remaining);
     final scan = _scanAdts(all, first);
@@ -162,25 +171,21 @@ Future<({Uint8List prefix, Sink<Uint8List> Function()? completion})> _probeAdts(
     check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
     return (prefix: all, completion: null);
   }
-  if (validator == null || frames.length < 3) {
-    if (budget != null) throw const LxPreloadLimit();
-    throw _unknownAdts;
-  }
+
   final reference = frames[1];
-  if (frames[2].frameLength != reference.frameLength) {
-    if (budget != null) throw const LxPreloadLimit();
-    throw _unknownAdts;
-  }
   final afterFirst = audioBytes - first.frameLength;
-  if (afterFirst < 0 || afterFirst % reference.frameLength != 0) {
-    if (budget != null) throw const LxPreloadLimit();
-    throw _unknownAdts;
+  if (validator == null ||
+      (audioBytes <= 512 * 1024 && canScan) ||
+      frames[2].frameLength != reference.frameLength ||
+      afterFirst % reference.frameLength != 0) {
+    return scanAll();
   }
   final afterCount = afterFirst ~/ reference.frameLength;
   if (afterCount < 2) throw _unknownAdts;
   final samples = first.samples + afterCount * reference.samples;
   final ms = samples * 1000 / reference.rate;
   if (!check.durationMatches(ms)) {
+    if (canScan) return scanAll();
     probe.inspection?.observeMeasurement('aac', ms);
     throw _unknownAdts;
   }
@@ -202,7 +207,7 @@ Future<({Uint8List prefix, Sink<Uint8List> Function()? completion})> _probeAdts(
         reference,
         terminal: true,
       )) {
-    throw _unknownAdts;
+    return scanAll();
   }
   probe.inspection?.declaredFrames = afterCount + 1;
   check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
@@ -325,7 +330,8 @@ bool _adtsChain(
 }
 
 final class _AdtsCompletion implements Sink<Uint8List> {
-  _AdtsCompletion(this._check);
+  _AdtsCompletion(this._check, this._skip);
+  int _skip;
   final LxAudioCheck _check;
   Uint8List _buffer = Uint8List(0);
   int _start = 0, _frames = 0, _totalBytes = 0, _totalSamples = 0;
@@ -335,6 +341,13 @@ final class _AdtsCompletion implements Sink<Uint8List> {
   @override
   void add(Uint8List bytes) {
     if (_closed || bytes.isEmpty) return;
+    // The download tap preserves all leading ID3 bytes, including artwork.
+    if (_skip > 0) {
+      final skipped = math.min(_skip, bytes.length);
+      _skip -= skipped;
+      if (skipped == bytes.length) return;
+      bytes = Uint8List.sublistView(bytes, skipped);
+    }
     _totalBytes += bytes.length;
     final remaining = _buffer.length - _start;
     final next = Uint8List(remaining + bytes.length);

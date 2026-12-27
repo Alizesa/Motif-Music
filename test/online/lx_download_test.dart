@@ -41,6 +41,26 @@ void main() {
     );
   }
 
+  test('checked AAC download preserves ID3 across chunks and excludes it from bitrate', () async {
+    final bytes = (BytesBuilder()
+          ..add([73, 68, 51, 4, 0, 0, 0, 2, 0, 0])
+          ..add(Uint8List(32768))
+          ..add(aacFixture(frames: 44, payloadBytes: 365)))
+        .takeBytes();
+    final transport = EncodedFixtureTransport(bytes);
+    final saved = BytesBuilder();
+    final extension = await downloadLxAudio(
+      transport,
+      PcmCancellation(),
+      (chunk) async => saved.add(chunk),
+      (total) => expect(total, bytes.length),
+      check: const LxAudioCheck(1022, downloadQuality: OnlineQuality.standard),
+    );
+    expect(extension, 'aac');
+    expect(saved.takeBytes(), bytes);
+    expect(transport.opens, [(0, null)]);
+  });
+
   test(
     'downloads trailing-moov M4A after validating through the same ranges',
     () async {
