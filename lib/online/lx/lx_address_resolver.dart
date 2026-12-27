@@ -205,10 +205,10 @@ final class LxAddressResolver {
             actual = match.quality!;
           }
           // A fallback shares the cache and cooldown of its actual tier.
-          key = cache == null ? '' : _cacheKey(prepared, platform, actual);
-          final cached = cache == null
-              ? null
-              : await cache.lookup(key, actual);
+          key = cache == null
+              ? ''
+              : _cacheKey(prepared, platform, music, actual);
+          final cached = cache == null ? null : await cache.lookup(key, actual);
           scope.check();
           if (cached != null) {
             backends.check(cached);
@@ -281,9 +281,17 @@ final class LxAddressResolver {
     }
   }
 
-  String _cacheKey(QqTrack track, LxPlatform platform, OnlineQuality quality) {
+  String _cacheKey(
+    QqTrack track,
+    LxPlatform platform,
+    Map<String, Object?> music,
+    OnlineQuality quality,
+  ) {
+    // Catalog refreshes can rematch the same QQ song to a different file.
+    final types = music['_types'] as Map;
+    final tier = types[quality.lxValue];
     final context = jsonEncode([
-      1,
+      2,
       source.id,
       source.version,
       source.digest,
@@ -292,7 +300,10 @@ final class LxAddressResolver {
       track.identity,
       track.songId,
       track.mediaMid,
+      music['songmid'],
+      music['hash'],
       quality.name,
+      if (tier is Map) tier['hash'],
     ]);
     return sha256.convert(utf8.encode(context)).toString();
   }

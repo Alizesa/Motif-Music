@@ -211,6 +211,28 @@ void main() {
       }
     },
   );
+  test('a refreshed KG song ID or selected file hash invalidates the URL', () async {
+    await install();
+    expect(await manager.selectPlatform(id, LxPlatform.kg), isTrue);
+    for (final (song, hash) in [
+      (912, losslessHash),
+      (913, losslessHash),
+      (913, baseHash),
+      (913, baseHash),
+    ]) {
+      manager.dispose();
+      registry.close();
+      wire.rows[LxPlatform.kg] = [kgRow({'Audioid': song, 'SQFileHash': hash})];
+      construct();
+      await manager.initialize();
+      final stream = await play() as ControlledOnlineStream;
+      stream.input.close();
+      stream.owner.cancel();
+    }
+    expect(music.map((row) => row['songmid']), [912, 913, 913]);
+    expect(opens, 4);
+  });
+
   test('a KG pin bypasses tx and kw and survives restart; auto restores original order', () async {
     await install();
     expect(await manager.selectPlatform(id, LxPlatform.kg), isTrue);
