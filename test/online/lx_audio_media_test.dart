@@ -82,7 +82,7 @@ void main() {
         final input = await openLxAudio(
           transport,
           PcmCancellation(),
-          check: const LxAudioCheck(12000, expectedCodec: codec),
+          check: LxAudioCheck(12000, expectedCodec: codec),
         ) as ControlledEncodedInput;
         expect(input.format, format);
         expect(input.seekable, isTrue);

@@ -114,7 +114,7 @@ final class _Mp4RangeSource implements _Mp4Source {
     final detach = cancellation.listen(scope.cancel);
     FixtureRangeResponse? response;
     try {
-      response = await scope.until(
+      response = await scope.until<FixtureRangeResponse>(
         transport.open(baseOffset + start, validator, scope),
         discard: (late) => late.body.close(),
       );
