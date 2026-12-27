@@ -144,7 +144,6 @@ final class LxAddressResolver {
         final OnlineQuality actual;
         scope.check();
         late final String key;
-        final Uri uri;
         var requesting = false;
         try {
           Map<String, Object?>? music;
@@ -214,70 +213,90 @@ final class LxAddressResolver {
           key = cache == null
               ? ''
               : _cacheKey(prepared, platform, music, actual);
-          final cached = cache == null ? null : await cache.lookup(key, actual);
-          scope.check();
-          if (cached != null) {
-            backends.check(cached);
-            uri = cached;
-          } else {
-            requesting = true;
-            uri = await _scriptAddress(
-              script,
-              platform,
-              music,
-              actual,
-              scope,
-              trace,
-              preloadBudget: preloadBudget,
-              backends: backends,
-            );
+          var cached = cache == null ? null : await cache.lookup(key, actual);
+          while (true) {
+            final Uri uri;
+            scope.check();
+            if (cached != null) {
+              backends.check(cached);
+              uri = cached;
+            } else {
+              requesting = true;
+              uri = await _scriptAddress(
+                script,
+                platform,
+                music,
+                actual,
+                scope,
+                trace,
+                preloadBudget: preloadBudget,
+                backends: backends,
+              );
+            }
+            requesting = false;
+            cache?.candidate(key, uri, actual, durationScope: durationScope);
+            scope.check();
+            try {
+              final result = await accept(
+                (uri: uri, durationMs: prepared.durationMs, quality: actual),
+                scope,
+                platform,
+              );
+              deadline.cancel();
+              if (cache != null && !scope.cancelled) {
+                await cache.accept(
+                  key,
+                  uri,
+                  actual,
+                  durationScope: durationScope,
+                );
+              }
+              return result;
+            } on OnlineException catch (error) {
+              scope.check();
+              if (cache != null) {
+                if (error is LxAudioCheckFailure &&
+                    error.issue == LxAudioCheckIssue.wrongDuration) {
+                  await cache.rejectDuration(key, uri, durationScope, error);
+                } else {
+                  // The same representation can still satisfy another tier.
+                  final onlyQuality =
+                      error.kind == OnlineErrorKind.unsupportedQuality
+                      ? actual
+                      : null;
+                  if (_coolDown(error)) {
+                    cache.fail(key, error, uri, onlyQuality);
+                  }
+                  await cache.discard(uri, onlyQuality);
+                }
+                scope.check();
+              }
+              // Keep the failed URL cooled. A single source may ask its script
+              // for a different address under the original selection deadline.
+              if (cached != null &&
+                  error is LxExpiredMediaAddress &&
+                  backends.takeCachedRefresh()) {
+                cached = null;
+                continue;
+              }
+              if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
+              if (error is LxAudioCheckFailure || mediaFailure == null) {
+                mediaFailure = error;
+              }
+              break;
+            }
           }
-          requesting = false;
-          cache?.candidate(key, uri, actual, durationScope: durationScope);
         } on OnlineException catch (error) {
           scope.check();
           if (requesting && _coolDown(error)) cache?.fail(key, error);
           // Initialization failures can advance to another script only.
-          if (error.kind == OnlineErrorKind.scriptFailed ||
+          if (onlyPlatform != null ||
+              error.kind == OnlineErrorKind.scriptFailed ||
               !canTryNextSource(error)) {
             rethrow;
           }
           firstFailure ??= error;
           continue;
-        }
-        scope.check();
-        try {
-          final result = await accept(
-            (uri: uri, durationMs: prepared.durationMs, quality: actual),
-            scope,
-            platform,
-          );
-          deadline.cancel();
-          if (cache != null && !scope.cancelled) {
-            await cache.accept(key, uri, actual, durationScope: durationScope);
-          }
-          return result;
-        } on OnlineException catch (error) {
-          scope.check();
-          if (cache != null) {
-            if (error is LxAudioCheckFailure &&
-                error.issue == LxAudioCheckIssue.wrongDuration) {
-              await cache.rejectDuration(key, uri, durationScope, error);
-            } else {
-              // The same representation can still satisfy another tier.
-              final onlyQuality =
-                  error.kind == OnlineErrorKind.unsupportedQuality
-                  ? actual
-                  : null;
-              if (_coolDown(error)) cache.fail(key, error, uri, onlyQuality);
-              await cache.discard(uri, onlyQuality);
-            }
-            scope.check();
-          }
-          if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
-          if (error is LxAudioCheckFailure || mediaFailure == null) {
-            mediaFailure = error;
-          }
         }
       }
       throw mediaFailure ??

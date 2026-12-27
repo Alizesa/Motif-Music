@@ -225,6 +225,49 @@ void main() {
     expect(attempts, hasLength(3));
   });
 
+  for (final ordered in [false, true]) {
+    test('single source refreshes cached 410 once (ordered: $ordered)', () async {
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      order = [ids['A']!];
+      Future<void> open() async {
+        final stream = ordered
+            ? await play()
+            : await playOne() as ControlledOnlineStream;
+        stream.input.close();
+        stream.owner.cancel();
+      }
+
+      await open();
+      status['A'] = 410;
+      addresses['tx/A'] = 'B';
+      await open();
+      await open();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A', 'B', 'B']);
+      expect(bodies.every((t) => t.readers.single.closed), isTrue);
+    });
+  }
+
+  test('a refresh returning the same expired URL honors cooldown', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await playOne() as ControlledOnlineStream).input.close();
+    status['A'] = 410;
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'A']);
+  });
+
+  test('a second 410 does not trigger another refresh', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await playOne() as ControlledOnlineStream).input.close();
+    status['A'] = status['B'] = 410;
+    addresses['tx/A'] = 'B';
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'A', 'B']);
+  });
+
   test('an expired cached address cools its source and identical URLs', () async {
     (await play()).input.close();
     status['A'] = 410;

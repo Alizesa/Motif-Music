@@ -1,6 +1,10 @@
 import '../domain/online_error.dart';
 import '../network/source_tls_failure.dart';
 
+final class LxExpiredMediaAddress extends OnlineException {
+  const LxExpiredMediaAddress() : super(OnlineErrorKind.unavailable);
+}
+
 /// Problems with one server reply, never a permission to follow a refused hop.
 /// These are callback failures; don't cancel the other requests of the script.
 enum LxApiReplyIssue {
