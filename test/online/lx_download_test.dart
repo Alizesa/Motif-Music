@@ -41,6 +41,25 @@ void main() {
     );
   }
 
+  test('Hi-Res rejects ADTS before reporting a size or writing', () async {
+    await expectLater(
+      downloadLxAudio(
+        EncodedFixtureTransport(aacFixture()),
+        PcmCancellation(),
+        (_) async => fail('Unexpected write'),
+        (_) => fail('Unexpected size'),
+        check: const LxAudioCheck(12000, downloadQuality: OnlineQuality.hiRes),
+      ),
+      throwsA(
+        isA<LxAudioCheckFailure>().having(
+          (e) => e.issue,
+          'issue',
+          LxAudioCheckIssue.wrongQuality,
+        ),
+      ),
+    );
+  });
+
   test('checked AAC download preserves ID3 across chunks and excludes it from bitrate', () async {
     final bytes = (BytesBuilder()
           ..add([73, 68, 51, 4, 0, 0, 0, 2, 0, 0])

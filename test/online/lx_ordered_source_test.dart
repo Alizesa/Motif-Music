@@ -981,6 +981,16 @@ void main() {
       expect(opens, ['A']);
     },
   );
+  test('an ADTS candidate leaves the lossless download open for FLAC', () async {
+    media['A'] = aacFixture();
+    media['B'] = flacFixture();
+    expect(await download(quality: OnlineQuality.lossless), 'flac');
+    expect(attempts, ['tx/A/flac', 'tx/B/flac']);
+    expect(opens, ['A', 'B']);
+    expect(totals, [media['B']!.length]);
+    expect(saved.takeBytes(), media['B']);
+  });
+
   for (final preview in [true, false]) {
     test(
       'manual LX download checks ${preview ? "duration" : "quality"} before writing',

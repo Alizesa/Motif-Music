@@ -131,6 +131,11 @@ Future<_AdtsProbeResult> _probeAdts(
     frames.add(frame);
   }
   if (consumed > audioBytes) throw _formatError;
+  // Reject incompatible tiers before a sequential download commits its sink.
+  if (check?.downloadQuality == OnlineQuality.lossless ||
+      check?.downloadQuality == OnlineQuality.hiRes) {
+    throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongQuality);
+  }
   if (consumed == audioBytes) {
     if (check != null) {
       final samples = frames.fold<int>(0, (sum, frame) => sum + frame.samples);

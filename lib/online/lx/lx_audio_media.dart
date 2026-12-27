@@ -6,6 +6,7 @@ import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import 'fixture/lx_fixture_wave.dart';
 import '../domain/online_error.dart';
+import '../domain/playback_source.dart' show OnlineQuality;
 import 'lx_audio_check.dart';
 import 'lx_flac_integrity.dart';
 import 'lx_media_inspection.dart';
