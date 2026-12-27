@@ -24,9 +24,33 @@ R"LXJS(
   let initRequests = 0;
   const maxInFlight = 64; // Mirrored by the untrusted-frame check in LxScriptExchange.
 
+  // Keep mobile replies compact until a script actually reads the public
+  // array. After a read or assignment the mutable array is authoritative.
+  const mobileBytes = new WeakMap();
+  function mobileBuffer(bytes) {
+    let data;
+    const body = {
+      type: 'Buffer',
+      get data() {
+        if (mobileBytes.has(body)) {
+          data = Array.from(mobileBytes.get(body));
+          mobileBytes.delete(body);
+        }
+        return data;
+      },
+      set data(value) {
+        mobileBytes.delete(body);
+        data = value;
+      },
+    };
+    mobileBytes.set(body, bytes);
+    return body;
+  }
+
   function bufferFrom(value, encoding = 'utf8') {
-    if (value?.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
-    if (ArrayBuffer.isView(value) || Array.isArray(value)) return bytesFrom(value, 'buffer');
+    if (value?.type === 'Buffer' || ArrayBuffer.isView(value) || Array.isArray(value)) {
+      return bytesFrom(value, 'buffer');
+    }
     if (typeof value !== 'string' || value.length > messageLimit) throw new TypeError('Invalid buffer');
     if (encoding === 'hex') {
       if (!/^(?:[0-9a-f]{2})*$/i.test(value)) throw new TypeError('Invalid hex');
@@ -85,7 +109,11 @@ R"LXJS(
 
   function bytesFrom(value, name) {
     if (typeof value === 'string') return bufferFrom(value, 'utf8');
-    if (value?.type === 'Buffer' && Array.isArray(value.data)) return bufferFrom(value.data);
+    if (value?.type === 'Buffer') {
+      const bytes = mobileBytes.get(value);
+      if (bytes) return new Uint8Array(bytes);
+      if (Array.isArray(value.data)) value = value.data;
+    }
     if (Array.isArray(value) || (ArrayBuffer.isView(value) && Number.isInteger(value.length))) {
       if (value.length > messageLimit) throw new RangeError('Input too long');
       const out = new Uint8Array(value.length);
@@ -424,7 +452,8 @@ R"LXJS(
       if (typeof body === 'string' && !fitsUtf8(body, requestLimit)) return null;
       if (ArrayBuffer.isView(body) &&
           (!Number.isInteger(body.length) || body.length > requestLimit)) return null;
-      if (body?.type === 'Buffer' && Array.isArray(body.data) && body.data.length > requestLimit) return null;
+      if (body?.type === 'Buffer' && (mobileBytes.get(body)?.length ??
+          (Array.isArray(body.data) ? body.data.length : 0)) > requestLimit) return null;
     }
     if (ArrayBuffer.isView(body)) body = {type: 'Buffer', data: Array.from(body)};
     const wire = {__proto__: null, method, headers, body, form, formData, binary: binary === true,
@@ -592,7 +621,7 @@ R"LXJS(
       if (typeof wire._rawBase64 === 'string') {
         const raw = bufferFrom(wire._rawBase64, 'base64');
         if (wire._binary) resp.body = parameters.env === 'mobile'
-          ? {type: 'Buffer', data: Array.from(raw)} : raw;
+          ? mobileBuffer(raw) : raw;
         if (parameters.env === 'desktop') {
           resp.raw = raw;
           resp.bytes = raw.length;

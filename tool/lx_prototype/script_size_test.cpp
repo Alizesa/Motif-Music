@@ -21,25 +21,37 @@ std::string Fixture(size_t size) {
 
 bool BinaryReply(std::string_view event) {
   const std::string script = R"JS(
-    lx.on('request', () => new Promise((resolve, reject) => {
+    const request = () => new Promise((resolve, reject) => {
       lx.request('https://api.fixture.invalid/bytes', {binary:true}, (error, response, body) => {
         if (error || body !== response.body) return reject();
-        if (lx.env === 'mobile' ? body.type !== 'Buffer' || !Array.isArray(body.data)
+        if (lx.env === 'mobile' ? body.type !== 'Buffer'
                                 : response.raw !== body || response.bytes !== 524288) return reject();
-        const bytes = lx.utils.buffer.from(body);
-        if (bytes.length !== 524288 || bytes[0] !== 0 || bytes[524287] !== 255) return reject();
-        resolve('https://media.fixture.invalid/bytes.mp3');
+        resolve(body);
       });
-    }));
+    });
+    lx.on('request', async () => {
+      const replies = await Promise.all([request(), request(), request()]);
+      for (const body of replies) {
+        const bytes = lx.utils.buffer.from(body);
+        if (bytes.length !== 524288 || bytes[0] !== 0 || bytes[524287] !== 255) throw Error();
+      }
+      if (lx.env === 'mobile' && !Array.isArray(replies[0].data)) throw Error();
+      return 'https://media.fixture.invalid/bytes.mp3';
+    });
     lx.send('inited', {sources:{tx:{type:'music',actions:['musicUrl'],qualitys:['128k']}}});
   )JS";
-  auto reply = [](void*, std::string_view message) -> std::string {
-    if (!message.starts_with("Q")) return {};
+  int delivered = 0;
+  auto reply = [](void* state, std::string_view message) -> std::string {
+    if (message.starts_with("Q")) return R"({"pending":true})";
+    if (message != "P") return {};
+    const int id = ++*static_cast<int*>(state);
+    if (id > 3) return {};
     // 512 KiB of zeros except the final byte, encoded in a single IPC frame.
-    return R"({"id":1,"response":{"statusCode":200,"headers":{},"body":null,"_binary":true,"_rawBase64":")" +
+    return R"({"id":)" + std::to_string(id) +
+        R"(,"response":{"statusCode":200,"headers":{},"body":null,"_binary":true,"_rawBase64":")" +
         std::string(512 * 1024 / 3 * 4, 'A') + R"(AP8="}})";
   };
-  return motif::lx_probe::RunLxScript(script, event, reply, nullptr) ==
+  return motif::lx_probe::RunLxScript(script, event, reply, &delivered) ==
       R"({"url":"https://media.fixture.invalid/bytes.mp3"})";
 }
 }  // namespace
@@ -62,7 +74,7 @@ int main() {
   std::string mobile(event);
   mobile.replace(mobile.find("desktop"), 7, "mobile");
   if (!BinaryReply(event) || !BinaryReply(mobile)) {
-    std::fputs("FAIL 512 KiB binary response\n", stderr);
+    std::fputs("FAIL three concurrent 512 KiB binary responses\n", stderr);
     return 1;
   }
   std::puts("PASS large script and binary response boundaries; zero network");

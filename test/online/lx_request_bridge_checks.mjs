@@ -120,6 +120,42 @@ for (const env of ['mobile', 'desktop']) {
   assert.equal(exchanges, 1);
 }
 
+// Keep all replies alive together. Reading through buffer.from must not box
+// the payload into a JS array, even when the caller requests a copy twice.
+const concurrentBytes = Buffer.alloc(512 * 1024);
+concurrentBytes[concurrentBytes.length - 1] = 255;
+const concurrent = await run('mobile', initialize + `
+  const from = Array.from;
+  let expanded = 0;
+  Array.from = function (value, ...args) {
+    if (value instanceof Uint8Array && value.length === 524288) expanded++;
+    return from.call(this, value, ...args);
+  };
+  lx.on('request', async () => {
+    const replies = await Promise.all([1, 2, 3].map(id => new Promise((resolve, reject) => {
+      lx.request('https://api.example.test/' + id, {binary: true}, (error, resp, body) => {
+        if (error || body !== resp.body || body.type !== 'Buffer') return reject();
+        resolve(body);
+      });
+    })));
+    for (const reply of replies) {
+      const bytes = lx.utils.buffer.from(reply);
+      if (bytes.length !== 524288 || bytes[524287] !== 255) throw Error();
+      bytes[0] = 42;
+      if (lx.utils.buffer.from(reply)[0] !== 0) throw Error();
+    }
+    if (expanded) return 'https://media.example.test/expanded';
+    const [first, second] = replies;
+    if (!Array.isArray(first.data) || first.data !== first.data) throw Error();
+    first.data[0] = 9;
+    second.data = [10];
+    if (lx.utils.buffer.from(first)[0] !== 9 || lx.utils.buffer.from(second)[0] !== 10) throw Error();
+    return 'https://media.example.test/lazy';
+  });
+`, () => ({response: {statusCode: 200, headers: {}, body: null,
+  _binary: true, _rawBase64: concurrentBytes.toString('base64')}}));
+assert.equal(concurrent.url, 'https://media.example.test/lazy');
+
 const parsed = await run('desktop', initialize + `
   lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve, reject) => {
     lx.request('https://api.example.test/json', {}, (error, response, body) => {
