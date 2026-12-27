@@ -7,6 +7,9 @@ const _mp4TimingLimit = 8192;
 const _mp4SampleLimit = 131072;
 
 const _mp4Moov = 0x6d6f6f76;
+const _mp4Mvhd = 0x6d766864;
+const _mp4Edts = 0x65647473;
+const _mp4Elst = 0x656c7374;
 const _mp4Mdat = 0x6d646174;
 const _mp4Moof = 0x6d6f6f66;
 const _mp4Trak = 0x7472616b;
@@ -225,10 +228,12 @@ final class _Mp4Box {
 
 final class _Mp4State {
   int boxes = 0;
+  int? movieScale;
 }
 
 final class _Mp4Track {
   int handler = 0;
+  List<({int ticks, int start})>? edits;
   String? codec, mime;
   int timescale = 0, duration = 0, sampleDuration = 0;
   int sampleBytes = 0, sampleCount = 0, sizeCount = 0;
@@ -281,8 +286,10 @@ Future<_Mp4Info> _readMp4(
   final trackDuration = track.duration > 0
       ? math.min(track.duration, track.sampleDuration)
       : track.sampleDuration;
-  final durationMs = trackDuration * 1000 / track.timescale;
-  final bitRate = track.sampleBytes * 8000 / durationMs;
+  final durationMs = _mp4PresentationMs(track, trackDuration, state.movieScale);
+  // Edits trim or repeat media without changing its encoded bitrate.
+  final bitRate =
+      track.sampleBytes * 8.0 * track.timescale / track.sampleDuration;
   if (!durationMs.isFinite || durationMs <= 0 || !bitRate.isFinite) {
     throw _formatError;
   }
@@ -304,7 +311,17 @@ Future<({_Mp4Track? audio, bool hasVideo, bool fragmented})> _mp4Movie(
   var hasVideo = false, fragmented = false;
   for (var position = parent.data; position < parent.end;) {
     final box = await _mp4Box(source, position, parent.end, state);
-    if (box.type == _mp4Trak) {
+    if (box.type == _mp4Mvhd) {
+      if (state.movieScale != null || box.end - box.data < 20) {
+        throw _formatError;
+      }
+      final version = (await source.readAt(box.data, 1))[0];
+      if (version > 1 || (version == 1 && box.end - box.data < 32)) {
+        throw _formatError;
+      }
+      final offset = version == 0 ? 12 : 20;
+      state.movieScale = _be32(await source.readAt(box.data + offset, 4), 0);
+    } else if (box.type == _mp4Trak) {
       final track = _Mp4Track();
       await _mp4Track(source, box, track, state, 0);
       if (track.handler == _mp4Vide) hasVideo = true;
@@ -317,6 +334,69 @@ Future<({_Mp4Track? audio, bool hasVideo, bool fragmented})> _mp4Movie(
   return (audio: audio, hasVideo: hasVideo, fragmented: fragmented);
 }
 
+Future<void> _mp4Edits(
+  _Mp4Source source,
+  _Mp4Box parent,
+  _Mp4Track track,
+  _Mp4State state,
+) async {
+  for (var position = parent.data; position < parent.end;) {
+    final box = await _mp4Box(source, position, parent.end, state);
+    position = box.end;
+    if (box.type != _mp4Elst) continue;
+    if (track.edits != null || box.end - box.data < 8) throw _formatError;
+    final header = await source.readAt(box.data, 8);
+    final count = _be32(header, 4);
+    final wide = header[0] == 1;
+    final stride = wide ? 20 : 12;
+    if (header[0] > 1 ||
+        _size24(header, 1) != 0 ||
+        count == 0 ||
+        count > _mp4TimingLimit ||
+        box.end - box.data != 8 + count * stride) {
+      throw _formatError;
+    }
+    final data = ByteData.sublistView(
+      await source.readAt(box.data + 8, count * stride),
+    );
+    final edits = <({int ticks, int start})>[];
+    for (var i = 0; i < data.lengthInBytes; i += stride) {
+      final ticks = wide ? data.getUint64(i) : data.getUint32(i);
+      final start = wide ? data.getInt64(i + 8) : data.getInt32(i + 4);
+      // Only normal-rate edits and empty intervals have a proven timeline.
+      if (ticks <= 0 ||
+          start < -1 ||
+          data.getUint32(i + stride - 4) != 0x10000) {
+        throw _formatError;
+      }
+      edits.add((ticks: ticks, start: start));
+    }
+    track.edits = edits;
+  }
+}
+
+double _mp4PresentationMs(_Mp4Track track, int mediaTicks, int? movieScale) {
+  final edits = track.edits;
+  if (edits == null) return mediaTicks * 1000.0 / track.timescale;
+  if (movieScale == null || movieScale <= 0) throw _formatError;
+  var total = 0;
+  var audible = false;
+  for (final edit in edits) {
+    if (edit.ticks > 0x7fffffffffffffff - total) throw _formatError;
+    total += edit.ticks;
+    if (edit.start == -1) continue;
+    // Segment lengths use the movie clock, starts use the media clock.
+    // Allow rounding to the next movie tick at the end of a track.
+    final available = (mediaTicks - edit.start) / track.timescale * movieScale;
+    if (edit.start >= mediaTicks || edit.ticks > available.ceil()) {
+      throw _formatError;
+    }
+    audible = true;
+  }
+  if (!audible) throw _formatError;
+  return total * 1000.0 / movieScale;
+}
+
 Future<void> _mp4Track(
   _Mp4Source source,
   _Mp4Box parent,
@@ -326,7 +406,9 @@ Future<void> _mp4Track(
 ) async {
   for (var position = parent.data; position < parent.end;) {
     final box = await _mp4Box(source, position, parent.end, state);
-    if ((level == 0 && box.type == _mp4Mdia) ||
+    if (level == 0 && box.type == _mp4Edts) {
+      await _mp4Edits(source, box, track, state);
+    } else if ((level == 0 && box.type == _mp4Mdia) ||
         (level == 1 && box.type == _mp4Minf) ||
         (level == 2 && box.type == _mp4Stbl)) {
       await _mp4Track(source, box, track, state, level + 1);

@@ -119,6 +119,8 @@ Uint8List m4aFixture({
   int frames = 518,
   int sampleSize = 4,
   bool moovAtEnd = false,
+  List<(int, int)> edits = const [],
+  bool wideEdits = false,
 }) {
   assert(sampleSize >= 4);
   final durationTs = frames * 1024;
@@ -212,7 +214,28 @@ Uint8List m4aFixture({
     final stbl = _mp4Box('stbl', [...stsd, ...stts, ...stsc, ...stsz, ...stco]);
     final minf = _mp4Box('minf', [...smhd, ...stbl]);
     final mdia = _mp4Box('mdia', [...mdhd, ...hdlr, ...minf]);
-    final trak = _mp4Box('trak', [...tkhd, ...mdia]);
+    final trak = _mp4Box('trak', [
+      ...tkhd,
+      if (edits.isNotEmpty)
+        ..._mp4Box(
+          'edts',
+          _mp4Box('elst', [
+            wideEdits ? 1 : 0,
+            0,
+            0,
+            0,
+            ..._u32(edits.length),
+            for (final (ticks, start) in edits) ...[
+              if (wideEdits) ..._u32(ticks >> 32),
+              ..._u32(ticks),
+              if (wideEdits) ..._u32(start >> 32),
+              ..._u32(start),
+              ..._u32(0x10000),
+            ],
+          ]),
+        ),
+      ...mdia,
+    ]);
     return _mp4Box('moov', [...mvhd, ...trak]);
   }
 
