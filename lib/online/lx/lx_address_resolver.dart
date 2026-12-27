@@ -38,7 +38,12 @@ typedef LxPublicDetail = Future<QqTrack> Function(
   required int songType,
 });
 
-typedef LxAudioTarget = ({Uri uri, int? durationMs, OnlineQuality quality});
+typedef LxAudioTarget = ({
+  Uri uri,
+  int? durationMs,
+  OnlineQuality quality,
+  void Function(Uri)? onRedirect,
+});
 
 /// Resolves candidates for one enabled script revision.
 final class LxAddressResolver {
@@ -236,9 +241,28 @@ final class LxAddressResolver {
             requesting = false;
             cache?.candidate(key, uri, actual, durationScope: durationScope);
             scope.check();
+            var destination = uri;
+            var alreadyCooled = false;
+            void redirect(Uri next) {
+              destination = next;
+              alreadyCooled = true;
+              cache?.candidate(
+                null,
+                next,
+                actual,
+                durationScope: durationScope,
+              );
+              alreadyCooled = false;
+            }
+
             try {
               final result = await accept(
-                (uri: uri, durationMs: prepared.durationMs, quality: actual),
+                (
+                  uri: uri,
+                  durationMs: prepared.durationMs,
+                  quality: actual,
+                  onRedirect: cache == null ? null : redirect,
+                ),
                 scope,
                 platform,
               );
@@ -249,15 +273,25 @@ final class LxAddressResolver {
                   uri,
                   actual,
                   durationScope: durationScope,
+                  resolvedUrl: destination,
                 );
               }
               return result;
             } on OnlineException catch (error) {
               scope.check();
-              if (cache != null && !cache.superseded(key, uri)) {
+              if (cache != null &&
+                  !alreadyCooled &&
+                  !cache.superseded(key, uri)) {
+                // A relay may choose a different destination on its next GET.
+                final failedKey = destination == uri ? key : null;
                 if (error is LxAudioCheckFailure &&
                     error.issue == LxAudioCheckIssue.wrongDuration) {
-                  await cache.rejectDuration(key, uri, durationScope, error);
+                  await cache.rejectDuration(
+                    failedKey,
+                    destination,
+                    durationScope,
+                    error,
+                  );
                 } else {
                   // The same representation can still satisfy another tier.
                   final onlyQuality =
@@ -265,9 +299,9 @@ final class LxAddressResolver {
                       ? actual
                       : null;
                   if (_coolDown(error)) {
-                    cache.fail(key, error, uri, onlyQuality);
+                    cache.fail(failedKey, error, destination, onlyQuality);
                   }
-                  await cache.discard(uri, onlyQuality);
+                  await cache.discard(destination, onlyQuality);
                 }
                 scope.check();
               }

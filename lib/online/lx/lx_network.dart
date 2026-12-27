@@ -496,7 +496,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
     this.owner, {
     LxMediaOpen? open,
     this.trace,
-
+    this.onRedirect,
     this.backends,
   }) : source = DiagnosticSource.lx,
        _wholeFile = false,
@@ -505,6 +505,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
   /// The official QQ ticket/CDN path stays HTTPS-only, including redirects.
   LxMediaTransport.qq(this.uri, this.owner, {LxMediaOpen? open, this.trace})
     : source = DiagnosticSource.qq,
+      onRedirect = null,
       _wholeFile = false,
       backends = null,
       _open = open ?? _openMediaRange;
@@ -517,6 +518,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
     this.trace,
     this.backends,
   }) : source = DiagnosticSource.lx,
+       onRedirect = null,
        _wholeFile = true,
        _open = open ?? _openScriptMediaRange;
 
@@ -525,6 +527,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
   final DiagnosticTrace? trace;
   final DiagnosticSource source;
   final LxBackendSelection? backends;
+  final void Function(Uri)? onRedirect;
   final bool _wholeFile;
   final LxMediaOpen _open;
   static const _downloadUserAgent =
@@ -562,6 +565,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
           next = next.replace(scheme: 'https', port: 443);
         }
         backends?.check(next);
+        if (hop > 0 && _representation == null) onRedirect?.call(next);
         final reply = await _open(next, {
           'accept':
               'audio/mpeg, audio/mp4, audio/aac, audio/flac, audio/wav, '

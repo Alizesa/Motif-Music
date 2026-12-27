@@ -44,6 +44,7 @@ void main() {
   late List<String> order, attempts, opens;
   late Map<String, Uint8List> media;
   late Map<String, int> status;
+  late Map<String, String> redirects;
   late List<EncodedFixtureTransport> bodies;
   late List<PcmCancellation> mediaScopes;
   late Set<String> unavailable;
@@ -69,6 +70,7 @@ void main() {
     opens = [];
     unavailable = {};
     status = {};
+    redirects = {};
     bodies = [];
     mediaScopes = [];
     duration = 12000;
@@ -141,6 +143,15 @@ void main() {
           ..fault = status[name]?.toString();
         bodies.add(transport);
         final reply = await transport.open(0, null, scope);
+        if (redirects[name] case final destination?) {
+          return FixtureRangeResponse(
+            status: 302,
+            headers: {
+              'location': ['/$destination'],
+            },
+            body: reply.body,
+          );
+        }
         return truncate
             ? FixtureRangeResponse(
                 status: 200,
@@ -269,6 +280,19 @@ void main() {
     (await playOne() as ControlledOnlineStream).input.close();
     expect(attempts, ['tx/A/128k', 'tx/A/128k']);
     expect(opens, ['A', 'B', 'B']);
+  });
+
+  test('only the failed CDN is cooled when a relay changes paths', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    redirects['A'] = 'B';
+    status['B'] = 410;
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    expect(opens, ['A', 'B', 'A']);
+    redirects['A'] = 'C';
+    (await playOne() as ControlledOnlineStream).input.close();
+    expect(opens, ['A', 'B', 'A', 'A', 'C']);
+    expect(bodies.every((t) => t.readers.single.closed), isTrue);
   });
 
   test('a refresh returning the same expired URL honors cooldown', () async {

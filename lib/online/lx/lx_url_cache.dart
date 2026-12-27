@@ -96,8 +96,9 @@ final class LxUrlCache {
     return current != null && current.url != url;
   }
 
+  // Redirect hops share URL cooldowns but never bind the script to a CDN.
   void candidate(
-    String key,
+    String? key,
     Uri url,
     OnlineQuality quality, {
     LxDurationScope? durationScope,
@@ -108,39 +109,43 @@ final class LxUrlCache {
       if (durationScope != null) _failedDurations[(url, durationScope)],
     ]) {
       if (failure != null && failure.until > _now) {
-        if (!superseded(key, url)) _remember(_failedSources, key, failure);
+        if (key != null && !superseded(key, url)) {
+          _remember(_failedSources, key, failure);
+        }
         throw failure.error;
       }
     }
-    if (!superseded(key, url)) _remember(_sourceUrls, key, (url, quality));
+    if (key != null && !superseded(key, url)) {
+      _remember(_sourceUrls, key, (url, quality));
+    }
   }
 
   // The URL can still be valid for a different song or corrected metadata.
   Future<void> rejectDuration(
-    String key,
+    String? key,
     Uri url,
     LxDurationScope scope,
     OnlineException error,
   ) async {
-    if (superseded(key, url)) return;
+    if (key != null && superseded(key, url)) return;
     final failure = _Failure(_now, error, url: url, scope: scope);
-    _remember(_failedSources, key, failure);
+    if (key != null) _remember(_failedSources, key, failure);
     _remember(_failedDurations, (url, scope), failure);
-    if (_entries[key]?.url == url) {
+    if (key != null && _entries[key]?.url == url) {
       _entries.remove(key);
       await _save();
     }
   }
 
   void fail(
-    String key,
+    String? key,
     OnlineException error, [
     Uri? url,
     OnlineQuality? onlyQuality,
   ]) {
-    if (superseded(key, url)) return;
+    if (key != null && superseded(key, url)) return;
     final failure = _Failure(_now, error, url: url, quality: onlyQuality);
-    _remember(_failedSources, key, failure);
+    if (key != null) _remember(_failedSources, key, failure);
     if (url == null) return;
     _remember(_failedUrls, (url, onlyQuality), failure);
     for (final entry in _sourceUrls.entries) {
@@ -166,16 +171,22 @@ final class LxUrlCache {
     Uri url,
     OnlineQuality quality, {
     LxDurationScope? durationScope,
+    Uri? resolvedUrl,
   }) async {
     // An in-flight validation can succeed after a peer recorded a failure.
     // Clear matching aliases even when the persisted row is unchanged.
-    _failedUrls.remove((url, null));
-    _failedUrls.remove((url, quality));
-    if (durationScope != null) _failedDurations.remove((url, durationScope));
+    final verified = {url, ?resolvedUrl};
+    for (final target in verified) {
+      _failedUrls.remove((target, null));
+      _failedUrls.remove((target, quality));
+      if (durationScope != null) {
+        _failedDurations.remove((target, durationScope));
+      }
+    }
     _failedSources.removeWhere(
       (source, failure) =>
           source == key ||
-          (failure.url == url &&
+          (verified.contains(failure.url) &&
               (failure.quality == null || failure.quality == quality) &&
               (failure.scope == null || failure.scope == durationScope)),
     );

@@ -622,6 +622,7 @@ final class _ManagedLxSource implements LxPreloadSource {
                 LxMediaTransport(
                   target.uri,
                   owner,
+                  onRedirect: target.onRedirect,
                   open: mediaOpen,
                   backends: backends,
                   trace: trace,
