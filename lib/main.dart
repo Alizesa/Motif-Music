@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:material_ui/material_ui.dart';
@@ -87,7 +88,10 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.detached) unawaited(_library.close());
+    // On Android the mpv session can outlive the Activity and resolve more files.
+    if (!Platform.isAndroid && state == AppLifecycleState.detached) {
+      unawaited(_library.close());
+    }
   }
 
   @override

@@ -231,7 +231,9 @@ class _MotifHomePageState extends State<MotifHomePage>
     if (state == AppLifecycleState.resumed) {
       unawaited(_desktopLyrics.onResume());
     }
-    if (state == AppLifecycleState.detached) unawaited(_downloads.close());
+    if (!Platform.isAndroid && state == AppLifecycleState.detached) {
+      unawaited(_downloads.close());
+    }
   }
 
   @override

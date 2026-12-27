@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class LxFixtureBridge implements AutoCloseable {
     private static final int MESSAGE_LIMIT = 768 * 1024;
     private static final int PICK_SCRIPT = 9413;
-    private final Activity activity;
+    private Activity activity;
     private final Context context;
     private final MethodChannel channel;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -48,9 +48,16 @@ public final class LxFixtureBridge implements AutoCloseable {
     private static Run active;
     private MethodChannel.Result picking;
 
-    public LxFixtureBridge(Activity activity, BinaryMessenger messenger) {
+    public void setActivity(Activity activity) {
         this.activity = activity;
-        this.context = activity.getApplicationContext();
+        if (activity == null && picking != null) {
+            picking.success(null);
+            picking = null;
+        }
+    }
+
+    public LxFixtureBridge(Context context, BinaryMessenger messenger) {
+        this.context = context.getApplicationContext();
         channel = new MethodChannel(messenger, "motif/lx_fixture");
         channel.setMethodCallHandler((call, result) -> {
             switch (call.method) {
@@ -89,6 +96,7 @@ public final class LxFixtureBridge implements AutoCloseable {
                     }
                     break;
                 case "pickScript":
+                    if (activity == null) { result.success(null); return; }
                     if (picking != null) {
                         result.error("fixture-busy", null, null);
                         break;

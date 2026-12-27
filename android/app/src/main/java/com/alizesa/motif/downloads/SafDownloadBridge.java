@@ -2,6 +2,7 @@ package com.alizesa.motif.downloads;
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.database.Cursor;
@@ -33,7 +34,8 @@ import io.flutter.plugin.common.MethodChannel;
 /** Writes only to a user-selected SAF tree. No storage-wide permission. */
 public final class SafDownloadBridge implements AutoCloseable {
     private static final int PICK_DIRECTORY = 19780;
-    private final Activity activity;
+    private final Context context;
+    private Activity activity;
     private final MethodChannel channel;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -41,8 +43,16 @@ public final class SafDownloadBridge implements AutoCloseable {
     private MethodChannel.Result picking;
     private volatile boolean closed;
 
-    public SafDownloadBridge(Activity activity, BinaryMessenger messenger) {
+    public void setActivity(Activity activity) {
         this.activity = activity;
+        if (activity == null && picking != null) {
+            picking.success(null);
+            picking = null;
+        }
+    }
+
+    public SafDownloadBridge(Context context, BinaryMessenger messenger) {
+        this.context = context.getApplicationContext();
         channel = new MethodChannel(messenger, "motif/downloads");
         channel.setMethodCallHandler(this::handle);
     }
@@ -50,6 +60,7 @@ public final class SafDownloadBridge implements AutoCloseable {
     private void handle(MethodCall call, MethodChannel.Result result) {
         if (closed) { result.error("download_closed", "Downloads closed", null); return; }
         if (call.method.equals("pickDirectory")) {
+            if (activity == null) { result.success(null); return; }
             if (picking != null) { result.error("download_busy", "Picker busy", null); return; }
             picking = result;
             try {
@@ -117,7 +128,7 @@ public final class SafDownloadBridge implements AutoCloseable {
                 // Inspect with the picker's temporary grant first. A cancelled or
                 // unusable selection must not replace the previous directory.
                 Map<String, Object> details = describe(tree, (mode & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
-                activity.getContentResolver().takePersistableUriPermission(tree, mode);
+                context.getContentResolver().takePersistableUriPermission(tree, mode);
                 writeGrant(tree);
                 main.post(() -> result.success(details));
             } catch (Exception error) {
@@ -136,7 +147,7 @@ public final class SafDownloadBridge implements AutoCloseable {
     }
 
     private UriPermission writeGrant(Uri tree) {
-        for (UriPermission p : activity.getContentResolver().getPersistedUriPermissions()) {
+        for (UriPermission p : context.getContentResolver().getPersistedUriPermissions()) {
             if (p.getUri().equals(tree) && p.isWritePermission()) return p;
         }
         throw new SecurityException();
@@ -151,7 +162,7 @@ public final class SafDownloadBridge implements AutoCloseable {
         if (canRead) {
             String[] columns = {DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS};
-            try (Cursor c = activity.getContentResolver().query(root(tree), columns, null, null, null)) {
+            try (Cursor c = context.getContentResolver().query(root(tree), columns, null, null, null)) {
                 if (c == null) throw new IOException();
                 if (!c.moveToFirst()) throw new DirectoryUnavailable();
                 int type = c.getColumnIndex(columns[1]);
@@ -179,7 +190,7 @@ public final class SafDownloadBridge implements AutoCloseable {
         String id = UUID.randomUUID().toString();
         // The provider only needs to create the final audio document. In
         // particular, don't require it to expose a readable/deletable .part.
-        File cache = activity.getCacheDir();
+        File cache = context.getCacheDir();
         if (cache == null) throw new IOException();
         File temporary = File.createTempFile("motif-download-", ".part", cache);
         try {
@@ -209,7 +220,7 @@ public final class SafDownloadBridge implements AutoCloseable {
         // SAF createDocument creates a new document and resolves name collisions.
         // Never open a pre-existing target with "w", or use overwrite-style rename.
         UriPermission grant = writeGrant(job.tree);
-        ContentResolver resolver = activity.getContentResolver();
+        ContentResolver resolver = context.getContentResolver();
         Uri target = DocumentsContract.createDocument(resolver, root(job.tree), mime, name + "." + extension);
         if (target == null) throw new IOException();
         // Only this newly created document can ever be removed by abort().
@@ -252,7 +263,7 @@ public final class SafDownloadBridge implements AutoCloseable {
     }
 
     private String displayName(Uri document) {
-        try (Cursor cursor = activity.getContentResolver().query(document,
+        try (Cursor cursor = context.getContentResolver().query(document,
             new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getString(0);
         } catch (RuntimeException ignored) { /* Some providers don't expose a display name. */ }
@@ -263,7 +274,7 @@ public final class SafDownloadBridge implements AutoCloseable {
         closeQuietly(job.stream);
         closeQuietly(job.copying);
         try {
-            if (job.partialTarget != null && !DocumentsContract.deleteDocument(activity.getContentResolver(), job.partialTarget)) {
+            if (job.partialTarget != null && !DocumentsContract.deleteDocument(context.getContentResolver(), job.partialTarget)) {
                 throw new IOException();
             }
         } finally {
