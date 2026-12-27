@@ -280,6 +280,7 @@ class MusicSourceRegistry {
         }
         if (platform == null && identical(source, _builtIn.first.resolver)) {
           yield (source, null);
+          continue;
         }
         return;
       }

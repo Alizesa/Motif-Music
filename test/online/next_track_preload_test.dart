@@ -546,6 +546,44 @@ void main() {
     );
   }
 
+  for (final kind in [
+    OnlineErrorKind.unavailable,
+    OnlineErrorKind.rateLimited,
+  ]) {
+    test(
+      'QQ preload $kind respects fallback order without retrying QQ',
+      () async {
+        final primary = _FailingQqPreload(kind);
+        final selected = MusicSourceRegistry(qq: primary);
+        addTearDown(selected.close);
+        final lx = _WarmSource('lx-selected');
+        selected.registerManaged(
+          MusicSourceRegistration(name: 'LX', resolver: lx),
+        );
+        final pending = selected.preload(
+          tracks[1],
+          OnlineQuality.standard,
+          preferredSourceId: 'qq',
+          fallbackOrder: [lx.sourceId],
+          scriptOrder: const [],
+          cancellation: PcmCancellation(),
+          mayUseOnline: () async => true,
+        );
+        if (kind == OnlineErrorKind.unavailable) {
+          final stream = (await pending)!;
+          expect(stream.sourceId, lx.sourceId);
+          expect(lx.warmed, [tracks[1]]);
+          stream.input.close();
+          stream.owner.cancel();
+        } else {
+          await expectLater(pending, throwsA(isA<OnlineException>()));
+          expect(lx.warmed, isEmpty);
+        }
+        expect(primary.attempts, 1);
+      },
+    );
+  }
+
   test('does not promote a selected LX backup past the QQ primary', () async {
     await settings.save(
       settings.value.copyWith(preferredSourceId: 'qq', fallbackOrder: ['lx-A']),
@@ -683,6 +721,25 @@ class _WarmEngine extends FakeAudioEngine
     await _positions.close();
     await _waits.close();
     await super.dispose();
+  }
+}
+
+class _FailingQqPreload extends FakePlaybackSource
+    implements PreloadPlaybackSource {
+  _FailingQqPreload(this.kind) : super('qq');
+  final OnlineErrorKind kind;
+  int attempts = 0;
+
+  @override
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
+    DiagnosticTrace? trace,
+  }) async {
+    attempts++;
+    throw OnlineException(kind);
   }
 }
 
