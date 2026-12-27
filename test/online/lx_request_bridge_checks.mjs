@@ -26,7 +26,8 @@ async function run(env, script, exchange, { initOnly = false, source = 'tx', typ
   let dispatched = false;
   const active = new Set();
   const ready = [];
-  for (let actions = 0; actions < 500; actions++) {
+  const limit = process.argv.includes('--desktop-binary') ? 5000 : 500;
+  for (let actions = 0; actions < limit; actions++) {
     await drainJobs();
     const message = step(answer);
     answer = undefined;
@@ -72,6 +73,23 @@ const initialize = `
     type: 'music', actions: ['musicUrl'], qualitys: ['128k'],
   }}});
 `;
+
+// The Dart integration test supplies the actual broker reply on stdin.
+if (process.argv.includes('--desktop-binary')) {
+  const result = await run('desktop', initialize + `
+    lx.on('request', () => new Promise((resolve, reject) => lx.request(
+      'https://api.example.test/bytes', {binary:true, method:'PUT', body:'"'.repeat(65535)},
+      (err, resp, body) => {
+        if (err || body !== resp.raw || resp.bytes !== 524288 || body.length !== 524288 ||
+            body[0] !== 0 || body[524287] !== 255) return reject();
+        resolve('https://media.example.test/ok');
+      })));`, (request, id) => {
+    process.stdout.write('Q' + JSON.stringify({id, ...request}) + '\n');
+    return import('node:stream/consumers').then(({json}) => json(process.stdin));
+  });
+  assert.equal(result.url, 'https://media.example.test/ok');
+  process.exit(0);
+}
 
 for (const env of ['mobile', 'desktop']) {
   let exchanges = 0;
@@ -351,6 +369,24 @@ for (const env of ['mobile', 'desktop']) {
   });
   assert.equal(boundary.url, 'https://media.example.test/boundary.mp3');
   assert.equal(boundaryLength, 64 * 1024);
+
+  for (const text of ['x'.repeat(65535), '"'.repeat(65536), '🎵'.repeat(16384)]) {
+    const put = await run(env, initialize + `
+      lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/raw',
+        {method:'PUT', body:${JSON.stringify(text)}}, (_, resp) => resolve(resp.body))));`,
+      ({options}) => {
+        assert.equal(options.body, text);
+        return response('https://media.example.test/raw');
+      });
+    assert.equal(put.url, 'https://media.example.test/raw');
+  }
+  for (const fields of ["body:'🎵'.repeat(16384)+'x'", "headers:{x:'歌'.repeat(270000)}"]) {
+    const oversized = await run(env, initialize + `
+      lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/raw',
+        {method:'PUT', ${fields}}, () => resolve('unexpected'))));`,
+      () => assert.fail('Oversized UTF-8 payload or frame reached the broker'));
+    assert.deepEqual(oversized, {error:'script'});
+  }
 
   const tooLargeBytes = await run(env, initialize + `
     lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/oversized-bytes',

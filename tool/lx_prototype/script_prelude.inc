@@ -405,24 +405,26 @@ R"LXJS(
     return bigIntToBytes(result, key.modulusBytes);
   }
 
-  // LX Mobile copies just its public request options when lx.request is called.
-  // Limit the serialized request payload, not the IPC envelope: JSON and Buffer
-  // encoding can expand a valid 64 KiB body several times over. Queue only the
-  // declared fields so script-owned values and unrelated metadata are detached.
+  function fitsUtf8(value, limit) {
+    if (value.length > limit) return false;
+    let size = 0;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.codePointAt(i);
+      if (code > 0xffff) i++;
+      size += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+      if (size > limit) return false;
+    }
+    return true;
+  }
+
+  // Snapshot public options once. Dart enforces the final HTTP byte limit
+  // after JSON, form or multipart encoding. Only precheck raw body sizes.
   function captureRequest(url, {method = 'get', headers, body, form, formData, binary, timeout}) {
-    const withinRequestLimit = value => {
-      if (value === undefined) return true;
-      if (ArrayBuffer.isView(value)) {
-        return Number.isInteger(value.length) && value.length <= requestLimit;
-      }
-      if (value?.type === 'Buffer' && Array.isArray(value.data)) {
-        return value.data.length <= requestLimit;
-      }
-      const serialized = stringify(value);
-      return typeof serialized === 'string' && serialized.length <= requestLimit;
-    };
-    if (!withinRequestLimit(body) || !withinRequestLimit(form) || !withinRequestLimit(formData)) {
-      return null;
+    if (form == null && formData == null) {
+      if (typeof body === 'string' && !fitsUtf8(body, requestLimit)) return null;
+      if (ArrayBuffer.isView(body) &&
+          (!Number.isInteger(body.length) || body.length > requestLimit)) return null;
+      if (body?.type === 'Buffer' && Array.isArray(body.data) && body.data.length > requestLimit) return null;
     }
     if (ArrayBuffer.isView(body)) body = {type: 'Buffer', data: Array.from(body)};
     const wire = {__proto__: null, method, headers, body, form, formData, binary: binary === true,
@@ -431,8 +433,7 @@ R"LXJS(
     const options = stringify(wire);
     if (typeof options !== 'string') return null;
     const fields = '"url":' + stringify(url) + ',"options":' + options;
-    // Leave room for the exchange's one-use numeric ID and surrounding braces.
-    return fields.length + 16 <= messageLimit ? fields : null;
+    return fields.length <= messageLimit ? fields : null;
   }
 
   function randomBytes(size) {
@@ -677,7 +678,7 @@ R"LXJS(
       const id = ++issued;
       const body = '{"id":' + id + ',' + entry.fields + '}';
       entry.fields = null;
-      if (body.length > messageLimit) return 'D{"error":"script"}';
+      if (!fitsUtf8(body, messageLimit - 1)) return 'D{"error":"script"}';
       active.set(id, entry);
       return 'Q' + body;
     }

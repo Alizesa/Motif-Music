@@ -15,6 +15,7 @@ import 'package:motif/online/lx/lx_native_worker.dart';
 import 'package:motif/online/lx/lx_network.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
+import 'package:motif/online/lx/lx_script_exchange.dart' show LxScriptExchange;
 import 'package:motif/online/lx/lx_source_manager.dart';
 import 'package:motif/online/lx/lx_source_store.dart';
 
@@ -208,6 +209,51 @@ void main() {
       stream.owner.cancel();
     }
   }
+
+  test('desktop PUT and binary reply cross the JS and HTTP bridges', () async {
+    final payload = Uint8List(512 * 1024)..last = 255;
+    wire = (uri, method, headers, body, scope) async {
+      expect(method, 'PUT');
+      expect(utf8.decode(body!), '"' * 65535);
+      return (
+        status: 200,
+        reason: 'OK',
+        headers: {
+          'content-length': ['${payload.length}'],
+        },
+        body: CatalogBody(payload),
+      );
+    };
+    a = (send, work) async {
+      final exchange = LxScriptExchange(work, send);
+      final node = await Process.start(Platform.isWindows ? 'node.exe' : 'node', [
+        'test/online/lx_request_bridge_checks.mjs',
+        '--desktop-binary',
+      ]);
+      final errors = node.stderr.transform(utf8.decoder).join();
+      try {
+        final request = await node.stdout
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .first;
+        final ack = await exchange.reply(utf8.encode(request));
+        var reply = ack;
+        while (identical(reply, ack)) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          reply = await exchange.reply(utf8.encode('P'));
+        }
+        node.stdin.add(reply);
+        await node.stdin.close();
+        expect(await node.exitCode, 0, reason: await errors);
+        return {'url': 'https://$cdn/A.mp3'};
+      } finally {
+        node.kill();
+        await exchange.close();
+      }
+    };
+    expect(await play(backup: false), ids['A']);
+    expect(api, hasLength(1));
+  });
 
   for (final warm in [false, true]) {
     test(

@@ -29,7 +29,7 @@ Future<Map<String, Object?>> decodeLxApiReply(
   if (!compressed && encoding != 'identity') {
     throw invalid(LxApiReplyIssue.contentEncoding);
   }
-  final entityLimit = desktopBytes ? 256 * 1024 : maximum;
+  final entityLimit = desktopBytes && !binary ? 256 * 1024 : maximum;
   Uint8List bytes;
   try {
     bytes = await readLxResponseBody(

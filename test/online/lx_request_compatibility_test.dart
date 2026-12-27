@@ -176,6 +176,18 @@ void main() {
     },
   );
 
+  test('body limit counts encoded HTTP bytes independently of IPC', () {
+    final exact = '🎵' * 16384;
+    expect(request({'method': 'PUT', 'body': exact}).body, hasLength(65536));
+    for (final options in [
+      {'method': 'PUT', 'body': '${exact}x'},
+      {'method': 'POST', 'body': exact}, // JSON quotes count on mobile.
+      {'method': 'PUT', 'form': {'q': '歌' * 8000}},
+    ]) {
+      expect(() => request(options), throwsFormatException);
+    }
+  });
+
   test('only mobile POST defaults string bodies to JSON', () {
     const body = 'a=测试&b=2';
     for (final method in ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {

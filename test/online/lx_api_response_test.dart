@@ -207,6 +207,7 @@ void main() {
     for (final (opts, limit) in <(Map<String, Object?>, int)>[
       ({}, 512 * 1024),
       ({'binary': true}, 512 * 1024),
+      ({'binary': true, '_responseBytes': true}, 512 * 1024),
       ({'_responseBytes': true}, 256 * 1024),
     ]) {
       for (final extra in [0, 1]) {
