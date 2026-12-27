@@ -464,7 +464,11 @@ class OnlinePlaybackController extends ChangeNotifier {
               resolved.stream?.effectiveQuality ?? preferences.quality,
           DiagnosticField.seekable: seekable,
         });
-        final artwork = defaultTargetPlatform == TargetPlatform.android
+        // A local match can be a different release. Leave the catalog image
+        // unset so the session follows the file's embedded artwork and tags.
+        final artwork =
+            defaultTargetPlatform == TargetPlatform.android &&
+                resolved.localFile == null
             ? track.artwork
             : null;
         if (managed case final stream?) {

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
@@ -441,6 +443,34 @@ void main() {
     expect(await opening, isFalse);
     expect(engine.openCount, 0);
   });
+
+  test(
+    'Android leaves artwork to the local release and keeps online covers',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final track = QqTrack(
+        mid: 'songMid1',
+        title: 'Song 1',
+        artists: ['Artist'],
+        album: 'Online release',
+        albumMid: 'albumMid1',
+      );
+      expect(await playback.playQueue([track]), isTrue);
+      expect(track.artwork, isNotNull);
+      expect(engine.opened.single.artwork, track.artwork);
+      final file = playbackFile(1);
+      match = (_) async => LocalPlaybackResolution(
+        status: LocalPlaybackStatus.selected,
+        reason: LocalPlaybackReason.uniqueVersion,
+        candidates: [file],
+        selected: file,
+      );
+      expect(await playback.playQueue([track]), isTrue);
+      expect(engine.opened.single.uri, file.location.locator);
+      expect(engine.opened.single.artwork, isNull);
+    },
+  );
 
   test(
     'verified local playback opens its locator without any URL request',

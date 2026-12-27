@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 /// The session owns one image for both System UI surfaces. Keep the artwork
@@ -10,6 +11,8 @@ class AndroidMediaArtwork {
   AndroidMediaArtwork(this.player);
 
   final PlayerApi player;
+  late final _sdkInt = const MethodChannel('motif/playback')
+      .invokeMethod<int>('sdkInt');
   StreamSubscription<CoverArt?>? _embedded;
   ImageStream? _stream;
   ImageStreamListener? _listener;
@@ -63,7 +66,9 @@ class AndroidMediaArtwork {
 
   Future<void> _publish(ImageInfo? image, int generation) async {
     try {
-      final art = await renderMediaArtwork(image?.image);
+      final sdkInt = await _sdkInt;
+      if (generation != _generation) return;
+      final art = await renderMediaArtwork(image?.image, sdkInt: sdkInt);
       if (generation != _generation) return;
       final session = player.state.settings.mediaSession;
       if (session != null) {
@@ -97,34 +102,42 @@ Future<Color> _tint(ui.Image cover) async {
   return Color.fromARGB(255, r ~/ 64, g ~/ 64, b ~/ 64);
 }
 
-Future<CoverArt> renderMediaArtwork(ui.Image? cover) async {
-  const bounds = Rect.fromLTWH(0, 0, 512, 256);
-  const right = Rect.fromLTWH(256, 0, 256, 256);
-  final tint = cover == null ? _mint : await _tint(cover);
+Future<CoverArt> renderMediaArtwork(
+  ui.Image? cover, {
+  required int? sdkInt,
+}) async {
+  // Android 11, 12 and 12L put album art in a square ImageView.
+  final square = sdkInt != null && sdkInt >= 30 && sdkInt <= 32;
+  final width = square ? 256 : 512;
+  final bounds = Rect.fromLTWH(0, 0, width.toDouble(), 256);
+  final art = square ? bounds : const Rect.fromLTWH(256, 0, 256, 256);
+  final tint = cover == null || square ? _mint : await _tint(cover);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   canvas.drawColor(tint, BlendMode.src);
   if (cover != null) {
-    paintImage(canvas: canvas, rect: right, image: cover, fit: BoxFit.cover);
+    paintImage(canvas: canvas, rect: art, image: cover, fit: BoxFit.cover);
   } else {
     final disc = Paint()..color = _surface;
-    canvas.drawCircle(right.center, 99, disc);
-    canvas.drawCircle(right.center, 36, disc..color = _mint);
-    canvas.drawCircle(right.center, 8, disc..color = _surface);
+    canvas.drawCircle(art.center, 99, disc);
+    canvas.drawCircle(art.center, 36, disc..color = _mint);
+    canvas.drawCircle(art.center, 8, disc..color = _surface);
   }
-  final gradient = ui.Gradient.linear(
-    bounds.centerLeft,
-    bounds.centerRight,
-    [
-      Color.lerp(_surface, tint, 0.24)!,
-      Color.lerp(_surface, tint, 0.54)!,
-      tint.withAlpha(0),
-    ],
-    [0, 0.5, 0.74],
-  );
-  canvas.drawRect(bounds, Paint()..shader = gradient);
+  if (!square) {
+    final gradient = ui.Gradient.linear(
+      bounds.centerLeft,
+      bounds.centerRight,
+      [
+        Color.lerp(_surface, tint, 0.24)!,
+        Color.lerp(_surface, tint, 0.54)!,
+        tint.withAlpha(0),
+      ],
+      [0, 0.5, 0.74],
+    );
+    canvas.drawRect(bounds, Paint()..shader = gradient);
+  }
   final picture = recorder.endRecording();
-  final image = await picture.toImage(512, 256);
+  final image = await picture.toImage(width, 256);
   picture.dispose();
   final png = await image.toByteData(format: ui.ImageByteFormat.png);
   image.dispose();

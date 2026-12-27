@@ -1,6 +1,7 @@
 package com.alizesa.motif
 
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import com.alizesa.motif.downloads.SafDownloadBridge
 import com.alizesa.motif.library.SafLibraryScanner
@@ -32,6 +33,7 @@ class PlaybackPlugin : FlutterPlugin {
         channel = MethodChannel(messenger, "motif/playback")
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "sdkInt" -> result.success(Build.VERSION.SDK_INT)
                 "setActive" -> {
                     val requested = call.arguments == true
                     if (requested != active) {
