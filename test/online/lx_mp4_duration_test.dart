@@ -27,6 +27,13 @@ void main() {
     check: LxAudioCheck(expectedMs, downloadQuality: quality),
   );
 
+  test('rejects a second audio track before committing a download', () async {
+    await expectLater(
+      download(m4aFixture(secondAudio: true), 12000, reject: true),
+      throwsA(isA<FixtureMediaException>()),
+    );
+  });
+
   test('dfLa reads STREAMINFO after the metadata block header', () async {
     for (final depth in [16, 24]) {
       final flac = flacFixture(metadata: false, depth: depth);

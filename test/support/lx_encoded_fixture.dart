@@ -114,11 +114,12 @@ Uint8List aacFixture({int frames = 518, int payloadBytes = 4}) {
   return data;
 }
 
-// Self-generated M4A with a single silent AAC-LC track, no third-party data.
+// Self-generated M4A with silent AAC-LC tracks, no third-party data.
 Uint8List m4aFixture({
   int frames = 518,
   int sampleSize = 4,
   bool moovAtEnd = false,
+  bool secondAudio = false,
   List<(int, int)> edits = const [],
   bool wideEdits = false,
   bool wideOffsets = false,
@@ -243,7 +244,10 @@ Uint8List m4aFixture({
         ),
       ...mdia,
     ]);
-    return _mp4Box('moov', [...mvhd, ...trak]);
+    return _mp4Box('moov', [
+      ...mvhd, ...trak,
+      if (secondAudio) ..._patchU32(trak, 28, 2), // Distinct tkhd track ID.
+    ]);
   }
 
   final placeholder = buildMoov(0);

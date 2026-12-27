@@ -47,7 +47,7 @@ final class _AdtsFrame {
     if (sampleIndex >= _adtsRates.length) throw _formatError;
     final frameLength = ((b3 & 3) << 11) | (b4 << 3) | (b5 >> 5);
     final headerLength = b1 & 1 == 1 ? 7 : 9;
-    if (frameLength < headerLength || frameLength > 8191) {
+    if (frameLength <= headerLength || frameLength > 8191) {
       throw _formatError;
     }
     return _AdtsFrame(

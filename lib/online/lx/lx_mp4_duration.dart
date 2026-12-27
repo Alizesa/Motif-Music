@@ -330,7 +330,11 @@ Future<({_Mp4Track? audio, bool hasVideo, bool fragmented})> _mp4Movie(
       final track = _Mp4Track();
       await _mp4Track(source, box, track, state, 0);
       if (track.handler == _mp4Vide) hasVideo = true;
-      if (track.handler == _mp4Soun && audio == null) audio = track;
+      if (track.handler == _mp4Soun) {
+        // The decoder can select any audio track in the original container.
+        if (audio != null) throw _formatError;
+        audio = track;
+      }
     } else if (box.type == _mp4Mvex) {
       fragmented = true;
     }

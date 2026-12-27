@@ -101,6 +101,26 @@ void main() {
     },
   );
 
+  test('rejects header-only ADTS frames with and without CRC', () async {
+    for (final length in [7, 9]) {
+      final frame = [
+        255,
+        length == 7 ? 241 : 240,
+        80,
+        64,
+        length >> 3,
+        ((length & 7) << 5) | 31,
+        252,
+        if (length == 9) ...[0, 0],
+      ];
+      final bytes = Uint8List.fromList([...frame, ...frame, ...frame]);
+      await expectLater(
+        openLxAudio(EncodedFixtureTransport(bytes), PcmCancellation()),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+  });
+
   test('variable ADTS frames over 512 KiB are counted only in foreground', () async {
     final pair = (BytesBuilder()
           ..add(aacFixture(frames: 1, payloadBytes: 364))
