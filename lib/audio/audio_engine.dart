@@ -10,12 +10,14 @@ class AudioTrack {
     required this.title,
     this.artist,
     this.album,
+    this.artwork,
   });
 
   final String uri;
   final String title;
   final String? artist;
   final String? album;
+  final Uri? artwork;
 }
 
 @immutable
@@ -82,6 +84,7 @@ abstract interface class ControlledPcmAudioEngine {
     required String title,
     String? artist,
     String? album,
+    Uri? artwork,
     String? identity,
     PcmCancellation? cancellation,
     PcmCancellation? opening,
@@ -94,6 +97,7 @@ abstract interface class ControlledEncodedAudioEngine {
     required String title,
     String? artist,
     String? album,
+    Uri? artwork,
     required String identity,
     PcmCancellation? cancellation,
     PcmCancellation? opening,

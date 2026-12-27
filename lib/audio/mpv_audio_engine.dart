@@ -275,6 +275,7 @@ final class MpvAudioEngine
                 final title = media.extras?['title'];
                 final artist = media.extras?['artist'];
                 final album = media.extras?['album'];
+                final art = media.extras?['art'];
                 final identity = media.extras?['motifPcmIdentity'];
                 return AudioTrack(
                   uri: identity is String ? identity : media.uri,
@@ -283,6 +284,7 @@ final class MpvAudioEngine
                       : media.uri,
                   artist: artist is String ? artist : null,
                   album: album is String ? album : null,
+                  artwork: art is String ? Uri.tryParse(art) : null,
                 );
               })
               .toList(growable: false),
@@ -341,6 +343,7 @@ final class MpvAudioEngine
                   'title': track.title,
                   if (track.artist != null) 'artist': track.artist,
                   if (track.album != null) 'album': track.album,
+                  'art': ?track.artwork?.toString(),
                 },
               ),
             )
@@ -352,7 +355,10 @@ final class MpvAudioEngine
     }
   }
 
-  Future<void> _preparePlayer() async {
+  Future<void> _preparePlayer({
+    Duration? duration,
+    MediaSessionArtwork artwork = MediaSessionArtwork.embedded,
+  }) async {
     // Do not silently accept invalid HTTPS certificates for online streams.
     await _player.setTlsVerify(true);
     // The queue stores lightweight references; do not decode the next track
@@ -361,6 +367,9 @@ final class MpvAudioEngine
     await _player.setMediaSession(
       MediaSession(
         appName: 'Motif',
+        duration: duration,
+        artwork: artwork,
+        interruptionPolicy: InterruptionPolicy.pauseAndResume,
         autoApplyPlaylistNavigation: !_applicationNavigation,
       ),
     );
@@ -373,6 +382,7 @@ final class MpvAudioEngine
     required String title,
     String? artist,
     String? album,
+    Uri? artwork,
     String? identity,
     PcmCancellation? cancellation,
     PcmCancellation? opening,
@@ -385,6 +395,7 @@ final class MpvAudioEngine
       'title': title,
       'artist': ?artist,
       'album': ?album,
+      'art': ?artwork?.toString(),
       'motifPcmIdentity': ?identity,
     });
     final unlinkOpening = opening?.listen(track.cancellation.cancel);
@@ -421,6 +432,7 @@ final class MpvAudioEngine
     required String title,
     String? artist,
     String? album,
+    Uri? artwork,
     required String identity,
     PcmCancellation? cancellation,
     PcmCancellation? opening,
@@ -453,18 +465,18 @@ final class MpvAudioEngine
         operation.check();
         await _stopRetired(_takeControlled());
         await _stopEncoded(_takeEncoded());
-        await _preparePlayer();
+        // Only publish the catalog image for a controlled stream. Keep the
+        // decoder's embedded pictures disabled even when no cover is known.
+        await _preparePlayer(
+          duration: VerifiedAudioDuration.of(input),
+          artwork: artwork == null
+              ? MediaSessionArtwork.none
+              : MediaSessionArtwork.uri(artwork),
+        );
         await _ensureEncodedHook();
         operation.check();
         _encoded = track;
         if (_knownDuration != null) _mediaChange.add(null);
-        await _player.setMediaSession(
-          MediaSession(
-            appName: 'Motif',
-            artwork: MediaSessionArtwork.none,
-            autoApplyPlaylistNavigation: !_applicationNavigation,
-          ),
-        );
         await _player.open(
           Media(
             server.uri.toString(),
@@ -617,7 +629,7 @@ final class MpvAudioEngine
         if (_disposed || (!replace && !identical(track, _controlled))) {
           throw const PcmCancelled();
         }
-        await _preparePlayer();
+        await _preparePlayer(duration: track.duration);
         await _stopEncoded(_takeEncoded());
         operation.check();
         final play = replace || _player.state.playback.playWhenReady;

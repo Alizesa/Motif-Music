@@ -110,22 +110,42 @@ void main() {
   test(
     'application navigation is opt-in and publishes catalog metadata',
     () async {
-      const track = AudioTrack(
+      final cover = Uri.https('y.gtimg.cn', '/album.jpg');
+      final track = AudioTrack(
         uri: 'https://audio.example/song.mp3',
         title: 'Song',
         artist: 'Artist',
         album: 'Album',
+        artwork: cover,
       );
       engine.useApplicationQueueNavigation(true);
       await engine.openQueue([track]);
       expect(player.sessions.single.autoApplyPlaylistNavigation, isFalse);
+      final session = player.sessions.single;
+      expect(session.interruptionPolicy, InterruptionPolicy.pauseAndResume);
+      expect(
+        session.actions,
+        containsAll([
+          MediaAction.play,
+          MediaAction.pause,
+          MediaAction.playPause,
+          MediaAction.previous,
+          MediaAction.next,
+          MediaAction.seek,
+        ]),
+      );
+      expect(session.artwork, MediaSessionArtwork.embedded);
       expect(player.opened.single.extras, {
         'title': 'Song',
         'artist': 'Artist',
         'album': 'Album',
+        'art': cover.toString(),
       });
       engine.useApplicationQueueNavigation(false);
-      await engine.openQueue([track]);
+      await engine.openQueue([
+        const AudioTrack(uri: '/local.flac', title: 'Local'),
+      ]);
+      expect(player.opened.single.extras, {'title': 'Local'});
       expect(player.sessions.last.autoApplyPlaylistNavigation, isTrue);
     },
   );

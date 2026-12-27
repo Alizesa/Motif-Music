@@ -702,6 +702,7 @@ class _WarmEngine extends FakeAudioEngine
     required String title,
     String? artist,
     String? album,
+    Uri? artwork,
     required String identity,
     PcmCancellation? cancellation,
     PcmCancellation? opening,

@@ -13,7 +13,7 @@ class SongArtwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mid = track?.albumMid;
+    final artwork = track?.artwork;
     final placeholder = ColoredBox(
       color: Theme.of(context).colorScheme.surfaceContainerHighest,
       child: Center(child: Icon(Icons.music_note_rounded, size: size * 0.45)),
@@ -22,10 +22,10 @@ class SongArtwork extends StatelessWidget {
       borderRadius: BorderRadius.circular(size > 80 ? 24 : 10),
       child: SizedBox.square(
         dimension: size,
-        child: mid == null
+        child: artwork == null
             ? placeholder
             : Image.network(
-                'https://y.gtimg.cn/music/photo_new/T002R300x300M000$mid.jpg',
+                artwork.toString(),
                 fit: BoxFit.cover,
                 cacheWidth: (size * 2).round().clamp(48, 600),
                 errorBuilder: (_, _, _) => placeholder,

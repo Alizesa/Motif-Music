@@ -41,6 +41,7 @@ class _Engine extends FakeAudioEngine implements ControlledEncodedAudioEngine {
     required String identity,
     String? artist,
     String? album,
+    Uri? artwork,
     PcmCancellation? cancellation,
     PcmCancellation? opening,
   }) => openQueue([

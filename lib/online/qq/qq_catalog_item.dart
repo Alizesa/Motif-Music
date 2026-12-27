@@ -13,6 +13,9 @@ enum QqSearchKind {
 /// A QQ catalog locator. Album and singer MIDs are not song MIDs; a playlist
 /// uses its numeric disstid. Only resolved song rows may enter playback.
 class QqCatalogItem {
+  static Uri albumArtwork(String mid) =>
+      Uri.https('y.gtimg.cn', '/music/photo_new/T002R300x300M000$mid.jpg');
+
   const QqCatalogItem(
     this.kind,
     this.id,
@@ -30,10 +33,7 @@ class QqCatalogItem {
           'y.gtimg.cn',
           '/music/photo_new/T001R300x300M000$id.jpg',
         ),
-        QqSearchKind.album => Uri.https(
-          'y.gtimg.cn',
-          '/music/photo_new/T002R300x300M000$id.jpg',
-        ),
+        QqSearchKind.album => albumArtwork(id),
         _ => null,
       };
 }

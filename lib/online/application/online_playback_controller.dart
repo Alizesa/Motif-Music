@@ -431,6 +431,9 @@ class OnlinePlaybackController extends ChangeNotifier {
               resolved.stream?.effectiveQuality ?? preferences.quality,
           DiagnosticField.seekable: seekable,
         });
+        final artwork = defaultTargetPlatform == TargetPlatform.android
+            ? track.artwork
+            : null;
         if (managed case final stream?) {
           final player = engine;
           stream.owner.check();
@@ -442,6 +445,7 @@ class OnlinePlaybackController extends ChangeNotifier {
               title: track.title,
               artist: track.artists.join('、'),
               album: track.album,
+              artwork: artwork,
               identity: resolved.uri,
               cancellation: stream.owner,
               opening: intent,
@@ -455,6 +459,7 @@ class OnlinePlaybackController extends ChangeNotifier {
                   title: track.title,
                   artist: track.artists.join('、'),
                   album: track.album,
+                  artwork: artwork,
                   identity: resolved.uri,
                   cancellation: stream.owner,
                   opening: intent,
@@ -470,6 +475,7 @@ class OnlinePlaybackController extends ChangeNotifier {
               title: track.title,
               artist: track.artists.join('、'),
               album: track.album,
+              artwork: artwork,
             ),
           ]);
         }

@@ -34,6 +34,9 @@ class QqTrack {
 
   String get identity => 'qq:$songType:$mid';
 
+  Uri? get artwork =>
+      albumMid == null ? null : QqCatalogItem.albumArtwork(albumMid!);
+
   /// Availability hints from the catalog, not proven playback entitlements or
   /// bitrate/sample-rate measurements. Never use these sizes to infer quality.
   final Map<OnlineQuality, int> qualitySizes;
