@@ -397,9 +397,9 @@ void main() {
         preload(backups: ['qq', ids['B']!]),
         throwsA(isA<LxAudioCheckFailure>()),
       );
-      expect(attempts, ['tx/A/128k']);
-      expect(opens, ['A']);
-      expect(catalog.queries, isEmpty);
+      expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+      expect(opens, ['A', 'A']);
+      expect(catalog.queries, [LxPlatform.kw]);
       expect(qq.calls, isEmpty);
     },
   );
@@ -418,16 +418,24 @@ void main() {
   }
 
   test(
-    'a non-tx primary by itself or missing duration does not trigger network',
+    'a non-tx primary can preload by itself while missing duration does not',
     () async {
       expect(await manager.selectPlatform(ids['A']!, LxPlatform.kw), isTrue);
-      expect(await preload(backups: const []), isNull);
+      final stream = (await preload(backups: const []))!;
+      expect(stream.sourceId, ids['A']);
+      expect(stream.requestedQuality, OnlineQuality.standard);
+      stream.input.close();
+      stream.owner.cancel();
+      expect(attempts, ['kw/A/128k']);
+      expect(opens, ['A']);
+      expect(detailCalls, 0);
+      expect(catalog.queries, [LxPlatform.kw]);
       duration = null;
       expect(await preload(), isNull);
-      expect(attempts, isEmpty);
-      expect(opens, isEmpty);
+      expect(attempts, ['kw/A/128k']);
+      expect(opens, ['A']);
       expect(detailCalls, 0);
-      expect(catalog.queries, isEmpty);
+      expect(catalog.queries, [LxPlatform.kw]);
     },
   );
 

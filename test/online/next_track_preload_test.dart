@@ -150,6 +150,7 @@ void main() {
     engine.tick(6, buffered: 16); // Exactly 10 s ahead, nowhere near EOF.
     await _flush();
     expect(source.warmed, [tracks[1]]);
+    expect(source.warmPlatforms, [LxPlatform.tx]);
     expect(playback.currentTrack, tracks[0]);
     expect(engine.openCount, 1);
     final ready = source.lastWarm!;
@@ -691,6 +692,7 @@ class _WarmSource implements LxPreloadSource {
   final String sourceId;
   final played = <QqTrack>[];
   final warmed = <QqTrack>[];
+  final warmPlatforms = <LxPlatform?>[];
   final _lifetime = PcmCancellation();
   PcmCancellation? warmScope;
   ControlledOnlineStream? lastWarm, lastForeground;
@@ -722,8 +724,10 @@ class _WarmSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     required LxPreloadBudget budget,
     DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
   }) async {
     warmed.add(track);
+    warmPlatforms.add(onlyPlatform);
     warmScope = cancellation;
     final result =
         await (warm?.call(track, quality, cancellation) ??

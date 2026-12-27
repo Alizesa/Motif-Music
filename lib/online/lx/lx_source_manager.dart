@@ -442,6 +442,8 @@ final class _ManagedLxSource implements LxPreloadSource {
           'mp3' => DiagnosticMedium.mp3,
           'flac' => DiagnosticMedium.flac,
           'wav' => DiagnosticMedium.wave,
+          'm4a' => DiagnosticMedium.m4a,
+          'aac' => DiagnosticMedium.aac,
           _ => null,
         },
       });
@@ -501,12 +503,13 @@ final class _ManagedLxSource implements LxPreloadSource {
     PcmCancellation cancellation, {
     required LxPreloadBudget budget,
     DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
   }) => _resolvePlayback(
     track,
     quality,
     cancellation,
     trace: trace,
-    onlyPlatform: LxPlatform.tx,
+    onlyPlatform: onlyPlatform,
     preloadBudget: budget,
   );
 
@@ -532,7 +535,8 @@ final class _ManagedLxSource implements LxPreloadSource {
     var handedOff = false;
     try {
       work.check();
-      final useMediaChecks = open == null || onlyPlatform != null;
+      final useMediaChecks =
+          open == null || onlyPlatform != null || preloadBudget != null;
       final input = await address.select(
         track,
         quality,

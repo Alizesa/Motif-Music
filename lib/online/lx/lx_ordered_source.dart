@@ -9,6 +9,7 @@ import '../qq/qq_track.dart';
 import 'lx_music_platform.dart';
 import 'lx_backend_selection.dart';
 import 'lx_audio_check.dart';
+import 'lx_preload_budget.dart';
 import 'lx_request_error.dart';
 
 const lxOrderedSourceId = 'lx:ordered';
@@ -44,7 +45,17 @@ abstract interface class OrderedLxSource
 /// Only managed LX sources can lease verified, cancellable audio to the
 /// speculative slot. A warm candidate never searches other platforms.
 abstract interface class LxPreloadSource
-    implements OrderedLxSource, PreloadPlaybackSource {}
+    implements OrderedLxSource, PreloadPlaybackSource {
+  @override
+  Future<ControlledOnlineStream> preload(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    required LxPreloadBudget budget,
+    DiagnosticTrace? trace,
+    LxPlatform? onlyPlatform,
+  });
+}
 
 /// Keep QQ and other explicitly selected providers in position. Within each
 /// uninterrupted run of scripts, exhaust the original platform before matching

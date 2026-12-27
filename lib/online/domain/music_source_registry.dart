@@ -247,7 +247,7 @@ class MusicSourceRegistry {
     ];
   }
 
-  Iterable<PreloadPlaybackSource> _preloadCandidates(
+  Iterable<(PreloadPlaybackSource, LxPlatform?)> _preloadCandidates(
     String preferred,
     List<String>? fallbackOrder,
     List<String> scriptOrder,
@@ -257,8 +257,8 @@ class MusicSourceRegistry {
         ? preferred == lxOrderedSourceId
         : fallbackOrder.isNotEmpty;
     if (ordered) {
-      // Only a prefix of the real order may be prepared. Do not jump over
-      // a provider without safe preload support or a cross-platform match.
+      // Only a prefix of the real order may be prepared. Do not jump over a
+      // provider without safe preload support.
       final selected = _orderedPlaybackSources(
         preferred,
         fallbackOrder,
@@ -269,11 +269,15 @@ class MusicSourceRegistry {
         quality,
       )) {
         if (source is! PreloadPlaybackSource) return;
-        if (!(source is LxPreloadSource && platform == LxPlatform.tx) &&
-            !(platform == null && identical(source, _builtIn.first.resolver))) {
-          return;
+        if (source is LxPreloadSource) {
+          if (platform == null) return;
+          yield (source, platform);
+          continue;
         }
-        yield source;
+        if (platform == null && identical(source, _builtIn.first.resolver)) {
+          yield (source, null);
+        }
+        return;
       }
       return;
     }
@@ -283,11 +287,13 @@ class MusicSourceRegistry {
     final source = id == 'qq'
         ? _builtIn.first.resolver
         : _managed[id]?.resolver;
-    if (source is PreloadPlaybackSource &&
-        (id == 'qq' ||
-            (source is LxPreloadSource &&
-                source.supports(LxPlatform.tx, quality)))) {
-      yield source;
+    if (id == 'qq' && source is PreloadPlaybackSource) {
+      yield (source, null);
+    } else if (source is LxPreloadSource) {
+      final platform = LxPlatform.values
+          .where((platform) => source.supports(platform, quality))
+          .firstOrNull;
+      if (platform != null) yield (source, platform);
     }
   }
 
@@ -304,7 +310,7 @@ class MusicSourceRegistry {
   }) async {
     _checkActive(null);
     cancellation.check();
-    if ((track.durationMs ?? 0) <= 0 || (track.mediaMid?.isEmpty ?? true)) {
+    if ((track.durationMs ?? 0) <= 0) {
       return null;
     }
     final scriptTier = track.scriptTier(quality);
@@ -322,9 +328,13 @@ class MusicSourceRegistry {
     if (!await mayUseOnline()) return null;
     final budget = LxPreloadBudget();
     OnlineException? failure;
-    for (final source in selected) {
-      final script = source.sourceId != 'qq';
+    for (final (source, platform) in selected) {
+      final script = source is LxPreloadSource;
       if (script && _needsQualityDetail(track, quality)) break;
+      if (identical(source, _builtIn.first.resolver) &&
+          (track.mediaMid?.isEmpty ?? true)) {
+        break;
+      }
       final tier = script ? scriptTier : quality;
       _checkActive(null);
       cancellation.check();
@@ -338,7 +348,7 @@ class MusicSourceRegistry {
           trace,
           source.sourceId,
           tier,
-          source is LxPreloadSource ? LxPlatform.tx : null,
+          platform,
         );
       }
       trace?.record(
@@ -348,13 +358,22 @@ class MusicSourceRegistry {
       ControlledOnlineStream? stream;
       var accepted = false;
       try {
-        stream = await source.preload(
-          track,
-          tier,
-          cancellation,
-          budget: budget,
-          trace: trace,
-        );
+        stream = source is LxPreloadSource
+            ? await source.preload(
+                track,
+                tier,
+                cancellation,
+                budget: budget,
+                trace: trace,
+                onlyPlatform: platform,
+              )
+            : await source.preload(
+                track,
+                tier,
+                cancellation,
+                budget: budget,
+                trace: trace,
+              );
         _checkActive(null);
         cancellation.check();
         if (revision != _changes.value ||
