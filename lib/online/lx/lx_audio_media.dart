@@ -239,7 +239,10 @@ Future<ControlledAudioInput> openLxAudio(
       final fallback = envelope.tag == null
           ? null
           : _Mp4RangeSource(
-              transport: transport,
+              // Only auxiliary ranges may be joined during a whole-file GET.
+              transport: sequential
+                  ? _SegmentedTransport(transport, inspection)
+                  : transport,
               baseOffset: 0,
               fullSize: envelope.size,
               size: envelope.size,

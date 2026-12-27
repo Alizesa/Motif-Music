@@ -41,6 +41,23 @@ void main() {
     );
   }
 
+  test('large ADTS with a broken tail never commits to the destination', () async {
+    final bytes = aacFixture(frames: 1600, payloadBytes: 365);
+    bytes[bytes.length - 372] = 0;
+    final transport = EncodedFixtureTransport(bytes);
+    await expectLater(
+      downloadLxAudio(
+        transport,
+        PcmCancellation(),
+        (_) async => fail('Unexpected write'),
+        (_) => fail('Unexpected size'),
+        check: const LxAudioCheck(37152, downloadQuality: OnlineQuality.standard),
+      ),
+      throwsA(isA<FixtureMediaException>()),
+    );
+    expect(transport.readers.single.closed, isTrue);
+  });
+
   test('Hi-Res rejects ADTS before reporting a size or writing', () async {
     await expectLater(
       downloadLxAudio(

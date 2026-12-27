@@ -153,7 +153,7 @@ Future<_AdtsProbeResult> _probeAdts(
     final samples = frames.fold<int>(0, (sum, frame) => sum + frame.samples);
     return verified(prefix.takeBytes(), samples * 1000 / first.rate);
   }
-  if (sequential) {
+  if (sequential && dataOffset + audioBytes > 512 * 1024) {
     return (
       prefix: prefix.takeBytes(),
       duration: null,

@@ -6,11 +6,16 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
+import 'package:motif/online/lx/lx_download.dart';
 
 import '../support/lx_encoded_fixture.dart';
 
 class _Wire implements FixtureRangeTransport {
-  final bytes = mp3Fixture(id3: false, timing: true);
+  _Wire({Uint8List? download})
+    : bytes = download ?? mp3Fixture(id3: false, timing: true),
+      downloading = download != null;
+  final Uint8List bytes;
+  final bool downloading;
   final opens = <(int, String?)>[];
   final reads = <EncodedFixtureRead>[];
   String? change;
@@ -21,7 +26,20 @@ class _Wire implements FixtureRangeTransport {
     PcmCancellation work,
   ) async {
     opens.add((start, tag));
-    final end = (start + 65536).clamp(0, bytes.length);
+    if (downloading && tag == null) {
+      final body = EncodedFixtureRead(bytes, 0);
+      reads.add(body);
+      return FixtureRangeResponse(
+        status: 200,
+        headers: {
+          'content-length': ['${bytes.length}'],
+          'etag': ['"file"'],
+          'content-type': ['audio/mp4'],
+        },
+        body: body,
+      );
+    }
+    final end = (start + (downloading ? 16384 : 65536)).clamp(0, bytes.length);
     final later = start > 0;
     final body = EncodedFixtureRead(
       Uint8List.sublistView(bytes, start, end),
@@ -37,7 +55,7 @@ class _Wire implements FixtureRangeTransport {
         ],
         'etag': [later && change == 'etag' ? '"new"' : '"file"'],
         'content-type': [
-          later && change == 'type' ? 'audio/flac' : 'audio/mpeg',
+          downloading ? 'audio/mp4' : later && change == 'type' ? 'audio/flac' : 'audio/mpeg',
         ],
       },
       body: body,
@@ -46,6 +64,23 @@ class _Wire implements FixtureRangeTransport {
 }
 
 void main() {
+  test('trailing moov download accepts capped auxiliary ranges only', () async {
+    final bytes = m4aFixture(frames: 64, sampleSize: 510, moovAtEnd: true);
+    final wire = _Wire(download: bytes);
+    final saved = BytesBuilder();
+    final format = await downloadLxAudio(
+      wire,
+      PcmCancellation(),
+      (chunk) async => saved.add(chunk),
+      (size) => expect(size, bytes.length),
+      check: const LxAudioCheck(1486),
+    );
+    expect(format, 'm4a');
+    expect(saved.takeBytes(), bytes);
+    expect(wire.opens, [(0, null), (16384, '"file"'), (32768, '"file"')]);
+    expect(wire.reads.every((reader) => reader.closed), isTrue);
+  });
+
   test('capped 206 continues at adjacent ranges on the same validator, including seek', () async {
     final wire = _Wire();
     final input = await openLxAudio(

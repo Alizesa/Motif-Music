@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import '../../audio/controlled_encoded.dart';
@@ -25,6 +26,8 @@ Future<String> downloadLxAudio(
     holdProbe: check != null,
   );
   ControlledAudioInput? checked;
+  Directory? scratch;
+  RandomAccessFile? staged;
   final release = cancellation.listen(() => tap.body?.close());
   try {
     checked = await openLxAudio(
@@ -40,9 +43,21 @@ Future<String> downloadLxAudio(
     if (total <= 0 || total > 512 * 1024 * 1024) {
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
-    onTotal(total);
     final body = tap.body!;
     final proof = CompletionCheckedAudio.start(checked);
+    // A large ADTS file needs the very last frame to prove its tier. Keep
+    // both destination callbacks untouched so a backup can still take over.
+    if (extension == 'aac' && proof != null) {
+      scratch = await Directory.systemTemp.createTemp('motif-adts-');
+      cancellation.check();
+      final file = File.fromUri(scratch.uri.resolve('audio'));
+      final output = staged = await file.open(mode: FileMode.write);
+      body.write = (bytes) async {
+        await output.writeFrom(bytes);
+      };
+    } else {
+      onTotal(total);
+    }
     await body.flushProbe(proof);
     while (body.count < total) {
       cancellation.check();
@@ -58,6 +73,21 @@ Future<String> downloadLxAudio(
       throw const FixtureMediaException(FixtureMediaFailure.range);
     }
     proof?.close();
+    if (staged != null) {
+      await staged.setPosition(0);
+      cancellation.check();
+      onTotal(total);
+      var remaining = total;
+      while (remaining > 0) {
+        cancellation.check();
+        final bytes = await staged.read(remaining.clamp(1, 32768));
+        cancellation.check();
+        if (bytes.isEmpty) throw const FileSystemException('Short AAC read');
+        await write(bytes);
+        remaining -= bytes.length;
+      }
+      cancellation.check();
+    }
     return extension;
   } finally {
     checked?.close();
@@ -67,6 +97,15 @@ Future<String> downloadLxAudio(
     // Reads may be abandoned promptly, but aborting a temporary file must not
     // race the already-issued destination write (e.g. a RandomAccessFile).
     await body?.drainWrite();
+    try {
+      await staged?.close();
+    } finally {
+      try {
+        await scratch?.delete(recursive: true);
+      } on FileSystemException {
+        // A cleanup failure must not mask the validation result.
+      }
+    }
   }
 }
 
@@ -186,7 +225,7 @@ final class _DownloadBody implements ControlledPcmRead {
   }
 
   final ControlledPcmRead inner;
-  final DownloadWrite write;
+  DownloadWrite write;
   final PcmCancellation cancellation;
   int count = 0;
   Future<void>? _writing;

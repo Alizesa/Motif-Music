@@ -993,6 +993,19 @@ void main() {
       expect(opens, ['A']);
     },
   );
+  for (final frames in [518, 1600]) {
+    test('wrong ADTS tier falls back before publishing $frames frames', () async {
+      duration = (frames * 1024 * 1000 / 44100).round();
+      media['A'] = aacFixture(frames: frames, payloadBytes: 365);
+      media['B'] = aacFixture(frames: frames, payloadBytes: 920);
+      expect(await download(quality: OnlineQuality.high), 'aac');
+      expect(attempts, ['tx/A/320k', 'tx/B/320k']);
+      expect(opens, ['A', 'B']);
+      expect(totals, [media['B']!.length]);
+      expect(saved.takeBytes(), media['B']);
+    });
+  }
+
   test('an ADTS candidate leaves the lossless download open for FLAC', () async {
     media['A'] = aacFixture();
     media['B'] = flacFixture();
