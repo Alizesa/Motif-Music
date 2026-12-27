@@ -229,7 +229,14 @@ void main() {
             cancellation: owner,
           );
           await decoded.timeout(const Duration(seconds: 8));
-          await duration.timeout(const Duration(seconds: 8));
+          final reported = await duration.timeout(const Duration(seconds: 8));
+          if (format == ControlledAudioFormat.aac) {
+            final measured = Duration(
+              microseconds: (518 * 1024 * 1000000 / 44100).round(),
+            );
+            expect(reported, measured);
+            expect(engine.playbackBuffer.duration, measured);
+          }
           expect(
             await player.getRawProperty('audio-codec-name'),
             startsWith(expectedCodec),

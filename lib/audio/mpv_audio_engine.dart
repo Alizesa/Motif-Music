@@ -180,6 +180,9 @@ final class MpvAudioEngine
   @override
   Stream<bool> get playWhenReady => _player.stream.playWhenReady;
 
+  Duration? get _knownDuration =>
+      _controlled?.duration ?? VerifiedAudioDuration.of(_encoded?.input);
+
   @override
   PlaybackBuffer get playbackBuffer {
     final state = _player.state;
@@ -187,7 +190,7 @@ final class MpvAudioEngine
       playing: state.playback.playing,
       waiting: state.network.buffering || state.network.pausedForCache,
       bufferedThrough: state.network.buffer,
-      duration: _controlled?.duration ?? state.playback.duration,
+      duration: _knownDuration ?? state.playback.duration,
     );
   }
 
@@ -209,7 +212,7 @@ final class MpvAudioEngine
 
   late final _duration = _withControlled(
     _player.stream.duration,
-    (value) => _controlled?.duration ?? value,
+    (value) => _knownDuration ?? value,
   );
   @override
   Stream<Duration> get duration => _duration;
@@ -454,6 +457,7 @@ final class MpvAudioEngine
         await _ensureEncodedHook();
         operation.check();
         _encoded = track;
+        if (_knownDuration != null) _mediaChange.add(null);
         await _player.setMediaSession(
           MediaSession(
             appName: 'Motif',

@@ -37,6 +37,13 @@ abstract interface class ControlledEncodedInput
   Future<ControlledPcmRead> openAt(int offset, PcmCancellation cancellation);
 }
 
+/// A checked timeline can supersede the decoder's bitrate-based estimate.
+abstract interface class VerifiedAudioDuration {
+  Duration? get verifiedDuration;
+  static Duration? of(Object? input) =>
+      input is VerifiedAudioDuration ? input.verifiedDuration : null;
+}
+
 /// Optional format-specific proof for a consumer that has received the entire
 /// representation. Feed in order and close before publishing a complete file.
 abstract interface class CompletionCheckedAudio {

@@ -98,6 +98,7 @@ Future<void> _finishAdtsFrame(
 
 typedef _AdtsProbeResult = ({
   Uint8List prefix,
+  Duration? duration,
   Sink<Uint8List> Function()? completion,
 });
 
@@ -136,22 +137,28 @@ Future<_AdtsProbeResult> _probeAdts(
       check?.downloadQuality == OnlineQuality.hiRes) {
     throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongQuality);
   }
-  if (consumed == audioBytes) {
-    if (check != null) {
-      final samples = frames.fold<int>(0, (sum, frame) => sum + frame.samples);
-      final ms = samples * 1000 / first.rate;
-      check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
-    }
-    return (prefix: prefix.takeBytes(), completion: null);
+  if (check == null) {
+    return (prefix: prefix.takeBytes(), duration: null, completion: null);
   }
-  if (sequential && check != null) {
+  _AdtsProbeResult verified(Uint8List bytes, double ms) {
+    check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
     return (
-      prefix: prefix.takeBytes(),
-      completion: () => _AdtsCompletion(check, dataOffset),
+      prefix: bytes,
+      duration: Duration(microseconds: (ms * 1000).round()),
+      completion: null,
     );
   }
-  if (check == null) {
-    return (prefix: prefix.takeBytes(), completion: null);
+
+  if (consumed == audioBytes) {
+    final samples = frames.fold<int>(0, (sum, frame) => sum + frame.samples);
+    return verified(prefix.takeBytes(), samples * 1000 / first.rate);
+  }
+  if (sequential) {
+    return (
+      prefix: prefix.takeBytes(),
+      duration: null,
+      completion: () => _AdtsCompletion(check, dataOffset),
+    );
   }
   final head = prefix.takeBytes();
   final remaining = audioBytes - head.length;
@@ -173,8 +180,7 @@ Future<_AdtsProbeResult> _probeAdts(
     await probe.readInto(all, head.length, remaining);
     final scan = _scanAdts(all, first);
     final ms = scan.samples * 1000 / first.rate;
-    check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
-    return (prefix: all, completion: null);
+    return verified(all, ms);
   }
 
   final reference = frames[1];
@@ -215,8 +221,7 @@ Future<_AdtsProbeResult> _probeAdts(
     return scanAll();
   }
   probe.inspection?.declaredFrames = afterCount + 1;
-  check.verify('aac', ms, bitRate: audioBytes * 8000 / ms);
-  return (prefix: head, completion: null);
+  return verified(head, ms);
 }
 
 ({int frames, int samples}) _scanAdts(Uint8List bytes, _AdtsFrame first) {

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_audio_lease.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
@@ -144,6 +145,11 @@ void main() {
         as ControlledEncodedInput;
     expect(transport.readers.single.offset, bytes.length);
     final reader = await input.openAt(0, PcmCancellation());
+    final leased = bindControlledAudioLease(input, () {});
+    expect(
+      VerifiedAudioDuration.of(leased),
+      Duration(microseconds: (1600 * 1024 * 1000000 / 44100).round()),
+    );
     expect(await reader.read(pair.length), pair);
     reader.close();
     input.close();

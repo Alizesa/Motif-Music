@@ -36,10 +36,15 @@ final class _OwnedPcmInput implements ControlledPcmInput {
 }
 
 final class _OwnedEncodedInput
-    implements ControlledEncodedInput, CompletionCheckedAudio {
+    implements
+        ControlledEncodedInput,
+        CompletionCheckedAudio,
+        VerifiedAudioDuration {
   _OwnedEncodedInput(this.input, this.release);
   final ControlledEncodedInput input;
   final void Function() release;
+  @override
+  Duration? get verifiedDuration => VerifiedAudioDuration.of(input);
   @override
   ControlledAudioFormat get format => input.format;
   @override

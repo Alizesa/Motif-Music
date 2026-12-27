@@ -186,7 +186,8 @@ final class PreloadDiskCache extends ChangeNotifier {
 /// A bounded tee of the *same validated representation*: a consumer can play
 /// the stored prefix while the last write drains, then continue on the original
 /// cursor. Only a complete representation permits local seeking.
-final class CachedPreloadInput implements ControlledEncodedInput {
+final class CachedPreloadInput
+    implements ControlledEncodedInput, VerifiedAudioDuration {
   CachedPreloadInput._(this._cache, this._source, this._owner, this._budget);
 
   final PreloadDiskCache _cache;
@@ -212,6 +213,8 @@ final class CachedPreloadInput implements ControlledEncodedInput {
   bool get complete => _written == size && !_readFailed;
   @override
   int get size => _source.size;
+  @override
+  Duration? get verifiedDuration => VerifiedAudioDuration.of(_source);
   @override
   ControlledAudioFormat get format => _source.format;
   @override

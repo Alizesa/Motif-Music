@@ -56,6 +56,7 @@ Future<ControlledAudioInput> openLxAudio(
     final magic = await _audioMagic(probe);
     inspection?.observeSignature(magic);
     inspection?.audioOffset = probe.offset - magic.length;
+    Duration? verifiedDuration;
     Sink<Uint8List> Function()? completion;
     if (_text(magic) == 'RIFF') {
       inspection?.stage = LxMediaProbeStage.waveHeader;
@@ -112,6 +113,7 @@ Future<ControlledAudioInput> openLxAudio(
       );
       header = Uint8List(0);
       audio = adts.prefix;
+      verifiedDuration = adts.duration;
       completion = adts.completion;
     } else if (_text(magic) == 'fLaC') {
       inspection?.stage = LxMediaProbeStage.flacMetadata;
@@ -299,6 +301,7 @@ Future<ControlledAudioInput> openLxAudio(
       header,
       envelope.tag,
       complete || seekable,
+      verifiedDuration,
       completion,
       complete
           ? null
@@ -696,7 +699,10 @@ bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
 }
 
 final class _EncodedAudio
-    implements ControlledEncodedInput, CompletionCheckedAudio {
+    implements
+        ControlledEncodedInput,
+        CompletionCheckedAudio,
+        VerifiedAudioDuration {
   _EncodedAudio(
     this._transport,
     this.format,
@@ -705,6 +711,7 @@ final class _EncodedAudio
     this._header,
     this._tag,
     this.seekable,
+    this.verifiedDuration,
     this._completion,
     this._initial,
     this._complete,
@@ -712,6 +719,8 @@ final class _EncodedAudio
   final FixtureRangeTransport _transport;
   @override
   final ControlledAudioFormat format;
+  @override
+  final Duration? verifiedDuration;
   final Sink<Uint8List> Function()? _completion;
   @override
   Sink<Uint8List>? checkCompleteBytes() => _completion?.call();
