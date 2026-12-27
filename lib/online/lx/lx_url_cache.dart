@@ -9,13 +9,7 @@ typedef _Failure = ({Duration until, OnlineException error});
 /// Shared by the scripts in one store. Only verified playback addresses
 /// survive a restart. Cooldowns use elapsed time and never go to disk.
 final class LxUrlCache {
-  LxUrlCache({
-    required Future<String?> Function() read,
-    required Future<void> Function(String) write,
-    Duration Function()? elapsed,
-  }) : _read = read,
-       _write = write,
-       _elapsed = elapsed;
+  LxUrlCache({required this._read, required this._write, this._elapsed});
 
   final Future<String?> Function() _read;
   final Future<void> Function(String) _write;
