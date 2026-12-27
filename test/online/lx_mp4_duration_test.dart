@@ -27,6 +27,32 @@ void main() {
     check: LxAudioCheck(expectedMs, downloadQuality: quality),
   );
 
+  test('dfLa reads STREAMINFO after the metadata block header', () async {
+    for (final depth in [16, 24]) {
+      final flac = flacFixture(metadata: false, depth: depth);
+      final bytes = m4aFixture(
+        flacConfig: [0, 0, 0, 0, ...flac.sublist(4, 42)],
+      );
+      final tier = depth == 16 ? OnlineQuality.lossless : OnlineQuality.hiRes;
+      expect(await download(bytes, 12000, quality: tier), 'm4a');
+    }
+  });
+
+  test('dfLa rejects invalid STREAMINFO type, length or truncation', () async {
+    final info = flacFixture().sublist(8, 42);
+    for (final block in [
+      [1, 0, 0, 34, ...info],
+      [0, 0, 0, 33, ...info],
+      [0, 0, 0, 34, ...info.take(33)],
+    ]) {
+      final bytes = m4aFixture(flacConfig: [0, 0, 0, 0, ...block]);
+      await expectLater(
+        download(bytes, 12000, quality: OnlineQuality.lossless, reject: true),
+        throwsA(isA<LxAudioCheckFailure>()),
+      );
+    }
+  });
+
   test('stco chunks must fit entirely in an mdat payload', () async {
     for (final delta in [-1, 1, 1000000]) {
       final bytes = m4aFixture(lastOffsetDelta: delta);

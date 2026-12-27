@@ -635,10 +635,15 @@ Future<({int depth, int rate})?> _mp4FlacConfig(
   while (position < entry.end) {
     final child = await _mp4Box(source, position, entry.end, state);
     if (child.type == _mp4Dfla) {
-      if (child.end - child.data < 38) return null;
-      final config = await source.readAt(child.data, 38);
-      if (_be32(config, 0) != 0) return null;
-      final integrity = LxFlacIntegrity(Uint8List.sublistView(config, 4, 38));
+      // FullBox version/flags, then the FLAC block header and STREAMINFO.
+      if (child.end - child.data < 42) return null;
+      final config = await source.readAt(child.data, 42);
+      if (_be32(config, 0) != 0 ||
+          (config[4] & 0x7f) != 0 ||
+          _size24(config, 5) != 34) {
+        return null;
+      }
+      final integrity = LxFlacIntegrity(Uint8List.sublistView(config, 8, 42));
       if (!integrity.validStreamInfo) return null;
       return (depth: integrity.depth, rate: integrity.rate);
     }

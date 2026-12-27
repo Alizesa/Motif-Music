@@ -125,6 +125,7 @@ Uint8List m4aFixture({
   List<int>? sampleSizes,
   List<int>? chunkSamples,
   int lastOffsetDelta = 0,
+  List<int>? flacConfig,
 }) {
   assert(sampleSize >= 4);
   final durationTs = frames * 1024;
@@ -166,11 +167,11 @@ Uint8List m4aFixture({
       'esds',
       _hexBytes('00000000031600010004114015000000000000000000000005021208'),
     );
-    final mp4a = _mp4Box('mp4a', [
+    final entry = _mp4Box(flacConfig == null ? 'mp4a' : 'fLaC', [
       ..._hexBytes('000000000000000100000000000000000001001000000000ac440000'),
-      ...esds,
+      if (flacConfig == null) ...esds else ..._mp4Box('dfLa', flacConfig),
     ]);
-    final stsd = _mp4Box('stsd', [0, 0, 0, 0, 0, 0, 0, 1, ...mp4a]);
+    final stsd = _mp4Box('stsd', [0, 0, 0, 0, 0, 0, 0, 1, ...entry]);
     final stts = _mp4Box('stts', [
       0,
       0,
