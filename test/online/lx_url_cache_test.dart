@@ -87,6 +87,44 @@ void main() {
     },
   );
 
+  test(
+    'success clears only matching URL, tier and duration failures',
+    () async {
+      final cache = restart();
+      const scope = ('qq:0:song', 1, 'one', 12000);
+      const other = ('qq:0:other', 2, 'two', 12000);
+      await cache.lookup(key, quality);
+      await cache.accept(key, url, quality, durationScope: scope);
+      cache.fail('global', failure, url);
+      cache.fail('standard', failure, url, quality);
+      cache.fail('high', failure, url, OnlineQuality.high);
+      await cache.rejectDuration('song', url, scope, failure);
+      await cache.rejectDuration('other', url, other, failure);
+      expect(
+        () => cache.candidate('alias', url, quality),
+        throwsA(same(failure)),
+      );
+      await cache.accept(key, url, quality, durationScope: scope);
+      for (final source in [key, 'global', 'standard', 'song', 'alias']) {
+        await cache.lookup(source, quality);
+        cache.candidate(source, url, quality, durationScope: scope);
+      }
+      await expectLater(
+        cache.lookup('high', OnlineQuality.high),
+        throwsA(same(failure)),
+      );
+      await expectLater(cache.lookup('other', quality), throwsA(same(failure)));
+      expect(
+        () => cache.candidate('new', url, OnlineQuality.high),
+        throwsA(same(failure)),
+      );
+      expect(
+        () => cache.candidate('new', url, quality, durationScope: other),
+        throwsA(same(failure)),
+      );
+    },
+  );
+
   test('linked failures expire together after 30 seconds', () async {
     final cache = restart();
     cache.candidate('first', url, quality);

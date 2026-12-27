@@ -254,7 +254,7 @@ final class LxAddressResolver {
           );
           deadline.cancel();
           if (cache != null && !scope.cancelled) {
-            await cache.accept(key, uri, actual);
+            await cache.accept(key, uri, actual, durationScope: durationScope);
           }
           return result;
         } on OnlineException catch (error) {

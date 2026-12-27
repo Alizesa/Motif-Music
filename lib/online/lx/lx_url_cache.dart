@@ -7,7 +7,15 @@ import 'lx_http_connection.dart' show checkedLxUrl;
 /// Original track identity, song ID, media ID and expected duration in ms.
 typedef LxDurationScope = (String, int?, String?, int?);
 
-typedef _Failure = ({Duration until, OnlineException error});
+final class _Failure {
+  _Failure(Duration now, this.error, {this.url, this.quality, this.scope})
+    : until = now + const Duration(seconds: 30);
+  final Duration until;
+  final OnlineException error;
+  final Uri? url;
+  final OnlineQuality? quality;
+  final LxDurationScope? scope;
+}
 
 /// Shared by the scripts in one store. Only verified playback addresses
 /// survive a restart. Cooldowns use elapsed time and never go to disk.
@@ -107,7 +115,7 @@ final class LxUrlCache {
     LxDurationScope scope,
     OnlineException error,
   ) async {
-    final failure = (until: _now + const Duration(seconds: 30), error: error);
+    final failure = _Failure(_now, error, url: url, scope: scope);
     _remember(_failedSources, key, failure);
     _remember(_failedDurations, (url, scope), failure);
     if (_entries[key]?.url == url) {
@@ -122,7 +130,7 @@ final class LxUrlCache {
     Uri? url,
     OnlineQuality? onlyQuality,
   ]) {
-    final failure = (until: _now + const Duration(seconds: 30), error: error);
+    final failure = _Failure(_now, error, url: url, quality: onlyQuality);
     _remember(_failedSources, key, failure);
     if (url == null) return;
     _remember(_failedUrls, (url, onlyQuality), failure);
@@ -144,8 +152,25 @@ final class LxUrlCache {
     if (count != _entries.length) await _save();
   }
 
-  Future<void> accept(String key, Uri url, OnlineQuality quality) async {
-    _failedSources.remove(key);
+  Future<void> accept(
+    String key,
+    Uri url,
+    OnlineQuality quality, {
+    LxDurationScope? durationScope,
+  }) async {
+    // An in-flight validation can succeed after a peer recorded a failure.
+    // Clear matching aliases even when the persisted row is unchanged.
+    _failedUrls.remove((url, null));
+    _failedUrls.remove((url, quality));
+    if (durationScope != null) _failedDurations.remove((url, durationScope));
+    _failedSources.removeWhere(
+      (source, failure) =>
+          source == key ||
+          (failure.url == url &&
+              (failure.quality == null || failure.quality == quality) &&
+              (failure.scope == null || failure.scope == durationScope)),
+    );
+    _remember(_sourceUrls, key, (url, quality));
     final entry = (url: url, actualQuality: quality.name);
     if (_entries[key] == entry) return;
     _remember(_entries, key, entry);
