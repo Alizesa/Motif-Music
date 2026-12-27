@@ -315,6 +315,54 @@ void main() {
     expect(opens, ['A', 'A', 'B']);
   });
 
+  for (final code in [404, 410]) {
+    for (final ordered in [true, false]) {
+      test('refresh cached $code before fallback (ordered $ordered)', () async {
+        Future<void> open() async {
+          final stream = ordered
+              ? await play()
+              : await playOne(fallback: ids['B']) as ControlledOnlineStream;
+          expect(stream.sourceId, ids['A']);
+          stream.input.close();
+        }
+
+        await open();
+        status['A'] = code;
+        addresses['tx/A'] = 'C';
+        await open();
+        await open();
+        expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+        expect(opens, ['A', 'A', 'C', 'C']);
+      });
+    }
+  }
+
+  test('preload does not refresh an expired candidate', () async {
+    (await play()).input.close();
+    status['A'] = 404;
+    final stream = (await preload())!;
+    expect(stream.sourceId, ids['B']);
+    stream.input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k']);
+    expect(opens, ['A', 'A', 'B']);
+  });
+
+  test('two expired cached sources share one foreground refresh', () async {
+    for (final name in ['A', 'B']) {
+      expect(await manager.selectPlatform(ids[name]!, LxPlatform.tx), isTrue);
+      order = [ids[name]!];
+      (await play()).input.close();
+    }
+    order = [ids['A']!, ids['B']!, ids['C']!];
+    status['A'] = 404;
+    status['B'] = 410;
+    final stream = await play();
+    expect(stream.sourceId, ids['C']);
+    stream.input.close();
+    expect(attempts, ['tx/A/128k', 'tx/B/128k', 'tx/A/128k', 'tx/C/128k']);
+    expect(opens, ['A', 'B', 'A', 'B', 'C']);
+  });
+
   test('an expired cached address cools its source and identical URLs', () async {
     (await play()).input.close();
     status['A'] = 410;
@@ -324,7 +372,7 @@ void main() {
     next.input.close();
     expect(next.sourceId, ids['C']);
     (await play()).input.close();
-    expect(attempts, ['tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
+    expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
     expect(opens, ['A', 'A', 'C', 'C']);
   });
 

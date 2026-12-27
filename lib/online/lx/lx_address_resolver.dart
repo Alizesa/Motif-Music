@@ -305,8 +305,8 @@ final class LxAddressResolver {
                 }
                 scope.check();
               }
-              // Keep the failed URL cooled. A single source may ask its script
-              // for a different address under the original selection deadline.
+              // One refresh across the foreground order, within the original
+              // deadline. Fresh URLs, downloads and preloads never retry.
               if (cached != null &&
                   cache?.superseded(key, uri) != true &&
                   error is LxExpiredMediaAddress &&

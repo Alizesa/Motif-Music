@@ -428,7 +428,7 @@ class MusicSourceRegistry {
       await ensureSources();
       _checkActive(checkActive);
     }
-    late final LxBackendSelection backends;
+    final backends = LxBackendSelection();
     var scriptTrack = track;
     var needsDetail = _needsQualityDetail(track, quality);
     var legacyTier = needsDetail ? quality : track.scriptTier(quality);
@@ -497,7 +497,6 @@ class MusicSourceRegistry {
       if (!contains(preferredSourceId)) {
         throw const OnlineException(OnlineErrorKind.unavailable);
       }
-      backends = LxBackendSelection();
       return play(preferredSourceId, cancellation);
     }
     if (fallbackOrder != null || preferredSourceId == lxOrderedSourceId) {
@@ -506,7 +505,6 @@ class MusicSourceRegistry {
         fallbackOrder,
         scriptOrder,
       );
-      backends = LxBackendSelection(allowCachedRefresh: selected.length == 1);
       return trySourceOrder(
         sources: selected,
         quality: quality,
@@ -519,12 +517,6 @@ class MusicSourceRegistry {
       );
     }
     final primary = effectivePrimary(preferredSourceId);
-    backends = LxBackendSelection(
-      allowCachedRefresh:
-          fallbackSourceId == null ||
-          fallbackSourceId == primary ||
-          !contains(fallbackSourceId),
-    );
     try {
       return await play(primary, cancellation);
     } on OnlineException catch (e) {

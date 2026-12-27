@@ -369,9 +369,8 @@ void _requireMediaStatus(int status, {required bool checked}) {
   if (status == 429) {
     throw const OnlineException(OnlineErrorKind.rateLimited);
   }
-  if (checked && status == 410) throw const LxExpiredMediaAddress();
-  if (checked && status == 404) {
-    throw const OnlineException(OnlineErrorKind.unavailable);
+  if (checked && (status == 404 || status == 410)) {
+    throw const LxExpiredMediaAddress();
   }
   if (checked && status >= 500 && status < 600) {
     throw const OnlineException(OnlineErrorKind.transport);
