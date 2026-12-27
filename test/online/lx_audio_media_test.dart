@@ -122,6 +122,48 @@ void main() {
     }
   });
 
+  test('uniform ADTS probe windows cannot hide shorter VBR frames', () async {
+    // All sampled windows contain 320-byte frames. The file occupies 2500
+    // such frames but actually contains 3000 frames (69.66 s, not 58.05 s).
+    final bytes = (BytesBuilder()
+          ..add(aacFixture(frames: 500, payloadBytes: 313))
+          ..add(aacFixture(frames: 1000, payloadBytes: 153))
+          ..add(aacFixture(frames: 1500, payloadBytes: 313)))
+        .takeBytes();
+    const estimate = LxAudioCheck(58050);
+    final transport = EncodedFixtureTransport(bytes);
+    await expectLater(
+      openLxAudio(transport, PcmCancellation(), check: estimate),
+      throwsA(
+        isA<LxAudioCheckFailure>().having(
+          (e) => e.issue,
+          'issue',
+          LxAudioCheckIssue.wrongDuration,
+        ),
+      ),
+    );
+    expect(transport.readers.single.offset, bytes.length);
+    final input = await openLxAudio(
+      EncodedFixtureTransport(bytes),
+      PcmCancellation(),
+      check: const LxAudioCheck(69660),
+    );
+    expect(
+      VerifiedAudioDuration.of(input),
+      Duration(microseconds: (3000 * 1024 * 1000000 / 44100).round()),
+    );
+    input.close();
+    await expectLater(
+      openLxAudio(
+        EncodedFixtureTransport(bytes),
+        PcmCancellation(),
+        check: estimate,
+        preload: LxPreloadBudget(),
+      ),
+      throwsA(isA<LxPreloadLimit>()),
+    );
+  });
+
   test('variable ADTS frames over 512 KiB are counted only in foreground', () async {
     final pair = (BytesBuilder()
           ..add(aacFixture(frames: 1, payloadBytes: 364))

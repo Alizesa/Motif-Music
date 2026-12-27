@@ -107,8 +107,6 @@ Future<ControlledAudioInput> openLxAudio(
         magic,
         envelope.size - dataOffset,
         dataOffset,
-        transport,
-        sequential || !seekable ? null : envelope.tag,
         check,
         sequential: sequential,
       );

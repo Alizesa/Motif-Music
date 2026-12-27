@@ -107,8 +107,6 @@ Future<_AdtsProbeResult> _probeAdts(
   Uint8List magic,
   int audioBytes,
   int dataOffset,
-  FixtureRangeTransport transport,
-  String? validator,
   LxAudioCheck? check, {
   required bool sequential,
 }) async {
@@ -169,62 +167,18 @@ Future<_AdtsProbeResult> _probeAdts(
           (remaining <= budget.mediaBytesLeft &&
               probe.offset + remaining <= _preloadFirstResponseLimit));
 
-  // A nominally constant AAC bitrate still permits different frame lengths.
-  // Count the original response when range samples cannot prove the duration.
-  Future<_AdtsProbeResult> scanAll() async {
-    if (!canScan) {
-      if (budget != null) throw const LxPreloadLimit();
-      throw _unknownAdts;
-    }
-    final all = Uint8List(audioBytes)..setAll(0, head);
-    await probe.readInto(all, head.length, remaining);
-    final scan = _scanAdts(all, first);
-    final ms = scan.samples * 1000 / first.rate;
-    return verified(all, ms);
-  }
-
-  final reference = frames[1];
-  final afterFirst = audioBytes - first.frameLength;
-  if (validator == null ||
-      (audioBytes <= 512 * 1024 && canScan) ||
-      frames[2].frameLength != reference.frameLength ||
-      afterFirst % reference.frameLength != 0) {
-    return scanAll();
-  }
-  final afterCount = afterFirst ~/ reference.frameLength;
-  if (afterCount < 2) throw _unknownAdts;
-  final samples = first.samples + afterCount * reference.samples;
-  final ms = samples * 1000 / reference.rate;
-  if (!check.durationMatches(ms)) {
-    if (canScan) return scanAll();
-    probe.inspection?.observeMeasurement('aac', ms);
+  // Matching prefix, middle and tail frames cannot prove the sample count
+  // between them. Only publish timing for a fully counted response.
+  if (!canScan) {
+    if (budget != null) throw const LxPreloadLimit();
     throw _unknownAdts;
   }
-  if (!await _adtsSample(
-        probe,
-        transport,
-        validator,
-        dataOffset,
-        audioBytes,
-        reference,
-        terminal: false,
-      ) ||
-      !await _adtsSample(
-        probe,
-        transport,
-        validator,
-        dataOffset,
-        audioBytes,
-        reference,
-        terminal: true,
-      )) {
-    return scanAll();
-  }
-  probe.inspection?.declaredFrames = afterCount + 1;
-  return verified(head, ms);
+  final all = Uint8List(audioBytes)..setAll(0, head);
+  await probe.readInto(all, head.length, remaining);
+  return verified(all, _scanAdts(all, first) * 1000 / first.rate);
 }
 
-({int frames, int samples}) _scanAdts(Uint8List bytes, _AdtsFrame first) {
+int _scanAdts(Uint8List bytes, _AdtsFrame first) {
   var position = 0, frames = 0, samples = 0;
   while (position < bytes.length) {
     final frame = _AdtsFrame.parse(bytes, position);
@@ -239,104 +193,7 @@ Future<_AdtsProbeResult> _probeAdts(
     samples += frame.samples;
   }
   if (frames < 2 || position != bytes.length) throw _formatError;
-  return (frames: frames, samples: samples);
-}
-
-Future<bool> _adtsSample(
-  _Probe probe,
-  FixtureRangeTransport transport,
-  String validator,
-  int dataOffset,
-  int audioBytes,
-  _AdtsFrame reference, {
-  required bool terminal,
-}) async {
-  final window = math.min(8192, audioBytes);
-  final start = terminal ? audioBytes - window : (audioBytes - window) ~/ 2;
-  if (start < 0 || window < 7) return false;
-  final bytes = await _readAdtsRange(
-    probe,
-    transport,
-    validator,
-    dataOffset,
-    audioBytes,
-    start,
-    window,
-  );
-  return _adtsChain(bytes, reference, terminal: terminal);
-}
-
-Future<Uint8List> _readAdtsRange(
-  _Probe probe,
-  FixtureRangeTransport transport,
-  String validator,
-  int dataOffset,
-  int audioBytes,
-  int position,
-  int count,
-) async {
-  final work = probe.cancellation, budget = probe.budget;
-  if (position < 0 ||
-      count <= 0 ||
-      count > 8192 ||
-      position + count > audioBytes ||
-      (budget != null && count > budget.mediaBytesLeft)) {
-    if (budget != null) throw const LxPreloadLimit();
-    throw _unknownAdts;
-  }
-  final scope = PcmCancellation();
-  final detach = work.listen(scope.cancel);
-  final timer = Timer(const Duration(seconds: 3), scope.cancel);
-  FixtureRangeResponse? response;
-  try {
-    response = await scope.until<FixtureRangeResponse>(
-      transport.open(dataOffset + position, validator, scope),
-      discard: (late) => late.body.close(),
-    );
-    _requireMediaStatus(response.status, checked: true);
-    if (response.status != 206) throw _unknownAdts;
-    final envelope = _envelope(response, dataOffset + position);
-    if (envelope.size != dataOffset + audioBytes || envelope.tag != validator) {
-      throw _unknownAdts;
-    }
-    return await _Probe(response.body, scope, budget: budget).read(count);
-  } on PcmCancelled {
-    work.check();
-    throw _unknownAdts;
-  } finally {
-    timer.cancel();
-    detach();
-    response?.body.close();
-    scope.cancel();
-  }
-}
-
-bool _adtsChain(
-  Uint8List data,
-  _AdtsFrame reference, {
-  required bool terminal,
-}) {
-  for (var start = 0; start < 2048 && start + 7 <= data.length; start++) {
-    if (data[start] != 255) continue;
-    var position = start, matched = 0;
-    while (position + 7 <= data.length) {
-      _AdtsFrame frame;
-      try {
-        frame = _AdtsFrame.parse(data, position);
-      } on FixtureMediaException {
-        break;
-      }
-      if (!_adtsSame(reference, frame) ||
-          frame.frameLength != reference.frameLength ||
-          position + frame.frameLength > data.length) {
-        break;
-      }
-      position += frame.frameLength;
-      matched++;
-      if (matched >= 3 && (!terminal || position == data.length)) return true;
-    }
-  }
-  return false;
+  return samples;
 }
 
 final class _AdtsCompletion implements Sink<Uint8List> {
