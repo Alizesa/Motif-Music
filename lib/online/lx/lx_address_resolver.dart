@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
@@ -72,6 +74,7 @@ final class LxAddressResolver {
     onlyPlatform: onlyPlatform,
     requireDuration: requireDuration,
     backends: backends,
+    playback: false,
     accept: (target, _, _) => target,
   );
 
@@ -86,6 +89,7 @@ final class LxAddressResolver {
     bool requireDuration = false,
     required LxBackendSelection backends,
     LxPreloadBudget? preloadBudget,
+    bool playback = true,
     required FutureOr<T> Function(LxAudioTarget, PcmCancellation, LxPlatform)
     accept,
   }) async {
@@ -109,65 +113,81 @@ final class LxAddressResolver {
       }
       final script = await store.read(source);
       scope.check();
+      final cache = playback && preloadBudget == null ? store.urls : null;
       OnlineException? firstFailure;
       OnlineException? mediaFailure;
       for (final platform
           in onlyPlatform == null ? LxPlatform.values : [onlyPlatform]) {
         if (!source.supports(platform, quality)) continue;
         scope.check();
+        final key = cache == null ? '' : _cacheKey(prepared, platform, quality);
         final Uri uri;
+        var requesting = false;
         try {
-          Map<String, Object?>? music;
-          if (platform == LxPlatform.tx) {
-            music = lxQqMusicInfo(prepared);
+          final cached = cache == null
+              ? null
+              : await cache.lookup(key, quality);
+          scope.check();
+          if (cached != null) {
+            backends.check(cached);
+            uri = cached;
           } else {
-            trace?.record(DiagnosticEvent.lxPlatformMatch, {
-              DiagnosticField.platform: platform,
-              DiagnosticField.state: DiagnosticResult.started,
-            });
-            final LxPlatformMatch match;
-            try {
-              match = await catalog.match(platform, prepared, quality, scope);
-            } on OnlineException catch (error) {
+            Map<String, Object?>? music;
+            if (platform == LxPlatform.tx) {
+              music = lxQqMusicInfo(prepared);
+            } else {
               trace?.record(DiagnosticEvent.lxPlatformMatch, {
                 DiagnosticField.platform: platform,
-                DiagnosticField.state: DiagnosticResult.failed,
-                ...diagnosticFailure(error),
+                DiagnosticField.state: DiagnosticResult.started,
               });
-              // An unreadable catalog isn't a script/runtime failure. Skip this
-              // catalog only; cancellation, policy and cooldowns still stop.
-              if (error.kind == OnlineErrorKind.malformedResponse) {
-                continue;
+              final LxPlatformMatch match;
+              try {
+                match = await catalog.match(platform, prepared, quality, scope);
+              } on OnlineException catch (error) {
+                trace?.record(DiagnosticEvent.lxPlatformMatch, {
+                  DiagnosticField.platform: platform,
+                  DiagnosticField.state: DiagnosticResult.failed,
+                  ...diagnosticFailure(error),
+                });
+                // An unreadable catalog isn't a script/runtime failure. Skip this
+                // catalog only; cancellation, policy and cooldowns still stop.
+                if (error.kind == OnlineErrorKind.malformedResponse) {
+                  continue;
+                }
+                rethrow;
               }
-              rethrow;
+              scope.check();
+              music = match.music;
+              trace?.record(DiagnosticEvent.lxPlatformMatch, {
+                DiagnosticField.platform: platform,
+                DiagnosticField.reason: match.reason,
+                DiagnosticField.cached: match.cached,
+                DiagnosticField.state:
+                    match.reason == LxMatchReason.insufficientMetadata
+                    ? DiagnosticResult.skipped
+                    : music == null
+                    ? DiagnosticResult.mismatched
+                    : DiagnosticResult.succeeded,
+              });
+              if (music == null) continue;
             }
-            scope.check();
-            music = match.music;
-            trace?.record(DiagnosticEvent.lxPlatformMatch, {
-              DiagnosticField.platform: platform,
-              DiagnosticField.reason: match.reason,
-              DiagnosticField.cached: match.cached,
-              DiagnosticField.state:
-                  match.reason == LxMatchReason.insufficientMetadata
-                  ? DiagnosticResult.skipped
-                  : music == null
-                  ? DiagnosticResult.mismatched
-                  : DiagnosticResult.succeeded,
-            });
-            if (music == null) continue;
+            requesting = true;
+            uri = await _scriptAddress(
+              script,
+              platform,
+              music,
+              quality,
+              scope,
+              trace,
+              preloadBudget: preloadBudget,
+              backends: backends,
+            );
           }
-          uri = await _scriptAddress(
-            script,
-            platform,
-            music,
-            quality,
-            scope,
-            trace,
-            preloadBudget: preloadBudget,
-            backends: backends,
-          );
+          requesting = false;
+          cache?.candidate(key, uri);
         } on OnlineException catch (error) {
           scope.check();
+          if (requesting && _coolDown(error)) cache?.fail(key, error);
           if (!const {
                 OnlineErrorKind.unavailable,
                 OnlineErrorKind.unsupported,
@@ -183,13 +203,23 @@ final class LxAddressResolver {
         }
         scope.check();
         try {
-          return await accept(
+          final result = await accept(
             (uri: uri, durationMs: prepared.durationMs),
             scope,
             platform,
           );
+          deadline.cancel();
+          if (cache != null && !scope.cancelled) {
+            await cache.accept(key, uri, quality);
+          }
+          return result;
         } on OnlineException catch (error) {
           scope.check();
+          if (cache != null) {
+            if (_coolDown(error)) cache.fail(key, error, uri);
+            await cache.discard(uri);
+            scope.check();
+          }
           if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
           if (error is LxAudioCheckFailure || mediaFailure == null) {
             mediaFailure = error;
@@ -208,6 +238,29 @@ final class LxAddressResolver {
       scope.cancel();
     }
   }
+
+  String _cacheKey(QqTrack track, LxPlatform platform, OnlineQuality quality) {
+    final context = jsonEncode([
+      1,
+      source.id,
+      source.version,
+      source.digest,
+      source.platform?.name,
+      platform.name,
+      track.identity,
+      track.songId,
+      track.mediaMid,
+      quality.name,
+    ]);
+    return sha256.convert(utf8.encode(context)).toString();
+  }
+
+  // An inconclusive probe cannot establish a bad address. TLS refusals
+  // belong to the current backend selection, never to a later operation.
+  bool _coolDown(OnlineException error) =>
+      (error is! LxAudioCheckFailure || error.provesBadMedia) &&
+      !(error is LxRequestException && error.isTlsFailure) &&
+      canTryNextSource(error);
 
   Future<Uri> _scriptAddress(
     LxScriptDocument script,

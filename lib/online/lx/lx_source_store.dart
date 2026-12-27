@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import '../domain/playback_source.dart';
 import 'lx_script_file.dart';
 import 'lx_music_platform.dart';
+import 'lx_url_cache.dart';
 
 export 'lx_script_file.dart' show readLxScript;
 
@@ -164,6 +165,18 @@ final class LxStoredSource {
 final class LxSourceStore {
   LxSourceStore(this.directory);
   final Future<Directory> Function() directory;
+
+  late final urls = LxUrlCache(
+    read: () async {
+      final file = _member(await directory(), 'playback-urls.json');
+      if (!await file.exists()) return null;
+      return utf8.decode(await _boundedRead(file, 1024 * 1024));
+    },
+    write: (data) async => _replace(
+      _member(await directory(), 'playback-urls.json'),
+      utf8.encode(data),
+    ),
+  );
 
   File _member(Directory root, String name) =>
       File('${root.path}${Platform.pathSeparator}$name');

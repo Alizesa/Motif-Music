@@ -211,6 +211,40 @@ void main() {
     mayUseOnline: () async => true,
   );
 
+  test('playback rechecks cached media and downloads resolve independently', () async {
+    (await play()).input.close();
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, ['A', 'A']);
+    await download();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await play()).input.close();
+    expect(attempts, hasLength(3));
+  });
+
+  test('an expired cached address cools its source and identical URLs', () async {
+    (await play()).input.close();
+    status['A'] = 410;
+    addresses['tx/B'] = 'A';
+    order.add(ids['C']!);
+    final next = await play();
+    next.input.close();
+    expect(next.sourceId, ids['C']);
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
+    expect(opens, ['A', 'A', 'C', 'C']);
+  });
+
+  test('a script miss cools only that source and platform', () async {
+    unavailable.add('tx/A');
+    (await play()).input.close();
+    unavailable.clear();
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(opens, ['B', 'B']);
+  });
+
   test('cap scripts before checking declared tiers; preload, foreground and strict download stay independent', () async {
     final t = QqTrack(
       mid: 'originalQQ',
@@ -694,6 +728,12 @@ void main() {
       expect(attempts, ['tx/A/128k']);
       expect(opens, ['A']);
       expect(qq.calls, isEmpty);
+
+      owner = PcmCancellation();
+      beforeMedia = null;
+      (await playOne() as ControlledOnlineStream).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A']);
     },
   );
 
