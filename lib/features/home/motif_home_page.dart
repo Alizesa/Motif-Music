@@ -60,6 +60,7 @@ class MotifHomePage extends StatefulWidget {
     super.key,
     required this.library,
     required this.qqMusic,
+    this.onThemeChanged,
     this.engineFactory,
     this.preferencesStore,
     this.desktopLyricStore,
@@ -72,6 +73,7 @@ class MotifHomePage extends StatefulWidget {
 
   final LibraryController library;
   final QqMusicClient qqMusic;
+  final Future<void> Function(ThemeMode)? onThemeChanged;
   final AudioEngine Function()? engineFactory;
   final OnlinePlaybackPreferencesStore? preferencesStore;
   final DesktopLyricStore? desktopLyricStore;
@@ -448,6 +450,7 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   Future<void> _openSettings() => _push(
     ApplicationSettingsPage(
+      onThemeChanged: widget.onThemeChanged,
       onOpenQuality: _openQualitySettings,
       onOpenDesktopLyrics: () =>
           _push(DesktopLyricSettingsPage(controller: _desktopLyrics)),

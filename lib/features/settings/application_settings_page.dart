@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 class ApplicationSettingsPage extends StatelessWidget {
   const ApplicationSettingsPage({
     super.key,
+    this.onThemeChanged,
     required this.onOpenQuality,
     required this.onOpenDesktopLyrics,
     required this.onOpenSources,
@@ -10,6 +11,7 @@ class ApplicationSettingsPage extends StatelessWidget {
     required this.onOpenDiagnostics,
   });
 
+  final Future<void> Function(ThemeMode)? onThemeChanged;
   final VoidCallback onOpenQuality;
   final VoidCallback onOpenDesktopLyrics;
   final VoidCallback onOpenSources;
@@ -30,6 +32,27 @@ class ApplicationSettingsPage extends StatelessWidget {
               Card(
                 child: Column(
                   children: [
+                    if (onThemeChanged case final changeTheme?) ...[
+                      SwitchListTile(
+                        secondary: const Icon(Icons.dark_mode_outlined),
+                        title: const Text('深色模式'),
+                        value: Theme.of(context).brightness == Brightness.dark,
+                        onChanged: (dark) async {
+                          try {
+                            await changeTheme(
+                              dark ? ThemeMode.dark : ThemeMode.light,
+                            );
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('主题保存失败，请重试。')),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                      const Divider(height: 1),
+                    ],
                     ListTile(
                       leading: const Icon(Icons.high_quality_outlined),
                       title: const Text('播放音质'),

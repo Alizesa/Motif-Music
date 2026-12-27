@@ -8,6 +8,7 @@ import 'package:motif/library/application/library_controller.dart';
 import 'package:motif/library/data/library_database.dart';
 import 'package:motif/main.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
+import 'package:motif/settings/theme_store.dart';
 
 import 'support/desktop_lyric_store.dart';
 import 'support/library_fixtures.dart';
@@ -16,12 +17,23 @@ import 'online/qq_auth_fakes.dart';
 
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 
+class _MemoryThemeStore implements ThemeStore {
+  ThemeMode mode = ThemeMode.dark;
+
+  @override
+  Future<ThemeMode> load() async => mode;
+
+  @override
+  Future<void> save(ThemeMode value) async => mode = value;
+}
+
 void main() {
   late FakeLibrarySource source;
   late LibraryController library;
   late FakeAudioEngine engine;
   late int engineCreations;
   late int libraryCreations;
+  late _MemoryThemeStore themes;
 
   setUp(() {
     source = FakeLibrarySource()..files = [testAudio(1)];
@@ -33,6 +45,7 @@ void main() {
     engine = FakeAudioEngine();
     engineCreations = 0;
     libraryCreations = 0;
+    themes = _MemoryThemeStore();
   });
 
   void testAppWidgets(String description, WidgetTesterCallback body) {
@@ -40,6 +53,7 @@ void main() {
       try {
         await tester.pumpWidget(
           MotifApp(
+            themeStore: themes,
             qqSessionFactory: () => QqSessionManager(vault: MemoryQqVault()),
             onlinePreferencesStore: MemoryPlaybackPreferencesStore(),
             desktopLyricStore: MemoryDesktopLyricStore(),
@@ -69,6 +83,34 @@ void main() {
     await tester.tap(find.byKey(const Key('my-local-library')));
     await tester.pumpAndSettle();
   }
+
+  testAppWidgets('changing theme keeps the settings route and player', (
+    tester,
+  ) async {
+    await tester.tap(find.byKey(const Key('my-settings')));
+    await tester.pumpAndSettle();
+    final toggle = find.text('深色模式');
+    ThemeData theme() => Theme.of(tester.element(toggle));
+    expect(theme().brightness, Brightness.dark);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(themes.mode, ThemeMode.light);
+    expect(theme().brightness, Brightness.light);
+    expect(theme().cardTheme.color, Colors.white);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final settings = find.byKey(const Key('my-settings'));
+    expect(Theme.of(tester.element(settings)).brightness, Brightness.light);
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(themes.mode, ThemeMode.dark);
+    expect(theme().brightness, Brightness.dark);
+    expect(engineCreations, 1);
+    expect(libraryCreations, 1);
+    expect(engine.disposeCount, 0);
+  });
 
   testAppWidgets(
     'Home/My and the catalog player share an engine with the library route',

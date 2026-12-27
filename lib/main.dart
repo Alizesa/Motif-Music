@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,7 +19,10 @@ import 'online/qq/auth/secure_qq_credential_vault.dart';
 import 'online/qq/qq_account_api.dart';
 import 'online/qq/qq_music_client.dart';
 import 'settings/online_playback_preferences.dart';
+import 'settings/theme_store.dart';
 import 'third_party_licenses.dart';
+
+const _themeStore = FileThemeStore(getApplicationSupportDirectory);
 
 Future<void> main() async {
   if (Platform.isAndroid) {
@@ -28,12 +32,14 @@ Future<void> main() async {
   }
   registerThirdPartyLicenses();
   MpvAudioKit.ensureInitialized();
-  runApp(const MotifApp());
+  runApp(MotifApp(initialThemeMode: await _themeStore.load()));
 }
 
 class MotifApp extends StatefulWidget {
   const MotifApp({
     super.key,
+    this.initialThemeMode = ThemeMode.dark,
+    this.themeStore = _themeStore,
     this.engineFactory,
     this.libraryControllerFactory,
     this.qqMusicClientFactory,
@@ -44,6 +50,8 @@ class MotifApp extends StatefulWidget {
     this.qqAccountApiFactory,
   });
 
+  final ThemeMode initialThemeMode;
+  final ThemeStore themeStore;
   final AudioEngine Function()? engineFactory;
   final LibraryController Function()? libraryControllerFactory;
   final QqMusicClient Function()? qqMusicClientFactory;
@@ -59,6 +67,20 @@ class MotifApp extends StatefulWidget {
 }
 
 class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
+  late ThemeMode _themeMode = widget.initialThemeMode;
+  bool _savingTheme = false;
+
+  Future<void> _changeTheme(ThemeMode mode) async {
+    if (_savingTheme || mode == _themeMode) return;
+    _savingTheme = true;
+    try {
+      await widget.themeStore.save(mode);
+      if (mounted) setState(() => _themeMode = mode);
+    } finally {
+      _savingTheme = false;
+    }
+  }
+
   late final LibraryController _library;
   late final QqMusicClient _qqMusic;
   late final QqSessionManager _sessions;
@@ -119,9 +141,20 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     const seedColor = Color(0xFF91C8B0);
+    const lightSurface = Color(0xFFF3F7F4);
     return MaterialApp(
       title: 'Motif',
-      themeMode: ThemeMode.dark,
+      themeMode: _themeMode,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seedColor,
+          primary: const Color(0xFF14664D),
+          surface: lightSurface,
+        ),
+        scaffoldBackgroundColor: lightSurface,
+        cardTheme: const CardThemeData(color: Colors.white, elevation: 0),
+        useMaterial3: true,
+      ),
       darkTheme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: seedColor,
@@ -131,7 +164,21 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
         cardTheme: const CardThemeData(color: Color(0xFF191E1B), elevation: 0),
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        final theme = Theme.of(context);
+        final dark = theme.brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle(
+            systemNavigationBarColor: theme.colorScheme.surface,
+            systemNavigationBarIconBrightness: dark
+                ? Brightness.light
+                : Brightness.dark,
+          ),
+          child: child!,
+        );
+      },
       home: MotifHomePage(
+        onThemeChanged: _changeTheme,
         library: _library,
         qqMusic: _qqMusic,
         engineFactory: widget.engineFactory,
