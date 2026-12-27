@@ -45,16 +45,19 @@ void main() {
     final bytes = aacFixture(frames: 1600, payloadBytes: 365);
     bytes[bytes.length - 372] = 0;
     final transport = EncodedFixtureTransport(bytes);
+    var staging = false;
     await expectLater(
       downloadLxAudio(
         transport,
         PcmCancellation(),
         (_) async => fail('Unexpected write'),
         (_) => fail('Unexpected size'),
+        onStaging: () => staging = true,
         check: const LxAudioCheck(37152, downloadQuality: OnlineQuality.standard),
       ),
       throwsA(isA<FixtureMediaException>()),
     );
+    expect(staging, isTrue);
     expect(transport.readers.single.closed, isTrue);
   });
 

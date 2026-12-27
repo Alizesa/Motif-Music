@@ -126,13 +126,14 @@ class MusicSourceRegistry {
         registered: _registered,
         onFallback: (s, p) => _orderedFallback(trace, s.sourceId, quality, p),
         checkActive: () => _checkActive(null),
-        attempt: (source, platform, work, accept) => _download(
+        attempt: (source, platform, work, accept, stage) => _download(
           source.sourceId,
           track,
           quality,
           cancellation: work,
           trace: trace,
           onlyPlatform: platform,
+          onStaging: stage,
           backends: backends,
           write: (bytes) {
             accept();
@@ -164,6 +165,7 @@ class MusicSourceRegistry {
     required PcmCancellation cancellation,
     required DownloadWrite write,
     required void Function(int) onTotal,
+    void Function()? onStaging,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
     required LxBackendSelection backends,
@@ -188,6 +190,7 @@ class MusicSourceRegistry {
             cancellation: cancellation,
             write: write,
             onTotal: onTotal,
+            onStaging: onStaging,
             trace: trace,
             onlyPlatform: onlyPlatform,
             backends: backends,
@@ -512,7 +515,7 @@ class MusicSourceRegistry {
         registered: _registered,
         onFallback: (s, p) => _orderedFallback(trace, s.sourceId, quality, p),
         checkActive: () => _checkActive(checkActive),
-        attempt: (s, p, work, _) => play(s.sourceId, work, platform: p),
+        attempt: (s, p, work, _, _) => play(s.sourceId, work, platform: p),
       );
     }
     final primary = effectivePrimary(preferredSourceId);

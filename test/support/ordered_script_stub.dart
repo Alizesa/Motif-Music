@@ -29,6 +29,7 @@ class OrderedScriptStub extends Fake implements OrderedLxSource {
     required PcmCancellation cancellation,
     required DownloadWrite write,
     required void Function(int) onTotal,
+    void Function()? onStaging,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
     LxBackendSelection? backends,

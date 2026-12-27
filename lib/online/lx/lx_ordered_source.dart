@@ -36,6 +36,7 @@ abstract interface class OrderedLxSource
     required PcmCancellation cancellation,
     required DownloadWrite write,
     required void Function(int) onTotal,
+    void Function()? onStaging,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
     LxBackendSelection? backends,
@@ -104,12 +105,15 @@ Future<T> trySourceOrder<T>({
     LxPlatform?,
     PcmCancellation,
     void Function(),
+    void Function(),
   )
   attempt,
 }) async {
   final work = PcmCancellation();
   final unlink = owner.listen(work.cancel);
-  final timer = Timer(const Duration(seconds: 60), work.cancel);
+  const limit = Duration(seconds: 60);
+  final elapsed = Stopwatch()..start();
+  var timer = Timer(limit, work.cancel);
   var accepted = false;
   void check() {
     checkActive?.call();
@@ -120,6 +124,14 @@ Future<T> trySourceOrder<T>({
   void accept() {
     check();
     accepted = true;
+    timer.cancel();
+  }
+
+  // Staging has the same per-read timeouts as a normal transfer, but can
+  // still fail validation before publishing anything to the destination.
+  void stage() {
+    check();
+    elapsed.stop();
     timer.cancel();
   }
 
@@ -139,7 +151,7 @@ Future<T> trySourceOrder<T>({
       try {
         if (attempts > 0) onFallback?.call(source, platform);
         attempts++;
-        final pending = attempt(source, platform, work, accept);
+        final pending = attempt(source, platform, work, accept, stage);
         final result = source is CancellablePlaybackSource
             ? await pending
             : await work.until(
@@ -161,6 +173,14 @@ Future<T> trySourceOrder<T>({
       } on OnlineException catch (e) {
         check();
         if (accepted || !canTryNextSource(e)) rethrow;
+        if (!elapsed.isRunning) {
+          final remaining = limit - elapsed.elapsed;
+          if (remaining <= Duration.zero) {
+            throw const LxRequestException(LxRequestFailure.scriptTimeout);
+          }
+          elapsed.start();
+          timer = Timer(remaining, work.cancel);
+        }
         if (e.kind == OnlineErrorKind.scriptFailed) failedScripts.add(source);
         if (e is LxAudioCheckFailure && audioFailure == null) {
           audioFailure = e;

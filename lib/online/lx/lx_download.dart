@@ -18,6 +18,7 @@ Future<String> downloadLxAudio(
   DownloadWrite write,
   void Function(int) onTotal, {
   LxAudioCheck? check,
+  void Function()? onStaging,
 }) async {
   final tap = _DownloadTransport(
     transport,
@@ -48,6 +49,7 @@ Future<String> downloadLxAudio(
     // A large ADTS file needs the very last frame to prove its tier. Keep
     // both destination callbacks untouched so a backup can still take over.
     if (extension == 'aac' && proof != null) {
+      onStaging?.call();
       scratch = await Directory.systemTemp.createTemp('motif-adts-');
       cancellation.check();
       final file = File.fromUri(scratch.uri.resolve('audio'));

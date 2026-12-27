@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_ordered_source.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
@@ -21,7 +22,7 @@ void main() {
           quality: OnlineQuality.high,
           registered: (_) => true,
           owner: owner,
-          attempt: (s, _, _, _) {
+          attempt: (s, _, _, _, _) {
             calls.add(s.sourceId);
             return gate.future;
           },
@@ -62,7 +63,7 @@ void main() {
           quality: OnlineQuality.high,
           registered: (_) => true,
           owner: PcmCancellation(),
-          attempt: (_, _, scope, accept) {
+          attempt: (_, _, scope, accept, _) {
             attempts++;
             if (acceptFile) accept();
             return scope.until(gate.future);
@@ -87,4 +88,34 @@ void main() {
       }
     },
   );
+
+  testWidgets('AAC staging pauses selection without accepting a bad file', (
+    tester,
+  ) async {
+    for (final valid in [true, false]) {
+      final gate = Completer<void>();
+      final result = trySourceOrder<String>(
+        sources: [OrderedScriptStub('A'), OrderedScriptStub('B')],
+        quality: OnlineQuality.high,
+        registered: (_) => true,
+        owner: PcmCancellation(),
+        attempt: (source, _, scope, accept, stage) async {
+          if (source.sourceId == 'A') {
+            stage();
+            await scope.until(gate.future);
+            if (!valid) {
+              throw const OnlineException(OnlineErrorKind.unsupportedQuality);
+            }
+          }
+          accept();
+          return source.sourceId;
+        },
+      );
+      final checked = expectLater(result, completion(valid ? 'A' : 'B'));
+      await tester.pump(const Duration(seconds: 61));
+      gate.complete();
+      await tester.pump();
+      await checked;
+    }
+  });
 }

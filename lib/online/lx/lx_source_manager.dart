@@ -379,6 +379,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     required PcmCancellation cancellation,
     required DownloadWrite write,
     required void Function(int) onTotal,
+    void Function()? onStaging,
     DiagnosticTrace? trace,
     LxPlatform? onlyPlatform,
     LxBackendSelection? backends,
@@ -434,6 +435,7 @@ final class _ManagedLxSource implements LxPreloadSource {
               work,
               write,
               onTotal,
+              onStaging: onStaging,
               check: LxAudioCheck(target.durationMs, downloadQuality: quality),
             )
           : override(target.uri, work, write, onTotal));
