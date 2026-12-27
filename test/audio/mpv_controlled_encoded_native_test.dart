@@ -222,6 +222,9 @@ void main() {
           final decoded = player.stream.path.firstWhere(
             (path) => path.startsWith('http://127.0.0.1:'),
           );
+          final codecReady = player.stream.audioParams.firstWhere(
+            (value) => value.codecName?.startsWith(expectedCodec) == true,
+          );
           await engine.openControlledEncoded(
             input,
             title: 'Checked ${format.name}',
@@ -229,6 +232,7 @@ void main() {
             cancellation: owner,
           );
           await decoded.timeout(const Duration(seconds: 8));
+          await codecReady.timeout(const Duration(seconds: 8));
           final reported = await duration.timeout(const Duration(seconds: 8));
           if (format == ControlledAudioFormat.aac) {
             final measured = Duration(
