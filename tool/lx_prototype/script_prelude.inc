@@ -26,11 +26,7 @@ R"LXJS(
 
   function bufferFrom(value, encoding = 'utf8') {
     if (value?.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
-    if (ArrayBuffer.isView(value)) value = Array.from(value);
-    if (Array.isArray(value)) {
-      if (value.length > messageLimit) throw new RangeError('Input too long');
-      return new Uint8Array(value);
-    }
+    if (ArrayBuffer.isView(value) || Array.isArray(value)) return bytesFrom(value, 'buffer');
     if (typeof value !== 'string' || value.length > messageLimit) throw new TypeError('Invalid buffer');
     if (encoding === 'hex') {
       if (!/^(?:[0-9a-f]{2})*$/i.test(value)) throw new TypeError('Invalid hex');
@@ -38,17 +34,17 @@ R"LXJS(
     }
     if (encoding === 'base64') {
       const source = value.replace(/\s/g, '').replace(/=+$/, '');
-      const bytes = [];
-      let accumulator = 0;
-      let bits = 0;
-      for (const char of source) {
-        const digit = alphabet.indexOf(char);
+      // A boxed array plus its typed copy exceeds the worker heap at 512 KiB.
+      const bytes = new Uint8Array(Math.floor(source.length * 3 / 4));
+      let accumulator = 0, bits = 0, written = 0;
+      for (let i = 0; i < source.length; i++) {
+        const digit = alphabet.indexOf(source[i]);
         if (digit < 0) throw new TypeError('Invalid base64');
         accumulator = (accumulator << 6) | digit;
         bits += 6;
-        if (bits >= 8) bytes.push((accumulator >> (bits -= 8)) & 255);
+        if (bits >= 8) bytes[written++] = (accumulator >> (bits -= 8)) & 255;
       }
-      return new Uint8Array(bytes);
+      return bytes;
     }
     if (encoding !== 'utf8' && encoding !== 'utf-8') throw new TypeError('Unsupported encoding');
     const encoded = utf8(value);
