@@ -44,12 +44,13 @@ final class _Mp4Info {
   const _Mp4Info(
     this.codec,
     this.durationMs,
+    this.audioMs,
     this.bitRate, {
     this.depth,
     this.rate,
   });
   final String codec;
-  final double durationMs, bitRate;
+  final double durationMs, audioMs, bitRate;
   final int? depth, rate;
 }
 
@@ -116,6 +117,7 @@ final class _Mp4RangeSource implements _Mp4Source {
     if (count <= 0 || _transferred + count > _mp4MetadataLimit) {
       throw _formatError;
     }
+    if (budget?.reserveMedia(count) == false) throw const LxPreloadLimit();
     final scope = PcmCancellation();
     final detach = cancellation.listen(scope.cancel);
     FixtureRangeResponse? response;
@@ -142,9 +144,6 @@ final class _Mp4RangeSource implements _Mp4Source {
         );
         if (chunk.isEmpty || chunk.length > count - filled) {
           throw _formatError;
-        }
-        if (budget != null && !budget!.reserveMedia(chunk.length)) {
-          throw const LxPreloadLimit();
         }
         bytes.setRange(filled, filled + chunk.length, chunk);
         filled += chunk.length;
@@ -291,7 +290,11 @@ Future<_Mp4Info> _readMp4(
   final trackDuration = track.duration > 0
       ? math.min(track.duration, track.sampleDuration)
       : track.sampleDuration;
-  final durationMs = _mp4PresentationMs(track, trackDuration, state.movieScale);
+  final (durationMs, audioMs) = _mp4PresentationMs(
+    track,
+    trackDuration,
+    state.movieScale,
+  );
   // Edits trim or repeat media without changing its encoded bitrate.
   final bitRate =
       track.sampleBytes * 8.0 * track.timescale / track.sampleDuration;
@@ -301,6 +304,7 @@ Future<_Mp4Info> _readMp4(
   return _Mp4Info(
     track.codec!,
     durationMs,
+    audioMs,
     bitRate,
     depth: track.depth,
     rate: track.rate,
@@ -384,12 +388,19 @@ Future<void> _mp4Edits(
   }
 }
 
-double _mp4PresentationMs(_Mp4Track track, int mediaTicks, int? movieScale) {
+(double, double) _mp4PresentationMs(
+  _Mp4Track track,
+  int mediaTicks,
+  int? movieScale,
+) {
   final edits = track.edits;
-  if (edits == null) return mediaTicks * 1000.0 / track.timescale;
+  if (edits == null) {
+    final ms = mediaTicks * 1000.0 / track.timescale;
+    return (ms, ms);
+  }
   if (movieScale == null || movieScale <= 0) throw _formatError;
   var total = 0;
-  var audible = false;
+  var audible = 0;
   for (final edit in edits) {
     if (edit.ticks > 0x7fffffffffffffff - total) throw _formatError;
     total += edit.ticks;
@@ -400,10 +411,10 @@ double _mp4PresentationMs(_Mp4Track track, int mediaTicks, int? movieScale) {
     if (edit.start >= mediaTicks || edit.ticks > available.ceil()) {
       throw _formatError;
     }
-    audible = true;
+    audible += edit.ticks;
   }
-  if (!audible) throw _formatError;
-  return total * 1000.0 / movieScale;
+  if (audible == 0) throw _formatError;
+  return (total * 1000.0 / movieScale, audible * 1000.0 / movieScale);
 }
 
 Future<void> _mp4Track(

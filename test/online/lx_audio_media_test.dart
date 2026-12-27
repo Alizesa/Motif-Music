@@ -192,6 +192,20 @@ void main() {
     },
   );
 
+  test('trailing moov reserves the range before opening it', () async {
+    final transport = EncodedFixtureTransport(
+      m4aFixture(frames: 44, sampleSize: 512, moovAtEnd: true),
+    );
+    final budget = LxPreloadBudget()
+      ..reserveMedia(LxPreloadBudget.maxMediaBytes - 128);
+    await expectLater(
+      openLxAudio(transport, PcmCancellation(), preload: budget),
+      throwsA(isA<LxPreloadLimit>()),
+    );
+    expect(transport.opens, [(0, null)]);
+    expect(transport.readers.single.closed, isTrue);
+  });
+
   test('faststart M4A plays sequentially without a validator', () async {
     final bytes = m4aFixture();
     final transport = EncodedFixtureTransport(bytes)

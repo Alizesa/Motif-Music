@@ -270,6 +270,11 @@ Future<ControlledAudioInput> openLxAudio(
         depth: info.depth,
         rate: info.rate,
       );
+      // Empty edits extend the timeline without supplying audio samples.
+      if (check != null && !check.durationMatches(info.audioMs)) {
+        inspection?.observeMeasurement(info.codec, info.audioMs);
+        throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongDuration);
+      }
     }
     inspection?.stage = LxMediaProbeStage.payloadBounds;
     if (dataOffset + audio.length > envelope.size ||

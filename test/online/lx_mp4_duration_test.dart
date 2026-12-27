@@ -98,6 +98,25 @@ void main() {
   });
 
   for (final wide in [false, true]) {
+    test('empty edits cannot pad a preview (wide $wide)', () async {
+      final bytes = m4aFixture(
+        wideEdits: wide,
+        edits: const [(5000, 0), (55000, -1)],
+      );
+      for (final expected in [5000, 60000]) {
+        await expectLater(
+          download(bytes, expected, reject: true),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'issue',
+              LxAudioCheckIssue.wrongDuration,
+            ),
+          ),
+        );
+      }
+    });
+
     test('M4A edit list v${wide ? 1 : 0} measures presentation time', () async {
       final bytes = m4aFixture(
         frames: 2584,
