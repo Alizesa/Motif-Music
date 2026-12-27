@@ -49,14 +49,31 @@ void main() {
     expect(await restart().lookup(key, quality), isNull);
   });
 
+  test('a tier mismatch only links candidates at that tier', () async {
+    final cache = restart();
+    const high = OnlineQuality.high;
+    const mismatch = OnlineException(OnlineErrorKind.unsupportedQuality);
+    await cache.lookup(key, quality);
+    cache.candidate(key, url, quality);
+    await cache.accept(key, url, quality);
+    cache.candidate('first', url, high);
+    cache.fail('first', mismatch, url, high);
+    await cache.discard(url, high);
+    expect(await cache.lookup(key, quality), url);
+    expect(await restart().lookup(key, quality), url);
+    cache.candidate('second', url, quality);
+    expect(() => cache.candidate('third', url, high), throwsA(same(mismatch)));
+    await expectLater(cache.lookup('first', high), throwsA(same(mismatch)));
+  });
+
   test('linked failures expire together after 30 seconds', () async {
     final cache = restart();
-    cache.candidate('first', url);
-    cache.candidate('second', url);
+    cache.candidate('first', url, quality);
+    cache.candidate('second', url, quality);
     cache.fail('first', failure, url);
     now = const Duration(seconds: 29);
     expect(
-      () => cache.candidate('third', url),
+      () => cache.candidate('third', url, quality),
       throwsA(isA<OnlineException>()),
     );
     for (final id in ['first', 'second', 'third']) {
@@ -68,7 +85,7 @@ void main() {
     now = const Duration(seconds: 30);
     for (final id in ['first', 'second', 'third']) {
       expect(await cache.lookup(id, quality), isNull);
-      cache.candidate(id, url);
+      cache.candidate(id, url, quality);
     }
   });
 

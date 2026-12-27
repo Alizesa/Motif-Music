@@ -238,6 +238,28 @@ void main() {
     expect(opens, ['A', 'A', 'C', 'C']);
   });
 
+  test('a cached TX format failure still allows KW on the next play', () async {
+    media['A'] = Uint8List(64);
+    addresses['kw/A'] = 'B';
+    for (var i = 0; i < 2; i++) {
+      final stream = await playOne() as ControlledOnlineStream;
+      stream.input.close();
+      stream.owner.cancel();
+    }
+    expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+    expect(opens, ['A', 'B', 'B']);
+  });
+
+  test('a high tier mismatch leaves the standard cached URL playable', () async {
+    media['B'] = _highMp3();
+    (await play()).input.close();
+    (await play(OnlineQuality.high)).input.close();
+    (await play()).input.close();
+    (await play(OnlineQuality.high)).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/320k', 'tx/B/320k']);
+    expect(opens, ['A', 'A', 'B', 'A', 'B']);
+  });
+
   test('a script miss cools only that source and platform', () async {
     unavailable.add('tx/A');
     (await play()).input.close();

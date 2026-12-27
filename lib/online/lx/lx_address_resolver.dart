@@ -227,18 +227,13 @@ final class LxAddressResolver {
             );
           }
           requesting = false;
-          cache?.candidate(key, uri);
+          cache?.candidate(key, uri, actual);
         } on OnlineException catch (error) {
           scope.check();
           if (requesting && _coolDown(error)) cache?.fail(key, error);
-          if (!const {
-                OnlineErrorKind.unavailable,
-                OnlineErrorKind.unsupported,
-                OnlineErrorKind.unsupportedQuality,
-                OnlineErrorKind.unsupportedRequest,
-                OnlineErrorKind.transport,
-              }.contains(error.kind) ||
-              (error is LxRequestException && error.terminalTls)) {
+          // Initialization failures can advance to another script only.
+          if (error.kind == OnlineErrorKind.scriptFailed ||
+              !canTryNextSource(error)) {
             rethrow;
           }
           firstFailure ??= error;
@@ -259,8 +254,12 @@ final class LxAddressResolver {
         } on OnlineException catch (error) {
           scope.check();
           if (cache != null) {
-            if (_coolDown(error)) cache.fail(key, error, uri);
-            await cache.discard(uri);
+            // The same representation can still satisfy another tier.
+            final onlyQuality = error.kind == OnlineErrorKind.unsupportedQuality
+                ? actual
+                : null;
+            if (_coolDown(error)) cache.fail(key, error, uri, onlyQuality);
+            await cache.discard(uri, onlyQuality);
             scope.check();
           }
           if (onlyPlatform != null || !canTryNextSource(error)) rethrow;

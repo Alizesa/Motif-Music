@@ -23,9 +23,9 @@ final class LxUrlCache {
   final _clock = Stopwatch()..start();
   Duration get _now => _elapsed?.call() ?? _clock.elapsed;
   final _entries = <String, ({Uri url, String actualQuality})>{};
-  final _failedUrls = <Uri, _Failure>{};
+  final _failedUrls = <(Uri, OnlineQuality?), _Failure>{};
   final _failedSources = <String, _Failure>{};
-  final _sourceUrls = <String, Uri>{};
+  final _sourceUrls = <String, (Uri, OnlineQuality)>{};
   late final Future<void> _loaded = _load();
   Future<void> _pending = Future.value();
 
@@ -83,28 +83,42 @@ final class LxUrlCache {
     return entry?.actualQuality == quality.name ? entry?.url : null;
   }
 
-  void candidate(String key, Uri url) {
-    final failure = _failedUrls[url];
-    if (failure != null && failure.until > _now) {
-      _remember(_failedSources, key, failure);
-      throw failure.error;
+  void candidate(String key, Uri url, OnlineQuality quality) {
+    for (final tier in [null, quality]) {
+      final failure = _failedUrls[(url, tier)];
+      if (failure != null && failure.until > _now) {
+        _remember(_failedSources, key, failure);
+        throw failure.error;
+      }
     }
-    _remember(_sourceUrls, key, url);
+    _remember(_sourceUrls, key, (url, quality));
   }
 
-  void fail(String key, OnlineException error, [Uri? url]) {
+  void fail(
+    String key,
+    OnlineException error, [
+    Uri? url,
+    OnlineQuality? onlyQuality,
+  ]) {
     final failure = (until: _now + const Duration(seconds: 30), error: error);
     _remember(_failedSources, key, failure);
     if (url == null) return;
-    _remember(_failedUrls, url, failure);
+    _remember(_failedUrls, (url, onlyQuality), failure);
     for (final entry in _sourceUrls.entries) {
-      if (entry.value == url) _remember(_failedSources, entry.key, failure);
+      final (otherUrl, quality) = entry.value;
+      if (otherUrl == url && (onlyQuality == null || onlyQuality == quality)) {
+        _remember(_failedSources, entry.key, failure);
+      }
     }
   }
 
-  Future<void> discard(Uri url) async {
+  Future<void> discard(Uri url, [OnlineQuality? onlyQuality]) async {
     final count = _entries.length;
-    _entries.removeWhere((_, entry) => entry.url == url);
+    _entries.removeWhere(
+      (_, entry) =>
+          entry.url == url &&
+          (onlyQuality == null || entry.actualQuality == onlyQuality.name),
+    );
     if (count != _entries.length) await _save();
   }
 
