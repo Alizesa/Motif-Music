@@ -131,7 +131,12 @@ final class LxUrlCache {
     final failure = _Failure(_now, error, url: url, scope: scope);
     if (key != null) _remember(_failedSources, key, failure);
     _remember(_failedDurations, (url, scope), failure);
-    if (key != null && _entries[key]?.url == url) {
+    if (key != null) await discardBinding(key, url);
+  }
+
+  // Forget only this lookup result. Other scripts may still use the relay.
+  Future<void> discardBinding(String key, Uri url) async {
+    if (_entries[key]?.url == url) {
       _entries.remove(key);
       await _save();
     }

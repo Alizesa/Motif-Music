@@ -298,6 +298,21 @@ void main() {
     expect(bodies.every((t) => t.readers.single.closed), isTrue);
   });
 
+  test('refreshing a cached relay still cools a bad replacement', () async {
+    for (final name in ['A', 'C']) {
+      expect(await manager.selectPlatform(ids[name]!, LxPlatform.tx), isTrue);
+    }
+    redirects['A'] = 'B';
+    (await playOne() as ControlledOnlineStream).input.close();
+    status['B'] = 410;
+    addresses['tx/A'] = 'C';
+    status['C'] = 404;
+    await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    order = [ids['C']!];
+    await expectLater(play(), throwsA(isA<LxExpiredMediaAddress>()));
+    expect(opens, ['A', 'B', 'A', 'B', 'C']);
+  });
+
   test('a refresh returning the same expired URL honors cooldown', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
     (await playOne() as ControlledOnlineStream).input.close();

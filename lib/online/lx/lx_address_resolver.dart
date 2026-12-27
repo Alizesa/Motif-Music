@@ -308,9 +308,13 @@ final class LxAddressResolver {
               // One refresh across the foreground order, within the original
               // deadline. Fresh URLs, downloads and preloads never retry.
               if (cached != null &&
-                  cache?.superseded(key, uri) != true &&
+                  cache != null &&
+                  !cache.superseded(key, uri) &&
                   error is LxExpiredMediaAddress &&
                   backends.takeCachedRefresh()) {
+                // Otherwise the old relay looks like a concurrent winner
+                // when recording a failure of the refreshed address.
+                if (destination != uri) await cache.discardBinding(key, uri);
                 cached = null;
                 continue;
               }
