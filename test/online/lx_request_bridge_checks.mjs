@@ -4,8 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { setImmediate as drainJobs, setTimeout as delay } from 'node:timers/promises';
 
-const prelude = fs.readFileSync('tool/lx_prototype/script_prelude.inc', 'utf8')
-  .replace(/^R"LXJS\(/, '').replace(/\)LXJS"\s*$/, '');
+const chunks = fs.readFileSync('tool/lx_prototype/script_prelude.inc', 'utf8')
+  .replace(/^R"LXJS\(/, '').replace(/\)LXJS"\s*$/, '')
+  .split(/\)LXJS"\s*R"LXJS\(/);
+for (const chunk of chunks) {
+  assert.ok(Buffer.byteLength(chunk) <= 16380, 'LX prelude literal exceeds the MSVC limit');
+}
+const prelude = chunks.join('');
 
 async function run(env, script, exchange, { initOnly = false, source = 'tx', type = '128k', clockStep = 0 } = {}) {
   const context = vm.createContext({});

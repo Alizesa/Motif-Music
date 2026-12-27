@@ -380,7 +380,8 @@ R"LXJS(
     }
     return { modulus, exponent, modulusBytes };
   }
-
+)LXJS"
+R"LXJS(
   function bigIntToBytes(value, length) {
     const output = new Uint8Array(length);
     for (let i = length - 1; i >= 0; i--) {
