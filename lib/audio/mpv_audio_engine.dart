@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 import '../diagnostics/diagnostic_failure.dart';
 import '../diagnostics/diagnostic_recorder.dart';
+import 'android_media_artwork.dart';
 import 'audio_engine.dart';
 import 'controlled_pcm.dart';
 import 'controlled_encoded.dart';
@@ -33,6 +35,9 @@ final class MpvAudioEngine
   }
 
   final PlayerApi _player;
+  late final _androidArtwork = Platform.isAndroid
+      ? AndroidMediaArtwork(_player)
+      : null;
   final DiagnosticRecorder? diagnostics;
   final _diagnosticSubscriptions = <StreamSubscription<void>>[];
   final List<double> _equalizerGains = List<double>.filled(10, 0);
@@ -349,6 +354,10 @@ final class MpvAudioEngine
             )
             .toList(growable: false);
         await _player.openAll(media, play: true);
+        pending.check();
+        _androidArtwork?.show(
+          tracks.length == 1 ? tracks.single.artwork : null,
+        );
       });
     } finally {
       _done(pending);
@@ -357,18 +366,22 @@ final class MpvAudioEngine
 
   Future<void> _preparePlayer({
     Duration? duration,
-    MediaSessionArtwork artwork = MediaSessionArtwork.embedded,
+    bool useEmbedded = true,
   }) async {
     // Do not silently accept invalid HTTPS certificates for online streams.
     await _player.setTlsVerify(true);
     // The queue stores lightweight references; do not decode the next track
     // while the current one is playing.
     await _player.setPrefetchPlaylist(false);
+    _androidArtwork?.clear();
     await _player.setMediaSession(
       MediaSession(
         appName: 'Motif',
         duration: duration,
-        artwork: artwork,
+        // Android publishes the composed bitmap asynchronously after open.
+        artwork: _androidArtwork == null && useEmbedded
+            ? MediaSessionArtwork.embedded
+            : MediaSessionArtwork.none,
         interruptionPolicy: InterruptionPolicy.pauseAndResume,
         autoApplyPlaylistNavigation: !_applicationNavigation,
       ),
@@ -397,7 +410,7 @@ final class MpvAudioEngine
       'album': ?album,
       'art': ?artwork?.toString(),
       'motifPcmIdentity': ?identity,
-    });
+    }, artwork);
     final unlinkOpening = opening?.listen(track.cancellation.cancel);
     track.listenToOwner(cancellation, () {
       if (!identical(_controlled, track)) {
@@ -469,9 +482,7 @@ final class MpvAudioEngine
         // decoder's embedded pictures disabled even when no cover is known.
         await _preparePlayer(
           duration: VerifiedAudioDuration.of(input),
-          artwork: artwork == null
-              ? MediaSessionArtwork.none
-              : MediaSessionArtwork.uri(artwork),
+          useEmbedded: false,
         );
         await _ensureEncodedHook();
         operation.check();
@@ -484,6 +495,7 @@ final class MpvAudioEngine
               'title': title,
               'artist': ?artist,
               'album': ?album,
+              'art': ?artwork?.toString(),
               'motifPcmIdentity': identity,
             },
             streamLavfOptions: {
@@ -496,6 +508,7 @@ final class MpvAudioEngine
           play: true,
         );
         operation.check();
+        _androidArtwork?.show(artwork, useEmbedded: false);
         committed = true;
       });
     } finally {
@@ -629,7 +642,7 @@ final class MpvAudioEngine
         if (_disposed || (!replace && !identical(track, _controlled))) {
           throw const PcmCancelled();
         }
-        await _preparePlayer(duration: track.duration);
+        if (replace) await _preparePlayer(duration: track.duration);
         await _stopEncoded(_takeEncoded());
         operation.check();
         final play = replace || _player.state.playback.playWhenReady;
@@ -680,6 +693,7 @@ final class MpvAudioEngine
           rethrow;
         }
         committed = true;
+        if (replace) _androidArtwork?.show(track.artwork, useEmbedded: false);
         unawaited(_feed(track, next));
       });
     } finally {
@@ -876,6 +890,7 @@ final class MpvAudioEngine
   Future<void> dispose() => _closing ??= _dispose();
 
   Future<void> _dispose() async {
+    _androidArtwork?.clear();
     diagnostics?.removeListener(_updateDiagnostics);
     final stoppingDiagnostics = _stopDiagnostics();
     _disposed = true;
@@ -913,10 +928,11 @@ final class _EncodedTrack {
 }
 
 final class _ControlledTrack {
-  _ControlledTrack(this.input, this.extras);
+  _ControlledTrack(this.input, this.extras, this.artwork);
 
   final ControlledPcmInput input;
   final Map<String, String> extras;
+  final Uri? artwork;
   final cancellation = PcmCancellation();
   void Function()? _removeOwner;
   _PcmSegment? segment;
