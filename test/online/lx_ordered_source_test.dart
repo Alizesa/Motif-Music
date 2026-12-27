@@ -238,6 +238,18 @@ void main() {
     expect(opens, ['A', 'A', 'C', 'C']);
   });
 
+  test('a duration mismatch preserves a cached URL for corrected metadata', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await playOne() as ControlledOnlineStream).input.close();
+    duration = 60000;
+    await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+    await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+    duration = 12000;
+    (await playOne() as ControlledOnlineStream).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'A', 'A']);
+  });
+
   test('a cached TX format failure still allows KW on the next play', () async {
     media['A'] = Uint8List(64);
     addresses['kw/A'] = 'B';

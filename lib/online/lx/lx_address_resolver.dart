@@ -127,6 +127,12 @@ final class LxAddressResolver {
       final script = await store.read(source);
       scope.check();
       final cache = playback && preloadBudget == null ? store.urls : null;
+      final durationScope = (
+        prepared.identity,
+        prepared.songId,
+        prepared.mediaMid,
+        prepared.durationMs,
+      );
       OnlineException? firstFailure;
       OnlineException? mediaFailure;
       for (final platform
@@ -227,7 +233,7 @@ final class LxAddressResolver {
             );
           }
           requesting = false;
-          cache?.candidate(key, uri, actual);
+          cache?.candidate(key, uri, actual, durationScope: durationScope);
         } on OnlineException catch (error) {
           scope.check();
           if (requesting && _coolDown(error)) cache?.fail(key, error);
@@ -254,12 +260,18 @@ final class LxAddressResolver {
         } on OnlineException catch (error) {
           scope.check();
           if (cache != null) {
-            // The same representation can still satisfy another tier.
-            final onlyQuality = error.kind == OnlineErrorKind.unsupportedQuality
-                ? actual
-                : null;
-            if (_coolDown(error)) cache.fail(key, error, uri, onlyQuality);
-            await cache.discard(uri, onlyQuality);
+            if (error is LxAudioCheckFailure &&
+                error.issue == LxAudioCheckIssue.wrongDuration) {
+              await cache.rejectDuration(key, uri, durationScope, error);
+            } else {
+              // The same representation can still satisfy another tier.
+              final onlyQuality =
+                  error.kind == OnlineErrorKind.unsupportedQuality
+                  ? actual
+                  : null;
+              if (_coolDown(error)) cache.fail(key, error, uri, onlyQuality);
+              await cache.discard(uri, onlyQuality);
+            }
             scope.check();
           }
           if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
@@ -300,6 +312,7 @@ final class LxAddressResolver {
       track.identity,
       track.songId,
       track.mediaMid,
+      track.durationMs,
       music['songmid'],
       music['hash'],
       quality.name,

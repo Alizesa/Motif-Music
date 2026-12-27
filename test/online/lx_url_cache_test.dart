@@ -66,6 +66,27 @@ void main() {
     await expectLater(cache.lookup('first', high), throwsA(same(mismatch)));
   });
 
+  test(
+    'duration cooldown follows the song across scripts sharing a URL',
+    () async {
+      final cache = restart();
+      const scope = ('qq:0:song', 1, 'one', 12000);
+      await cache.rejectDuration('first', url, scope, failure);
+      expect(
+        () => cache.candidate('second', url, quality, durationScope: scope),
+        throwsA(same(failure)),
+      );
+      cache.candidate(
+        'third',
+        url,
+        quality,
+        durationScope: ('qq:0:other', 2, 'two', 12000),
+      );
+      now = const Duration(seconds: 30);
+      cache.candidate('second', url, quality, durationScope: scope);
+    },
+  );
+
   test('linked failures expire together after 30 seconds', () async {
     final cache = restart();
     cache.candidate('first', url, quality);

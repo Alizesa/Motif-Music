@@ -4,6 +4,9 @@ import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
 import 'lx_http_connection.dart' show checkedLxUrl;
 
+/// Original track identity, song ID, media ID and expected duration in ms.
+typedef LxDurationScope = (String, int?, String?, int?);
+
 typedef _Failure = ({Duration until, OnlineException error});
 
 /// Shared by the scripts in one store. Only verified playback addresses
@@ -18,6 +21,7 @@ final class LxUrlCache {
   Duration get _now => _elapsed?.call() ?? _clock.elapsed;
   final _entries = <String, ({Uri url, String actualQuality})>{};
   final _failedUrls = <(Uri, OnlineQuality?), _Failure>{};
+  final _failedDurations = <(Uri, LxDurationScope), _Failure>{};
   final _failedSources = <String, _Failure>{};
   final _sourceUrls = <String, (Uri, OnlineQuality)>{};
   late final Future<void> _loaded = _load();
@@ -77,15 +81,39 @@ final class LxUrlCache {
     return entry?.actualQuality == quality.name ? entry?.url : null;
   }
 
-  void candidate(String key, Uri url, OnlineQuality quality) {
-    for (final tier in [null, quality]) {
-      final failure = _failedUrls[(url, tier)];
+  void candidate(
+    String key,
+    Uri url,
+    OnlineQuality quality, {
+    LxDurationScope? durationScope,
+  }) {
+    for (final failure in [
+      _failedUrls[(url, null)],
+      _failedUrls[(url, quality)],
+      if (durationScope != null) _failedDurations[(url, durationScope)],
+    ]) {
       if (failure != null && failure.until > _now) {
         _remember(_failedSources, key, failure);
         throw failure.error;
       }
     }
     _remember(_sourceUrls, key, (url, quality));
+  }
+
+  // The URL can still be valid for a different song or corrected metadata.
+  Future<void> rejectDuration(
+    String key,
+    Uri url,
+    LxDurationScope scope,
+    OnlineException error,
+  ) async {
+    final failure = (until: _now + const Duration(seconds: 30), error: error);
+    _remember(_failedSources, key, failure);
+    _remember(_failedDurations, (url, scope), failure);
+    if (_entries[key]?.url == url) {
+      _entries.remove(key);
+      await _save();
+    }
   }
 
   void fail(
