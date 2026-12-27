@@ -254,7 +254,7 @@ final class LxAddressResolver {
               return result;
             } on OnlineException catch (error) {
               scope.check();
-              if (cache != null) {
+              if (cache != null && !cache.superseded(key, uri)) {
                 if (error is LxAudioCheckFailure &&
                     error.issue == LxAudioCheckIssue.wrongDuration) {
                   await cache.rejectDuration(key, uri, durationScope, error);
@@ -274,6 +274,7 @@ final class LxAddressResolver {
               // Keep the failed URL cooled. A single source may ask its script
               // for a different address under the original selection deadline.
               if (cached != null &&
+                  cache?.superseded(key, uri) != true &&
                   error is LxExpiredMediaAddress &&
                   backends.takeCachedRefresh()) {
                 cached = null;

@@ -89,6 +89,13 @@ final class LxUrlCache {
     return entry?.actualQuality == quality.name ? entry?.url : null;
   }
 
+  // A parallel validation may already have committed a different address
+  // while this script or media probe was awaiting I/O.
+  bool superseded(String key, Uri? url) {
+    final current = _entries[key];
+    return current != null && current.url != url;
+  }
+
   void candidate(
     String key,
     Uri url,
@@ -101,11 +108,11 @@ final class LxUrlCache {
       if (durationScope != null) _failedDurations[(url, durationScope)],
     ]) {
       if (failure != null && failure.until > _now) {
-        _remember(_failedSources, key, failure);
+        if (!superseded(key, url)) _remember(_failedSources, key, failure);
         throw failure.error;
       }
     }
-    _remember(_sourceUrls, key, (url, quality));
+    if (!superseded(key, url)) _remember(_sourceUrls, key, (url, quality));
   }
 
   // The URL can still be valid for a different song or corrected metadata.
@@ -115,6 +122,7 @@ final class LxUrlCache {
     LxDurationScope scope,
     OnlineException error,
   ) async {
+    if (superseded(key, url)) return;
     final failure = _Failure(_now, error, url: url, scope: scope);
     _remember(_failedSources, key, failure);
     _remember(_failedDurations, (url, scope), failure);
@@ -130,6 +138,7 @@ final class LxUrlCache {
     Uri? url,
     OnlineQuality? onlyQuality,
   ]) {
+    if (superseded(key, url)) return;
     final failure = _Failure(_now, error, url: url, quality: onlyQuality);
     _remember(_failedSources, key, failure);
     if (url == null) return;

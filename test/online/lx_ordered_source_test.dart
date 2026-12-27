@@ -248,6 +248,29 @@ void main() {
     });
   }
 
+  test('a late failed probe leaves the concurrent winner playable', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    final started = Completer<void>(), release = Completer<void>();
+    beforeMedia = (_) async {
+      beforeMedia = null;
+      started.complete();
+      await release.future;
+    };
+    status['A'] = 410;
+    final failed = expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    await started.future;
+    addresses['tx/A'] = 'B';
+    try {
+      (await playOne() as ControlledOnlineStream).input.close();
+    } finally {
+      release.complete();
+    }
+    await failed;
+    (await playOne() as ControlledOnlineStream).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'B', 'B']);
+  });
+
   test('a refresh returning the same expired URL honors cooldown', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
     (await playOne() as ControlledOnlineStream).input.close();

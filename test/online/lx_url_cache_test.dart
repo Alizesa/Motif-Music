@@ -49,6 +49,23 @@ void main() {
     expect(await restart().lookup(key, quality), isNull);
   });
 
+  test('late failures cannot cool a newer successful binding', () async {
+    final cache = restart();
+    final newer = url.replace(query: 'token=two');
+    const scope = ('qq:0:song', 1, 'one', 12000);
+    await cache.lookup(key, quality);
+    cache.candidate(key, url, quality);
+    await cache.accept(key, newer, quality);
+    cache.fail(key, failure, url);
+    await cache.rejectDuration(key, url, scope, failure);
+    cache.fail(key, failure);
+    expect(await cache.lookup(key, quality), newer);
+    expect(await restart().lookup(key, quality), newer);
+    cache.candidate('peer', url, quality, durationScope: scope);
+    cache.fail('peer', failure, url);
+    expect(await cache.lookup(key, quality), newer);
+  });
+
   test('a tier mismatch only links candidates at that tier', () async {
     final cache = restart();
     const high = OnlineQuality.high;
