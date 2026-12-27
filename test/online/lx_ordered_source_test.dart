@@ -269,7 +269,47 @@ void main() {
     expect(opens, ['B', 'B']);
   });
 
-  test('cap scripts before checking declared tiers; preload, foreground and strict download stay independent', () async {
+  test('a standard-only QQ row still allows KW lossless playback and preload', () async {
+    final track = QqTrack(
+      mid: 'originalQQ',
+      mediaMid: 'originalMedia',
+      title: '曲目',
+      artists: const ['甲', '乙'],
+      album: '专辑',
+      durationMs: 12000,
+      qualityCatalogKnown: true,
+      qualitySizes: const {OnlineQuality.standard: 250},
+    );
+    unavailable.addAll(['tx/A', 'tx/B']);
+    media['A'] = flacFixture();
+    final warm = await registry.preload(
+      track,
+      OnlineQuality.lossless,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      scriptOrder: const [],
+      cancellation: owner,
+      mayUseOnline: () async => true,
+    );
+    expect(warm?.effectiveQuality, OnlineQuality.lossless);
+    warm!.input.close();
+    warm.owner.cancel();
+    final cold = await registry.resolve(
+      track,
+      OnlineQuality.lossless,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      cancellation: owner,
+    ) as ControlledOnlineStream;
+    expect(cold.effectiveQuality, OnlineQuality.lossless);
+    cold.input.close();
+    cold.owner.cancel();
+    const expected = ['tx/A/128k', 'tx/B/128k', 'kw/A/flac'];
+    expect(attempts, [...expected, ...expected]);
+    expect(detailCalls, 0);
+  });
+
+  test('TX uses QQ tiers for playback and keeps downloads exact', () async {
     final t = QqTrack(
       mid: 'originalQQ',
       mediaMid: 'originalMedia',

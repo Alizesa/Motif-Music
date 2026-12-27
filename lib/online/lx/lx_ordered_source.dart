@@ -97,7 +97,6 @@ Future<T> trySourceOrder<T>({
   required bool Function(PlaybackUrlResolver) registered,
   required PcmCancellation owner,
   bool allowQualityFallback = false,
-  Future<OnlineQuality> Function(PcmCancellation)? scriptQuality,
   void Function()? checkActive,
   void Function(PlaybackUrlResolver, LxPlatform?)? onFallback,
   required Future<T> Function(
@@ -130,60 +129,46 @@ Future<T> trySourceOrder<T>({
     final failedScripts = <PlaybackUrlResolver>{};
     var attempts = 0;
     DiagnosticSource? failedSource;
-    OnlineQuality? scriptTier;
-    for (var i = 0; i < sources.length;) {
+    for (final (source, platform) in orderedSourceCandidates(
+      sources,
+      quality,
+      allowQualityFallback: allowQualityFallback,
+    )) {
       check();
-      final start = i++;
-      final script = sources[start] is OrderedLxSource;
-      if (script) {
-        while (i < sources.length && sources[i] is OrderedLxSource) {
-          i++;
-        }
-        scriptTier ??= scriptQuality == null
-            ? quality
-            : await work.until(scriptQuality(work));
-      }
-      for (final (source, platform) in orderedSourceCandidates(
-        sources.sublist(start, i),
-        scriptTier ?? quality,
-        allowQualityFallback: allowQualityFallback,
-      )) {
-        check();
-        if (!registered(source) || failedScripts.contains(source)) continue;
+      if (!registered(source) || failedScripts.contains(source)) continue;
+      try {
+        if (attempts > 0) onFallback?.call(source, platform);
+        attempts++;
+        final pending = attempt(source, platform, work, accept);
+        final result = source is CancellablePlaybackSource
+            ? await pending
+            : await work.until(
+                pending,
+                discard: (late) {
+                  if (late is ControlledOnlineStream) late.input.close();
+                },
+              );
         try {
-          if (attempts > 0) onFallback?.call(source, platform);
-          attempts++;
-          final pending = attempt(source, platform, work, accept);
-          final result = source is CancellablePlaybackSource
-              ? await pending
-              : await work.until(
-                  pending,
-                  discard: (late) {
-                    if (late is ControlledOnlineStream) late.input.close();
-                  },
-                );
-          try {
-            check();
-            if (!registered(source)) {
-              throw const OnlineException(OnlineErrorKind.closed);
-            }
-            return result;
-          } catch (_) {
-            if (result is ControlledOnlineStream) result.input.close();
-            rethrow;
-          }
-        } on OnlineException catch (e) {
           check();
-          if (accepted || !canTryNextSource(e)) rethrow;
-          if (e.kind == OnlineErrorKind.scriptFailed) failedScripts.add(source);
-          if (e is LxAudioCheckFailure && audioFailure == null) {
-            audioFailure = e;
-            failedSource = source.sourceId == 'qq'
-                ? DiagnosticSource.qq
-                : DiagnosticSource.lx;
+          if (!registered(source)) {
+            throw const OnlineException(OnlineErrorKind.closed);
           }
-          last = e;
+          return result;
+        } catch (_) {
+          if (result is ControlledOnlineStream) result.input.close();
+          rethrow;
         }
+      } on OnlineException catch (e) {
+        check();
+        if (accepted || !canTryNextSource(e)) rethrow;
+        if (e.kind == OnlineErrorKind.scriptFailed) failedScripts.add(source);
+        if (e is LxAudioCheckFailure && audioFailure == null) {
+          audioFailure = e;
+          failedSource = source.sourceId == 'qq'
+              ? DiagnosticSource.qq
+              : DiagnosticSource.lx;
+        }
+        last = e;
       }
     }
     check();

@@ -210,7 +210,10 @@ class MusicSourceRegistry {
 
   bool _closed = false;
 
-  bool contains(String id) => sources.any((source) => source.id == id);
+  MusicSourceRegistration? _registration(String id) =>
+      _managed[id] ?? _builtIn.where((source) => source.id == id).firstOrNull;
+
+  bool contains(String id) => _registration(id) != null;
 
   String effectivePrimary(String id) =>
       id == lxOrderedSourceId || contains(id) ? id : 'qq';
@@ -315,29 +318,27 @@ class MusicSourceRegistry {
     if ((track.durationMs ?? 0) <= 0) {
       return null;
     }
-    final scriptTier = track.scriptTier(quality);
-    if (_needsQualityDetail(track, quality) && preferredSourceId != 'qq') {
-      return null;
-    }
-    final selected = _preloadCandidates(
-      preferredSourceId,
-      fallbackOrder,
-      scriptOrder,
-      scriptTier,
-    ).take(LxPreloadBudget.maxCandidates).toList(growable: false);
+    final needsTxDetail = _needsQualityDetail(track, quality);
+    final selected =
+        _preloadCandidates(
+              preferredSourceId,
+              fallbackOrder,
+              scriptOrder,
+              quality,
+            )
+            .takeWhile((entry) => entry.$2 != LxPlatform.tx || !needsTxDetail)
+            .take(LxPreloadBudget.maxCandidates)
+            .toList(growable: false);
     if (selected.isEmpty) return null;
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
     final budget = LxPreloadBudget();
     OnlineException? failure;
     for (final (source, platform) in selected) {
-      final script = source is LxPreloadSource;
-      if (script && _needsQualityDetail(track, quality)) break;
       if (identical(source, _builtIn.first.resolver) &&
           (track.mediaMid?.isEmpty ?? true)) {
         break;
       }
-      final tier = script ? scriptTier : quality;
       _checkActive(null);
       cancellation.check();
       if (revision != _changes.value ||
@@ -346,16 +347,11 @@ class MusicSourceRegistry {
         break;
       }
       if (failure != null) {
-        _orderedFallback(
-          trace,
-          source.sourceId,
-          tier,
-          platform,
-        );
+        _orderedFallback(trace, source.sourceId, quality, platform);
       }
       trace?.record(
         DiagnosticEvent.sourceRequest,
-        _sourceFacts(source.sourceId, tier),
+        _sourceFacts(source.sourceId, quality),
       );
       ControlledOnlineStream? stream;
       var accepted = false;
@@ -363,7 +359,7 @@ class MusicSourceRegistry {
         stream = source is LxPreloadSource
             ? await source.preload(
                 track,
-                tier,
+                quality,
                 cancellation,
                 budget: budget,
                 trace: trace,
@@ -371,7 +367,7 @@ class MusicSourceRegistry {
               )
             : await source.preload(
                 track,
-                tier,
+                quality,
                 cancellation,
                 budget: budget,
                 trace: trace,
@@ -384,13 +380,13 @@ class MusicSourceRegistry {
           throw const OnlineException(OnlineErrorKind.closed);
         }
         if (stream.sourceId != source.sourceId ||
-            stream.requestedQuality != tier ||
+            stream.requestedQuality != quality ||
             stream.uri.scheme != 'motif-controlled') {
           throw const OnlineException(OnlineErrorKind.malformedResponse);
         }
         trace?.record(DiagnosticEvent.sourceReady);
         accepted = true;
-        return stream.forPreference(quality);
+        return stream;
       } on OnlineException catch (error) {
         trace?.record(DiagnosticEvent.sourceFailure, diagnosticFailure(error));
         cancellation.check();
@@ -430,37 +426,40 @@ class MusicSourceRegistry {
     }
     final backends = LxBackendSelection();
     var scriptTrack = track;
-    var planned = !_needsQualityDetail(track, quality);
-    var tier = planned ? track.scriptTier(quality) : quality;
-    Future<OnlineQuality> plan(PcmCancellation? scope) async {
-      if (planned) return tier;
-      planned = true;
-      if (_needsQualityDetail(track, quality)) {
-        try {
-          final pending = publicDetail!(
-            track.mid,
-            songType: track.songType,
-          ).timeout(const Duration(seconds: 5));
-          final detail = await (scope?.until(pending) ?? pending);
-          if (track.matchesDetail(detail) && detail.qualitySizes.isNotEmpty) {
-            scriptTrack = track.withDetail(detail);
-            tier = scriptTrack.scriptTier(quality);
-          }
-        } on TimeoutException {
-          /* Unknown ceiling: retain the preference. */
-        } on OnlineException catch (e) {
-          if (e.kind != OnlineErrorKind.unavailable &&
-              e.kind != OnlineErrorKind.transport &&
-              e.kind != OnlineErrorKind.malformedResponse) {
-            rethrow;
-          }
+    var needsDetail = _needsQualityDetail(track, quality);
+    var legacyTier = needsDetail ? quality : track.scriptTier(quality);
+    Future<void> prepareDetail(PcmCancellation? scope) async {
+      needsDetail = false;
+      try {
+        final pending = publicDetail!(
+          track.mid,
+          songType: track.songType,
+        ).timeout(const Duration(seconds: 5));
+        final detail = await (scope?.until(pending) ?? pending);
+        if (track.matchesDetail(detail) && detail.qualitySizes.isNotEmpty) {
+          scriptTrack = track.withDetail(detail);
+          legacyTier = scriptTrack.scriptTier(quality);
         }
-      } else {
-        tier = track.scriptTier(quality);
+      } on TimeoutException {
+        // Continue with the original catalog row.
+      } on OnlineException catch (e) {
+        if (e.kind != OnlineErrorKind.unavailable &&
+            e.kind != OnlineErrorKind.transport &&
+            e.kind != OnlineErrorKind.malformedResponse) {
+          rethrow;
+        }
       }
       _checkActive(checkActive);
       scope?.check();
-      return tier;
+    }
+
+    bool usesTx(PlaybackUrlResolver? source, LxPlatform? platform) {
+      if (platform != null) return platform == LxPlatform.tx;
+      if (source is! OrderedLxSource) return true;
+      return lxQualityCandidates(
+        quality,
+        allowQualityFallback: true,
+      ).any((q) => source.supports(LxPlatform.tx, q));
     }
 
     Future<OnlineStream> play(
@@ -468,11 +467,15 @@ class MusicSourceRegistry {
       PcmCancellation? scope, {
       LxPlatform? platform,
     }) async {
-      final effective = id == 'qq'
+      final source = _registration(id)?.resolver;
+      if (needsDetail && id != 'qq' && usesTx(source, platform)) {
+        await prepareDetail(scope);
+      }
+      // Multi-platform LX resolvers intersect the preference with each
+      // catalog independently. Only legacy QQ-only scripts need a cap here.
+      final effective = id == 'qq' || source is OrderedLxSource
           ? quality
-          : planned
-          ? tier
-          : await plan(scope);
+          : legacyTier;
       final stream = await _attempt(
         id,
         id == 'qq' ? track : scriptTrack,
@@ -501,16 +504,10 @@ class MusicSourceRegistry {
       return trySourceOrder(
         sources: selected,
         quality: quality,
-        scriptQuality: plan,
         allowQualityFallback: true,
         owner: cancellation ?? PcmCancellation(),
         registered: _registered,
-        onFallback: (s, p) => _orderedFallback(
-          trace,
-          s.sourceId,
-          s.sourceId == 'qq' ? quality : tier,
-          p,
-        ),
+        onFallback: (s, p) => _orderedFallback(trace, s.sourceId, quality, p),
         checkActive: () => _checkActive(checkActive),
         attempt: (s, p, work, _) => play(s.sourceId, work, platform: p),
       );
@@ -528,12 +525,7 @@ class MusicSourceRegistry {
           !canTryNextSource(e)) {
         rethrow;
       }
-      _orderedFallback(
-        trace,
-        id,
-        id == 'qq' ? quality : await plan(cancellation),
-        null,
-      );
+      _orderedFallback(trace, id, quality, null);
       return play(id, cancellation);
     }
   }
@@ -610,8 +602,7 @@ class MusicSourceRegistry {
     _checkActive(checkActive);
     cancellation?.check();
     final managed = _managed[id];
-    final source =
-        managed ?? _builtIn.where((source) => source.id == id).firstOrNull;
+    final source = _registration(id);
     if (source == null) throw const OnlineException(OnlineErrorKind.closed);
     final resolver = source.resolver;
     final stream = resolver is OrderedLxSource
