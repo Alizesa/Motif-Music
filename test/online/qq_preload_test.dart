@@ -202,7 +202,7 @@ void main() {
   for (final (step, bytes, signature) in [
     ('id3Metadata', Uint8List.fromList([73, 68, 51, 9]), null),
     (
-      'mp3FirstFrame',
+      'signature',
       Uint8List.fromList(ascii.encode('OggSprivate-secret-path')),
       'ogg',
     ),

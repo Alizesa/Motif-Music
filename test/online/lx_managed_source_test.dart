@@ -807,6 +807,15 @@ void main() {
     stream.input.close();
   });
 
+  // Independent script outcomes must not reuse a previous URL or cooldown.
+  QqTrack distinctSong(int id) => QqTrack(
+    mid: track.mid,
+    songId: id,
+    title: track.title,
+    artists: track.artists,
+    album: track.album,
+  );
+
   test('an early failed candidate does not turn a later server reply into a network failure', () async {
     final id = await enable();
     // A later response can either resolve playback or be rejected by the
@@ -824,7 +833,11 @@ void main() {
     transientFailures = 1;
     noResult = true;
     await expectLater(
-      registry.resolve(track, OnlineQuality.standard, preferredSourceId: id),
+      registry.resolve(
+        distinctSong(2),
+        OnlineQuality.standard,
+        preferredSourceId: id,
+      ),
       throwsA(
         isA<OnlineException>().having(
           (error) => error.kind,
@@ -891,7 +904,7 @@ void main() {
         transportFailure = reason;
         await expectLater(
           registry.resolve(
-            track,
+            distinctSong(reason.index + 1),
             OnlineQuality.standard,
             preferredSourceId: id,
           ),
