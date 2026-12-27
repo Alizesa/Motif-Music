@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/services.dart' show ServicesBinding;
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 import '../diagnostics/diagnostic_failure.dart';
 import '../diagnostics/diagnostic_recorder.dart';
 import 'android_media_artwork.dart';
+import 'android_session_messenger.dart';
 import 'audio_engine.dart';
 import 'controlled_pcm.dart';
 import 'controlled_encoded.dart';
@@ -35,6 +37,8 @@ final class MpvAudioEngine
   }
 
   final PlayerApi _player;
+  AndroidSessionMessenger? _androidSession;
+
   late final _androidArtwork = Platform.isAndroid
       ? AndroidMediaArtwork(_player)
       : null;
@@ -202,7 +206,10 @@ final class MpvAudioEngine
   @override
   Stream<bool> get waitingForPlaybackBuffer => _player.stream.pausedForCache;
 
-  late final _position = _withControlled(_player.stream.position, (position) {
+  Duration _sessionPosition() =>
+      _trackPosition(_player.state.playback.position);
+
+  Duration _trackPosition(Duration position) {
     final track = _controlled;
     if (track == null) return position;
     if (track.finished) return track.duration;
@@ -211,7 +218,12 @@ final class MpvAudioEngine
     }
     final actual = track.offset + position;
     return actual > track.duration ? track.duration : actual;
-  });
+  }
+
+  late final _position = _withControlled(
+    _player.stream.position,
+    _trackPosition,
+  );
   @override
   Stream<Duration> get position => _position;
 
@@ -374,6 +386,13 @@ final class MpvAudioEngine
     // while the current one is playing.
     await _player.setPrefetchPlaylist(false);
     _androidArtwork?.clear();
+    if (Platform.isAndroid) {
+      final messenger = ServicesBinding.instance.defaultBinaryMessenger;
+      if (messenger is AndroidSessionMessenger) {
+        _androidSession = messenger;
+        messenger.position = _sessionPosition;
+      }
+    }
     await _player.setMediaSession(
       MediaSession(
         appName: 'Motif',
@@ -693,6 +712,8 @@ final class MpvAudioEngine
           rethrow;
         }
         committed = true;
+        // A paused seek can replace the segment without toggling play state.
+        if (!replace) _androidSession?.refreshPosition();
         if (replace) _androidArtwork?.show(track.artwork, useEmbedded: false);
         unawaited(_feed(track, next));
       });
@@ -904,6 +925,9 @@ final class MpvAudioEngine
         active?.segment?.source.abort();
       });
     } finally {
+      if (_androidSession?.position == _sessionPosition) {
+        _androidSession?.position = null;
+      }
       await stoppingDiagnostics;
       await _controlledErrors.close();
       await _mediaChange.close();

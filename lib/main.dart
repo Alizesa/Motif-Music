@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'audio/android_session_messenger.dart';
 import 'audio/audio_engine.dart';
 import 'features/home/motif_home_page.dart';
 import 'library/application/library_controller.dart';
@@ -20,7 +21,11 @@ import 'settings/online_playback_preferences.dart';
 import 'third_party_licenses.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isAndroid) {
+    AndroidPlaybackBinding();
+  } else {
+    WidgetsFlutterBinding.ensureInitialized();
+  }
   registerThirdPartyLicenses();
   MpvAudioKit.ensureInitialized();
   runApp(const MotifApp());
