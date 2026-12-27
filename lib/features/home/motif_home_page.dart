@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -94,6 +95,8 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final OnlinePlaybackSettingsController _settings;
   late final PreloadDiskCache _preloadCache;
   late final OnlinePlaybackController _playback;
+  static const _androidPlayback = MethodChannel('motif/playback');
+  bool _playbackActive = false;
   late final DesktopLyricController _desktopLyrics;
   int _selectedIndex = 0;
   final _playbackNotice = PlaybackErrorNotice();
@@ -175,6 +178,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       ),
       confirmLocal: _confirmLocal,
     )..addListener(_showPlaybackError);
+    if (Platform.isAndroid) _playback.addListener(_syncAndroidPlayback);
     _desktopLyrics = DesktopLyricController(
       playback: _playback,
       load: widget.qqMusic.lyrics,
@@ -210,6 +214,15 @@ class _MotifHomePageState extends State<MotifHomePage>
     return AppExitResponse.exit;
   }
 
+  void _syncAndroidPlayback() {
+    // Keep the CPU available across an automatic track change, even when
+    // mpv has already reported the previous item as paused at EOF.
+    final active = _playback.isPlaying || _playback.isLoading;
+    if (active == _playbackActive) return;
+    _playbackActive = active;
+    unawaited(_androidPlayback.invokeMethod<void>('setActive', active));
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _diagnostics.record(DiagnosticEvent.lifecycle, {
@@ -229,6 +242,12 @@ class _MotifHomePageState extends State<MotifHomePage>
     unawaited(_sessionSubscription?.cancel() ?? Future.value());
     (widget.accountApi ?? widget.qqMusic.accountApi)?.verify = null;
     _playback.removeListener(_showPlaybackError);
+    if (Platform.isAndroid) {
+      _playback.removeListener(_syncAndroidPlayback);
+      if (_playbackActive) {
+        unawaited(_androidPlayback.invokeMethod<void>('setActive', false));
+      }
+    }
     _desktopLyrics.dispose();
     _playbackNotice.dispose();
     _playback.dispose();
