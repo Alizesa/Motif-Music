@@ -207,8 +207,7 @@ final class LxApiRequest {
     final multipart = options['formData'];
     final allowsBody = method != 'GET' && method != 'HEAD';
     if (mobile &&
-        allowsBody &&
-        (method == 'POST' || value != null) &&
+        method == 'POST' &&
         form == null &&
         multipart == null &&
         !(value is Map && value['type'] == 'Buffer')) {

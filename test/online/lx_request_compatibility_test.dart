@@ -176,6 +176,21 @@ void main() {
     },
   );
 
+  test('only mobile POST defaults string bodies to JSON', () {
+    const body = 'a=测试&b=2';
+    for (final method in ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      final raw = request({'method': method, 'body': body});
+      expect(raw.headers, isNot(contains('content-type')));
+      expect(utf8.decode(raw.body!), body);
+      final json = request({
+        'method': method,
+        'body': body,
+        'headers': {'Content-Type': 'application/json'},
+      });
+      expect(utf8.decode(json.body!), jsonEncode(body));
+    }
+  });
+
   test('standard request methods accept bodies while CONNECT, TRACE and GET/HEAD bodies stay rejected', () {
     for (final method in ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
       final parsed = request({
