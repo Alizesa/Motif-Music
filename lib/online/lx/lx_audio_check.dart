@@ -51,6 +51,11 @@ final class LxAudioCheck {
     if (!durationMatches(durationMs)) {
       throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongDuration);
     }
+    // PCM WAV and ALAC are playable but have no exact LX download tier.
+    // Explicit codec and duration requirements still apply to playback.
+    if (downloadQuality == null && (codec == 'wav' || codec == 'alac')) {
+      return;
+    }
     final highRes = (depth ?? 0) > 16 || (rate ?? 0) > 48000;
     final knownFlac = codec == 'flac' && (depth ?? 0) > 0 && (rate ?? 0) > 0;
     final lossy = codec == 'mp3' || codec == 'aac';

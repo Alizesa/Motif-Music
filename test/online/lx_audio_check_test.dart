@@ -56,7 +56,7 @@ void main() {
       EncodedFixtureTransport(bytes),
       PcmCancellation(),
       sequential: true,
-      check: LxAudioCheck(expected),
+      check: LxAudioCheck(expected, playbackQuality: OnlineQuality.standard),
     )).close();
     await expectLater(
       openLxAudio(
@@ -68,6 +68,32 @@ void main() {
       throwsA(isA<LxAudioCheckFailure>()),
     );
   });
+  test('WAV and ALAC playback still checks duration and explicit codecs', () {
+    Matcher failsWith(LxAudioCheckIssue issue) => throwsA(
+      isA<LxAudioCheckFailure>().having((e) => e.issue, 'issue', issue),
+    );
+    for (final codec in ['wav', 'alac']) {
+      for (final quality in OnlineQuality.values) {
+        final playback = LxAudioCheck(12000, playbackQuality: quality);
+        playback.verify(codec, 12000);
+        expect(
+          () => playback.verify(codec, 5000),
+          failsWith(LxAudioCheckIssue.wrongDuration),
+        );
+        final download = LxAudioCheck(12000, downloadQuality: quality);
+        expect(
+          () => download.verify(codec, 12000),
+          failsWith(LxAudioCheckIssue.wrongQuality),
+        );
+      }
+      const ticket = LxAudioCheck(12000, expectedCodec: 'flac');
+      expect(
+        () => ticket.verify(codec, 12000),
+        failsWith(LxAudioCheckIssue.wrongCodec),
+      );
+    }
+  });
+
   test('AAC and M4A accept matching lossy tiers and reject lossless', () async {
     for (final (bytes, standard, high) in [
       (aacFixture(frames: 44, payloadBytes: 200), true, false),
