@@ -213,6 +213,40 @@ void main() {
     mayUseOnline: () async => true,
   );
 
+  test('playback rechecks cached media and downloads resolve independently', () async {
+    (await play()).input.close();
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, ['A', 'A']);
+    await download();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await play()).input.close();
+    expect(attempts, hasLength(3));
+  });
+
+  test('an expired cached address cools its source and identical URLs', () async {
+    (await play()).input.close();
+    status['A'] = 410;
+    addresses['tx/B'] = 'A';
+    order.add(ids['C']!);
+    final next = await play();
+    next.input.close();
+    expect(next.sourceId, ids['C']);
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
+    expect(opens, ['A', 'A', 'C', 'C']);
+  });
+
+  test('a script miss cools only that source and platform', () async {
+    unavailable.add('tx/A');
+    (await play()).input.close();
+    unavailable.clear();
+    (await play()).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(opens, ['B', 'B']);
+  });
+
   test('cap scripts before checking declared tiers; preload, foreground and strict download stay independent', () async {
     final t = QqTrack(
       mid: 'originalQQ',
@@ -255,6 +289,30 @@ void main() {
     cold.input.close();
     cold.owner.cancel();
     expect(attempts, ['tx/A/320k', 'tx/A/320k']);
+    final direct = await registry.resolve(
+      t,
+      OnlineQuality.high,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      cancellation: owner,
+    ) as ControlledOnlineStream;
+    expect(direct.effectiveQuality, OnlineQuality.high);
+    direct.input.close();
+    direct.owner.cancel();
+    expect(attempts, hasLength(2));
+    addresses['tx/A'] = 'C';
+    final standard = await registry.resolve(
+      t,
+      OnlineQuality.standard,
+      preferredSourceId: ids['A']!,
+      fallbackOrder: [ids['B']!],
+      cancellation: owner,
+    ) as ControlledOnlineStream;
+    expect(standard.effectiveQuality, OnlineQuality.standard);
+    standard.input.close();
+    standard.owner.cancel();
+    expect(attempts, ['tx/A/320k', 'tx/A/320k', 'tx/A/128k']);
+    expect(opens, ['A', 'A', 'A', 'C']);
     expect(qq.calls, isEmpty);
     await expectLater(
       download(quality: OnlineQuality.hiRes),
@@ -266,7 +324,7 @@ void main() {
         ),
       ),
     );
-    expect(attempts, hasLength(2));
+    expect(attempts, hasLength(3));
   });
 
   test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
@@ -697,6 +755,12 @@ void main() {
       expect(attempts, ['tx/A/128k']);
       expect(opens, ['A']);
       expect(qq.calls, isEmpty);
+
+      owner = PcmCancellation();
+      beforeMedia = null;
+      (await playOne() as ControlledOnlineStream).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A']);
     },
   );
 

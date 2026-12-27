@@ -449,11 +449,10 @@ void main() {
       },
     );
   }
-  test(
-    'a trusted redirect cannot transfer a body or API keys across schemes',
-    () async {
-      for (final status in [302, 307]) {
-        api.clear();
+  for (final status in [302, 307]) {
+    test(
+      'a trusted $status redirect cannot transfer a body or API keys across schemes',
+      () async {
         wire = (uri, _, _, _, _) async => uri.scheme == 'https'
             ? response(status, 'http://$old/result')
             : response();
@@ -484,9 +483,27 @@ void main() {
           );
           expect(api, hasLength(1));
         }
-      }
-    },
-  );
+      },
+    );
+  }
+  test('cached HTTP media still obeys the current TLS refusal', () async {
+    b = (_, _) async => {'url': 'http://$old/B.mp3'};
+    final stream = await registry.resolve(
+      track,
+      quality,
+      preferredSourceId: ids['B']!,
+      cancellation: owner,
+    ) as ControlledOnlineStream;
+    stream.input.close();
+    stream.owner.cancel();
+    a = (send, work) async {
+      await firstMiss(send, work);
+      return {'error': 'unavailable'};
+    };
+    await expectLater(play(), throwsA(isA<LxRequestException>()));
+    expect(scripts, ['B', 'A']);
+    expect(media.single.host, old);
+  });
   test('only the refused TLS hop is protected from cleartext, including redirect and media', () async {
     const relay = 'http://relay.fixture.invalid/start';
     wire = (uri, _, _, _, _) async {
@@ -572,8 +589,8 @@ void main() {
       expect(api.map((u) => u.scheme), ['https', 'https']);
     },
   );
-  test('a concurrent independent answer survives failure in either completion order', () async {
-    for (final peerFirst in [true, false]) {
+  for (final peerFirst in [true, false]) {
+    test('an independent answer survives failure with peerFirst=$peerFirst', () async {
       final both = Completer<void>(), release = Completer<void>();
       var n = 0;
       wire = (u, _, _, _, _) async {
@@ -592,8 +609,8 @@ void main() {
         return {'url': 'https://$cdn/A.mp3'};
       };
       expect(await play(), ids['A']);
-    }
-  });
+    });
+  }
   for (final status in [401, 403, 407, 429]) {
     test('HTTP $status still enforces authorization and cooldown', () async {
       wire = (u, _, _, _, _) async =>
