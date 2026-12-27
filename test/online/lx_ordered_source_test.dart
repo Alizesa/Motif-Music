@@ -168,9 +168,11 @@ void main() {
     registry.close();
     await temp.delete(recursive: true);
   });
-  Future<ControlledOnlineStream> play() async => await registry.resolve(
+  Future<ControlledOnlineStream> play([
+    OnlineQuality quality = OnlineQuality.standard,
+  ]) async => await registry.resolve(
     catalogTrack(duration: duration),
-    OnlineQuality.standard,
+    quality,
     preferredSourceId: lxOrderedSourceId,
     fallbackSourceId: 'qq',
     scriptOrder: order,
@@ -644,10 +646,11 @@ void main() {
     );
     final fields = ByteData.sublistView(short);
     fields.setUint64(18, (44100 << 44) | (1 << 41) | (15 << 36) | (12 * 44100));
-    final stream = await play();
+    media['B'] = flacFixture();
+    final stream = await play(OnlineQuality.lossless);
     stream.input.close();
     expect(stream.sourceId, ids['B']);
-    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(attempts, ['tx/A/flac', 'tx/B/flac']);
     expect(opens, ['A', 'B']);
     expect(bodies.every((body) => body.readers.single.closed), isTrue);
   });
@@ -722,6 +725,38 @@ void main() {
       expect(qq.calls, isEmpty);
     },
   );
+  test(
+    'a downgraded request still rejects media below its selected tier',
+    () async {
+      media['B'] = flacFixture();
+      final stream = await play(OnlineQuality.hiRes);
+      expect(stream.sourceId, ids['B']);
+      expect(stream.requestedQuality, OnlineQuality.hiRes);
+      expect(stream.effectiveQuality, OnlineQuality.lossless);
+      expect(attempts, ['tx/A/flac', 'tx/B/flac']);
+      expect(opens, ['A', 'B']);
+      stream.input.close();
+      stream.owner.cancel();
+    },
+  );
+  test('playback selects a tier per platform without widening a pin', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    unavailable.addAll(['tx/A', 'tx/B']);
+    catalog.rows[LxPlatform.kw] = [
+      kwRow({
+        'DURATION': '12',
+        'N_MINFO': 'level:mp3,bitrate:128,format:mp3,size:4.2M',
+      }),
+    ];
+    final stream = await play(OnlineQuality.hiRes);
+    expect(stream.requestedQuality, OnlineQuality.hiRes);
+    expect(stream.effectiveQuality, OnlineQuality.standard);
+    expect(attempts, ['tx/A/flac', 'tx/B/flac', 'kw/B/128k']);
+    expect(catalog.queries, [LxPlatform.kw]);
+    expect(qq.calls, isEmpty);
+    stream.input.close();
+    stream.owner.cancel();
+  });
   test('all original-platform scripts precede matching a different platform; pins stay exact', () async {
     unavailable.addAll(['tx/A', 'tx/B']);
     media['B'] = flacFixture();

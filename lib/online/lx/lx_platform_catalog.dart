@@ -23,9 +23,10 @@ enum LxMatchReason {
 typedef LxPlatformMatch = ({
   LxMatchReason reason,
   Map<String, Object?>? music,
+  OnlineQuality? quality,
   bool cached,
 });
-typedef _Match = ({LxMatchReason reason, _Song? song});
+typedef _Match = ({LxMatchReason reason, _Song? song, OnlineQuality? quality});
 
 /// Host-owned, anonymous first-page lookups, not a search API for scripts.
 /// Cache only bounded public metadata (including misses), never audio URLs.
@@ -44,12 +45,15 @@ final class LxPlatformCatalog {
     LxPlatform platform,
     QqTrack track,
     OnlineQuality quality,
-    PcmCancellation cancellation,
-  ) async {
+    PcmCancellation cancellation, {
+    bool allowQualityFallback = false,
+    Set<OnlineQuality>? supportedQualities,
+  }) async {
     cancellation.check();
     const insufficient = (
       reason: LxMatchReason.insufficientMetadata,
       music: null,
+      quality: null,
       cached: false,
     );
     final title = track.title.trim();
@@ -98,10 +102,20 @@ final class LxPlatformCatalog {
       }),
       LxPlatform.tx => throw StateError('QQ uses the original catalog'),
     };
+    final tiers = lxQualityCandidates(
+      quality,
+      allowQualityFallback: allowQualityFallback,
+    ).where((q) => supportedQualities?.contains(q) ?? true).toList();
     final key = (
       platform,
       quality,
-      jsonEncode([title, artists, track.album, duration]),
+      jsonEncode([
+        title,
+        artists,
+        track.album,
+        duration,
+        tiers.map((q) => q.name).toList(),
+      ]),
     );
     final now = _now();
     if (_cooldown[platform]?.isAfter(now) ?? false) {
@@ -112,6 +126,7 @@ final class LxPlatformCatalog {
       return (
         reason: cached.match.reason,
         music: cached.match.song?.musicInfo(),
+        quality: cached.match.quality,
         cached: true,
       );
     }
@@ -147,7 +162,15 @@ final class LxPlatformCatalog {
       final bytes = await readLxResponseBody(reply, 'GET', maximum: 256 * 1024);
       scope.check();
       final rows = _rows(platform, jsonDecode(utf8.decode(bytes)));
-      final result = _match(rows, platform, track, quality);
+      _Match result = (
+        reason: LxMatchReason.missingQuality,
+        song: null,
+        quality: null,
+      );
+      for (final tier in tiers) {
+        result = _match(rows, platform, track, tier);
+        if (result.reason != LxMatchReason.missingQuality) break;
+      }
       _cache.remove(key);
       if (_cache.length >= 48) _cache.remove(_cache.keys.first);
       _cache[key] = (
@@ -157,6 +180,7 @@ final class LxPlatformCatalog {
       return (
         reason: result.reason,
         music: result.song?.musicInfo(),
+        quality: result.quality,
         cached: false,
       );
     } on PcmCancelled {
@@ -245,7 +269,7 @@ _Match _match(
   );
   final best = exactAlbum.isEmpty ? matches.values : exactAlbum;
   if (best.length == 1) {
-    return (reason: LxMatchReason.matched, song: best.single);
+    return (reason: LxMatchReason.matched, song: best.single, quality: quality);
   }
   return (
     reason: best.isNotEmpty
@@ -254,6 +278,7 @@ _Match _match(
         ? LxMatchReason.missingQuality
         : LxMatchReason.noMatch,
     song: null,
+    quality: null,
   );
 }
 

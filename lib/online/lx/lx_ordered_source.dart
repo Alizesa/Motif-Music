@@ -62,8 +62,13 @@ abstract interface class LxPreloadSource
 /// another one, just as for a script-only download.
 Iterable<(PlaybackUrlResolver, LxPlatform?)> orderedSourceCandidates(
   List<PlaybackUrlResolver> sources,
-  OnlineQuality quality,
-) sync* {
+  OnlineQuality quality, {
+  bool allowQualityFallback = false,
+}) sync* {
+  final tiers = lxQualityCandidates(
+    quality,
+    allowQualityFallback: allowQualityFallback,
+  );
   var i = 0;
   while (i < sources.length) {
     final source = sources[i];
@@ -79,7 +84,7 @@ Iterable<(PlaybackUrlResolver, LxPlatform?)> orderedSourceCandidates(
     for (final p in LxPlatform.values) {
       for (var j = start; j < i; j++) {
         final script = sources[j] as OrderedLxSource;
-        if (script.supports(p, quality)) yield (script, p);
+        if (tiers.any((q) => script.supports(p, q))) yield (script, p);
       }
     }
   }
@@ -91,6 +96,7 @@ Future<T> trySourceOrder<T>({
   required OnlineQuality quality,
   required bool Function(PlaybackUrlResolver) registered,
   required PcmCancellation owner,
+  bool allowQualityFallback = false,
   Future<OnlineQuality> Function(PcmCancellation)? scriptQuality,
   void Function()? checkActive,
   void Function(PlaybackUrlResolver, LxPlatform?)? onFallback,
@@ -140,6 +146,7 @@ Future<T> trySourceOrder<T>({
       for (final (source, platform) in orderedSourceCandidates(
         sources.sublist(start, i),
         scriptTier ?? quality,
+        allowQualityFallback: allowQualityFallback,
       )) {
         check();
         if (!registered(source) || failedScripts.contains(source)) continue;

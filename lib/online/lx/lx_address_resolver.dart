@@ -36,10 +36,9 @@ typedef LxPublicDetail = Future<QqTrack> Function(
   required int songType,
 });
 
-typedef LxAudioTarget = ({Uri uri, int? durationMs});
+typedef LxAudioTarget = ({Uri uri, int? durationMs, OnlineQuality quality});
 
-/// Resolves candidates for one enabled script revision. Never changes the
-/// requested tier or selects other imported scripts.
+/// Resolves candidates for one enabled script revision.
 final class LxAddressResolver {
   const LxAddressResolver({
     required this.source,
@@ -85,11 +84,16 @@ final class LxAddressResolver {
     LxPlatform? onlyPlatform,
     bool requireDuration = false,
     required LxBackendSelection backends,
+    bool allowQualityFallback = false,
     LxPreloadBudget? preloadBudget,
     required FutureOr<T> Function(LxAudioTarget, PcmCancellation, LxPlatform)
     accept,
   }) async {
-    if (!source.qualities.contains(quality)) {
+    final tiers = lxQualityCandidates(
+      quality,
+      allowQualityFallback: allowQualityFallback,
+    );
+    if (!tiers.any(source.qualities.contains)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
     }
     final scope = PcmCancellation();
@@ -101,7 +105,16 @@ final class LxAddressResolver {
       scope.check();
       final prepared = preloadBudget != null
           ? track
-          : await _prepareTrack(track, quality, scope, trace);
+          : await _prepareTrack(
+              track,
+              onlyPlatform != null && onlyPlatform != LxPlatform.tx
+                  ? null
+                  : tiers
+                        .where((q) => source.supports(LxPlatform.tx, q))
+                        .firstOrNull,
+              scope,
+              trace,
+            );
       scope.check();
       if ((requireDuration || onlyPlatform != null) &&
           (prepared.durationMs ?? 0) <= 0) {
@@ -113,12 +126,32 @@ final class LxAddressResolver {
       OnlineException? mediaFailure;
       for (final platform
           in onlyPlatform == null ? LxPlatform.values : [onlyPlatform]) {
-        if (!source.supports(platform, quality)) continue;
+        final supported = tiers
+            .where((q) => source.supports(platform, q))
+            .toSet();
+        if (supported.isEmpty) continue;
+        final OnlineQuality actual;
         scope.check();
         final Uri uri;
         try {
           Map<String, Object?>? music;
           if (platform == LxPlatform.tx) {
+            // LX permits 128k on sparse QQ rows without size hints.
+            final tier = supported
+                .where(
+                  (q) =>
+                      !allowQualityFallback ||
+                      q == OnlineQuality.standard ||
+                      (prepared.qualitySizes[q] ?? 0) > 0,
+                )
+                .firstOrNull;
+            if (tier == null) {
+              firstFailure ??= const OnlineException(
+                OnlineErrorKind.unsupportedQuality,
+              );
+              continue;
+            }
+            actual = tier;
             music = lxQqMusicInfo(prepared);
           } else {
             trace?.record(DiagnosticEvent.lxPlatformMatch, {
@@ -127,7 +160,14 @@ final class LxAddressResolver {
             });
             final LxPlatformMatch match;
             try {
-              match = await catalog.match(platform, prepared, quality, scope);
+              match = await catalog.match(
+                platform,
+                prepared,
+                quality,
+                scope,
+                allowQualityFallback: allowQualityFallback,
+                supportedQualities: supported,
+              );
             } on OnlineException catch (error) {
               trace?.record(DiagnosticEvent.lxPlatformMatch, {
                 DiagnosticField.platform: platform,
@@ -155,12 +195,13 @@ final class LxAddressResolver {
                   : DiagnosticResult.succeeded,
             });
             if (music == null) continue;
+            actual = match.quality!;
           }
           uri = await _scriptAddress(
             script,
             platform,
             music,
-            quality,
+            actual,
             scope,
             trace,
             preloadBudget: preloadBudget,
@@ -184,7 +225,7 @@ final class LxAddressResolver {
         scope.check();
         try {
           return await accept(
-            (uri: uri, durationMs: prepared.durationMs),
+            (uri: uri, durationMs: prepared.durationMs, quality: actual),
             scope,
             platform,
           );
@@ -290,7 +331,7 @@ final class LxAddressResolver {
 
   Future<QqTrack> _prepareTrack(
     QqTrack track,
-    OnlineQuality quality,
+    OnlineQuality? quality,
     PcmCancellation work,
     DiagnosticTrace? trace,
   ) async {
@@ -299,9 +340,10 @@ final class LxAddressResolver {
         ((track.durationMs ?? 0) > 0 &&
             track.artists.isNotEmpty &&
             track.title.trim().isNotEmpty &&
-            (!source.supports(LxPlatform.tx, quality) ||
+            (quality == null ||
                 (track.mediaMid != null &&
-                    track.qualitySizes.containsKey(quality))))) {
+                    (track.qualityCatalogKnown ||
+                        track.qualitySizes.containsKey(quality)))))) {
       trace?.record(DiagnosticEvent.lxCatalog, {
         DiagnosticField.state: DiagnosticResult.skipped,
       });
@@ -347,7 +389,9 @@ final class LxAddressResolver {
         durationMs: (track.durationMs ?? 0) > 0
             ? track.durationMs
             : extra.durationMs,
-        qualitySizes: {...extra.qualitySizes, ...track.qualitySizes},
+        qualitySizes: track.qualityCatalogKnown
+            ? track.qualitySizes
+            : {...extra.qualitySizes, ...track.qualitySizes},
       );
     } on Exception catch (error) {
       if (error is! OnlineException && error is! TimeoutException) rethrow;

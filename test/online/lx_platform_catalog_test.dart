@@ -67,6 +67,33 @@ void main() {
     });
     expect(info['interval'], '03:00');
   });
+  test('fallback caches the selected tier separately from strict and restricted matches', () async {
+    Future<LxPlatformMatch> lookup({
+      bool fallback = true,
+      Set<OnlineQuality>? supported,
+    }) => catalog.match(
+      LxPlatform.kg,
+      catalogTrack(),
+      OnlineQuality.hiRes,
+      PcmCancellation(),
+      allowQualityFallback: fallback,
+      supportedQualities: supported,
+    );
+    final first = await lookup();
+    expect(first.quality, OnlineQuality.lossless);
+    expect(first.music, isNotNull);
+    final strict = await lookup(fallback: false);
+    expect(strict.reason, LxMatchReason.missingQuality);
+    expect(strict.quality, isNull);
+    final restricted = await lookup(
+      supported: {OnlineQuality.high, OnlineQuality.standard},
+    );
+    expect(restricted.quality, OnlineQuality.standard);
+    final cached = await lookup();
+    expect(cached.cached, isTrue);
+    expect(cached.quality, OnlineQuality.lossless);
+    expect(wire.queries, hasLength(3));
+  });
   test('zero-size entry is not an available quality', () async {
     wire.rows[LxPlatform.kw] = [
       kwRow({'N_MINFO': 'level:ff,bitrate:2000,format:flac,size:0.0M'}),

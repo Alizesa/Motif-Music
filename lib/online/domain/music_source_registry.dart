@@ -267,6 +267,7 @@ class MusicSourceRegistry {
       for (final (source, platform) in orderedSourceCandidates(
         selected,
         quality,
+        allowQualityFallback: true,
       )) {
         if (source is! PreloadPlaybackSource) return;
         if (source is LxPreloadSource) {
@@ -290,8 +291,9 @@ class MusicSourceRegistry {
     if (id == 'qq' && source is PreloadPlaybackSource) {
       yield (source, null);
     } else if (source is LxPreloadSource) {
+      final tiers = lxQualityCandidates(quality, allowQualityFallback: true);
       final platform = LxPlatform.values
-          .where((platform) => source.supports(platform, quality))
+          .where((platform) => tiers.any((q) => source.supports(platform, q)))
           .firstOrNull;
       if (platform != null) yield (source, platform);
     }
@@ -500,6 +502,7 @@ class MusicSourceRegistry {
         sources: selected,
         quality: quality,
         scriptQuality: plan,
+        allowQualityFallback: true,
         owner: cancellation ?? PcmCancellation(),
         registered: _registered,
         onFallback: (s, p) => _orderedFallback(

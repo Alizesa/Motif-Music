@@ -391,7 +391,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     final release = _lifetime.listen(work.cancel);
     final detach = cancellation.listen(work.cancel);
     try {
-      final ({Uri uri, int? durationMs}) target;
+      final LxAudioTarget target;
       try {
         // The worker observes cancellation and reaps its process before returning.
         target = await address.resolve(
@@ -522,9 +522,6 @@ final class _ManagedLxSource implements LxPreloadSource {
     LxBackendSelection? backends,
     LxPreloadBudget? preloadBudget,
   }) async {
-    if (!source.qualities.contains(quality)) {
-      throw const OnlineException(OnlineErrorKind.unsupportedQuality);
-    }
     final selection =
         backends ?? preloadBudget?.backends ?? LxBackendSelection();
     final owner = PcmCancellation();
@@ -537,24 +534,28 @@ final class _ManagedLxSource implements LxPreloadSource {
       work.check();
       final useMediaChecks =
           open == null || onlyPlatform != null || preloadBudget != null;
-      final input = await address.select(
+      final (input, effectiveQuality) = await address.select(
         track,
         quality,
         work,
         trace,
         onlyPlatform: onlyPlatform,
         requireDuration: useMediaChecks,
+        allowQualityFallback: true,
         backends: selection,
         preloadBudget: preloadBudget,
-        accept: (target, scope, platform) => _probePlayback(
-          target,
-          owner,
-          scope,
-          platform,
-          trace,
-          useMediaChecks: useMediaChecks,
-          backends: selection,
-          preloadBudget: preloadBudget,
+        accept: (target, scope, platform) async => (
+          await _probePlayback(
+            target,
+            owner,
+            scope,
+            platform,
+            trace,
+            useMediaChecks: useMediaChecks,
+            backends: selection,
+            preloadBudget: preloadBudget,
+          ),
+          target.quality,
         ),
       );
       if (work.cancelled) {
@@ -574,6 +575,7 @@ final class _ManagedLxSource implements LxPreloadSource {
         ),
         sourceId: sourceId,
         requestedQuality: quality,
+        effectiveQuality: effectiveQuality,
         input: owned,
         owner: owner,
       );
@@ -623,7 +625,10 @@ final class _ManagedLxSource implements LxPreloadSource {
                   trace: trace,
                 ),
                 probe,
-                check: LxAudioCheck(target.durationMs),
+                check: LxAudioCheck(
+                  target.durationMs,
+                  playbackQuality: target.quality,
+                ),
                 preload: preloadBudget,
               )
             : open!(target.uri, owner, probe),

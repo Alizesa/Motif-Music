@@ -697,11 +697,11 @@ void main() {
   }
 
   test(
-    'an unsupported requested tier is reported before any API or media request',
+    'sparse QQ playback falls back to standard but downloads stay exact',
     () async {
       final id = await enable();
       await expectLater(
-        registry.resolve(track, OnlineQuality.lossless, preferredSourceId: id),
+        transfer(id, quality: OnlineQuality.lossless),
         throwsA(
           isA<OnlineException>().having(
             (error) => error.kind,
@@ -713,6 +713,16 @@ void main() {
       expect(fetched, isEmpty);
       expect(opened, isEmpty);
       expect(handled, 0);
+      final stream = await registry.resolve(
+        track,
+        OnlineQuality.lossless,
+        preferredSourceId: id,
+      ) as ControlledOnlineStream;
+      expect(stream.requestedQuality, OnlineQuality.lossless);
+      expect(stream.effectiveQuality, OnlineQuality.standard);
+      expect(handled, 1);
+      stream.input.close();
+      stream.owner.cancel();
     },
   );
 

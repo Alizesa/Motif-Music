@@ -12,6 +12,13 @@ enum LxPlatform {
   final String label;
 }
 
+Iterable<OnlineQuality> lxQualityCandidates(
+  OnlineQuality preferred, {
+  required bool allowQualityFallback,
+}) => allowQualityFallback
+    ? OnlineQuality.values.reversed.where((q) => q.index <= preferred.index)
+    : [preferred];
+
 final class LxMusicCapabilities {
   LxMusicCapabilities._(this.byPlatform);
 
