@@ -5,6 +5,8 @@ import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
+import '../artwork_tint.dart';
+
 /// The session owns one image for both System UI surfaces. Keep the artwork
 /// separate from the buttons, text and timeline that Android draws over it.
 class AndroidMediaArtwork {
@@ -82,25 +84,7 @@ class AndroidMediaArtwork {
   }
 }
 
-const _mint = Color(0xff91c8b0);
 const _surface = Color(0xff101311);
-
-// Sample a small grid so that a single bright edge cannot set the whole tint.
-Future<Color> _tint(ui.Image cover) async {
-  final pixels = await cover.toByteData();
-  if (pixels == null) return _mint;
-  var r = 0, g = 0, b = 0;
-  for (var y = 1; y < 16; y += 2) {
-    for (var x = 1; x < 16; x += 2) {
-      final i =
-          ((cover.height * y ~/ 16) * cover.width + cover.width * x ~/ 16) * 4;
-      r += pixels.getUint8(i);
-      g += pixels.getUint8(i + 1);
-      b += pixels.getUint8(i + 2);
-    }
-  }
-  return Color.fromARGB(255, r ~/ 64, g ~/ 64, b ~/ 64);
-}
 
 Future<CoverArt> renderMediaArtwork(
   ui.Image? cover, {
@@ -111,7 +95,9 @@ Future<CoverArt> renderMediaArtwork(
   final width = square ? 256 : 512;
   final bounds = Rect.fromLTWH(0, 0, width.toDouble(), 256);
   final art = square ? bounds : const Rect.fromLTWH(256, 0, 256, 256);
-  final tint = cover == null || square ? _mint : await _tint(cover);
+  final tint = cover == null || square
+      ? artworkMint
+      : await sampleArtworkTint(cover);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   canvas.drawColor(tint, BlendMode.src);
@@ -120,7 +106,7 @@ Future<CoverArt> renderMediaArtwork(
   } else {
     final disc = Paint()..color = _surface;
     canvas.drawCircle(art.center, 99, disc);
-    canvas.drawCircle(art.center, 36, disc..color = _mint);
+    canvas.drawCircle(art.center, 36, disc..color = artworkMint);
     canvas.drawCircle(art.center, 8, disc..color = _surface);
   }
   if (!square) {

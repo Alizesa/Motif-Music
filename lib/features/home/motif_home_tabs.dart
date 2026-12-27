@@ -7,6 +7,7 @@ import '../../online/qq/auth/qq_session_manager.dart';
 import '../../online/qq/qq_home_controller.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../player/catalog_player_widgets.dart';
+import 'featured_card.dart';
 
 class MotifHomeTab extends StatelessWidget {
   const MotifHomeTab({
@@ -98,6 +99,21 @@ class MotifHomeTab extends StatelessWidget {
   }
 }
 
+// Radio and Heart Radar load on tap. Use the songs already on the home page
+// for previews without drawing a new radio batch or querying recent playlists.
+List<Uri> _featuredCovers(QqHomeController home) {
+  final daily = home.daily.map((track) => track.artwork).whereType<Uri>();
+  final covers = <Uri>{?daily.firstOrNull};
+  for (final shelf in home.feed?.shelves ?? const <QqSongShelf>[]) {
+    for (final song in shelf.pages.expand((page) => page)) {
+      final uri = song.track?.artwork ?? song.artwork;
+      if (uri != null) covers.add(uri);
+      if (covers.length == 3) return covers.toList();
+    }
+  }
+  return (covers..addAll(daily)).take(3).toList();
+}
+
 class _FeaturedCarousel extends StatefulWidget {
   const _FeaturedCarousel({
     this.controller,
@@ -139,7 +155,9 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel>
     super.build(context);
     final theme = Theme.of(context);
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
-    final loggedIn = widget.controller?.sessions.account != null;
+    final home = widget.controller;
+    final loggedIn = home != null && home.sessions.account != null;
+    final covers = loggedIn ? _featuredCovers(home) : const <Uri>[];
     final actions = [widget.onDaily, widget.onRadio, widget.onHeartRadar];
     return Column(
       children: [
@@ -152,41 +170,15 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel>
             itemCount: _cards.length,
             itemBuilder: (context, index) {
               final (title, count, icon, subtitle) = _cards[index];
-              return Card(
-                margin: const EdgeInsets.symmetric(horizontal: 4),
-                child: InkWell(
-                  key: ValueKey('home-featured-$index'),
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: actions[index],
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(icon, color: theme.colorScheme.primary),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                title,
-                                style: theme.textTheme.titleLarge,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (count != null)
-                          Text(count, style: theme.textTheme.headlineSmall),
-                        Text(subtitle),
-                        Text(
-                          loggedIn ? '查看歌曲' : '登录后查看',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              return FeaturedCard(
+                key: ValueKey('home-featured-$index'),
+                title: title,
+                count: count,
+                icon: icon,
+                subtitle: subtitle,
+                action: loggedIn ? '查看歌曲' : '登录后查看',
+                cover: covers.isEmpty ? null : covers[index % covers.length],
+                onTap: actions[index],
               );
             },
           ),

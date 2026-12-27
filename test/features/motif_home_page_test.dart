@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
@@ -602,6 +603,63 @@ void main() {
       }, signedIn: true);
     },
   );
+  testWidgets('featured covers use distinct home songs and clear on logout', (
+    t,
+  ) async {
+    setPhoneView(t, const Size(390, 800));
+    await withSearchAccount(t, (sessions, auth, catalog) async {
+      const feedCover = 'https://qpic.y.qq.com/music_cover/song/300';
+      catalog.reply = (r) async {
+        final rpc =
+            r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value as Map;
+        final module = rpc['module'] as String;
+        final data = <String, Object?>{...homeData(module, 1)};
+        if (module == 'music.srfDissInfo.DissInfo') {
+          data['songlist'] = [
+            songJson(),
+            songJson(mid: 'duplicate'),
+            songJson(mid: 'otherSong')..['albummid'] = 'album002',
+          ];
+        } else {
+          data['v_shelf'] = [
+            ...data['v_shelf'] as List,
+            {
+              'id': 'songs',
+              'v_niche': [
+                {
+                  'v_card': [
+                    {
+                      'type': 200,
+                      'id': 101,
+                      'title': '首页歌曲',
+                      'cover': feedCover,
+                    },
+                  ],
+                },
+              ],
+            },
+          ];
+        }
+        return accountModuleResponse(r, data);
+      };
+      await pumpHome(t, sessions: sessions, auth: auth);
+      Uri? cover(int i) => t
+          .widget<FeaturedCard>(find.byKey(ValueKey('home-featured-$i')))
+          .cover;
+      expect(cover(0)?.path, endsWith('album001.jpg'));
+      await t.tap(find.byKey(const ValueKey('home-featured-dot-1')));
+      await t.pumpAndSettle();
+      expect(cover(1).toString(), feedCover);
+      await t.tap(find.byKey(const ValueKey('home-featured-dot-2')));
+      await t.pumpAndSettle();
+      expect(cover(2)?.path, endsWith('album002.jpg'));
+      expect(catalog.requests, hasLength(2));
+      await sessions.logout();
+      await t.pumpAndSettle();
+      expect(cover(2), isNull);
+    }, signedIn: true);
+  });
+
   testWidgets(
     'signed-in pull refresh updates cached homepage sections; guest shelves stay hidden after logout',
     (t) async {
