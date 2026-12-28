@@ -112,7 +112,6 @@ class _MotifHomePageState extends State<MotifHomePage>
   final _playbackNotice = PlaybackErrorNotice();
   QqHomeController? _home;
   StreamSubscription<QqSessionStatus>? _sessionSubscription;
-  int? _sessionEpoch;
 
   bool get _useSideNavigation =>
       defaultTargetPlatform == TargetPlatform.windows;
@@ -211,12 +210,16 @@ class _MotifHomePageState extends State<MotifHomePage>
       api.verify = (challenge) => showQqVerification(context, challenge);
       _home = QqHomeController(sessions: sessions, api: api)
         ..addListener(_homeChanged);
-      _sessionEpoch = sessions.epoch;
-      _sessionSubscription = sessions.changes.listen((_) {
+      var accountId = sessions.account?.id;
+      _sessionSubscription = sessions.changes.listen((status) {
         if (!mounted) return;
-        if (_sessionEpoch != sessions.epoch) {
-          _sessionEpoch = sessions.epoch;
-          _playback.releaseCatalogQueue();
+        // Renewal changes the epoch. A login attempt temporarily has no ID.
+        if (status != QqSessionStatus.authenticating) {
+          final nextId = sessions.account?.id;
+          if (accountId != null && accountId != nextId) {
+            _playback.releaseCatalogQueue();
+          }
+          accountId = nextId;
         }
         setState(() {});
       });

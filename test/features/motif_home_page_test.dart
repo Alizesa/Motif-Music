@@ -217,6 +217,58 @@ void main() {
     }
   }
 
+  testWidgets('renewal keeps the restored queue until logout', (t) async {
+    await withSearchAccount(t, (sessions, auth, _) async {
+      final store = MemorySessionStore()
+        ..value = PlaybackSession(
+          tracks: [playbackTrack(1), playbackTrack(2)],
+          currentIndex: 1,
+          position: const Duration(seconds: 42),
+        );
+      await pumpHome(t, sessions: sessions, auth: auth, sessionStore: store);
+      expect(
+        await sessions.renew(sessions.snapshot, testCredential(key: 'renewed')),
+        isTrue,
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Song 2'), findsOneWidget);
+      expect(store.value!.tracks, hasLength(2));
+      expect(store.value!.currentIndex, 1);
+      expect(store.value!.position, const Duration(seconds: 42));
+      expect(engine.openCount, 0);
+
+      await sessions.logout();
+      await t.pumpAndSettle();
+      expect(find.text('Song 2'), findsNothing);
+      expect(store.value!.tracks, isEmpty);
+    }, signedIn: true);
+  });
+
+  testWidgets('first login keeps the queue and switching accounts clears it', (
+    t,
+  ) async {
+    await withSearchAccount(t, (sessions, auth, _) async {
+      final store = MemorySessionStore()
+        ..value = PlaybackSession(tracks: [playbackTrack(1)], currentIndex: 0);
+      await pumpHome(t, sessions: sessions, auth: auth, sessionStore: store);
+      Future<void> login(String id) async {
+        final attempt = await sessions.beginLogin();
+        expect(
+          await sessions.completeLogin(attempt, testCredential(id: id)),
+          isTrue,
+        );
+        await t.pumpAndSettle();
+      }
+
+      await login('42');
+      expect(store.value!.tracks, hasLength(1));
+      await login('42');
+      expect(store.value!.tracks, hasLength(1));
+      await login('84');
+      expect(store.value!.tracks, isEmpty);
+    });
+  });
+
   testWidgets(
     'catalog filters keep the keyword, ignore an old tab, and open a real playlist without starting playback',
     (t) async {
