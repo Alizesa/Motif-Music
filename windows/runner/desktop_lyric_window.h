@@ -11,7 +11,9 @@
 class DesktopLyricWindow {
  public:
   DesktopLyricWindow(HWND main, std::function<void()> display_changed,
-                     std::function<void()> lock_requested);
+                     std::function<void()> lock_requested,
+                     std::function<BOOL(POINT*)> cursor_pos = GetCursorPos,
+                     std::function<SHORT(int)> key_state = GetAsyncKeyState);
   ~DesktopLyricWindow();
   RECT WorkArea() const;
   double Scale() const;
@@ -39,5 +41,7 @@ class DesktopLyricWindow {
   bool locked_ = false, pressing_ = false;
   POINT saved_{}, down_{};
   std::function<void()> display_changed_, lock_requested_;
+  std::function<BOOL(POINT*)> cursor_pos_;
+  std::function<SHORT(int)> key_state_;
 };
 #endif

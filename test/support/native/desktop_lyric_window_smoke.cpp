@@ -21,7 +21,21 @@ int main() {
   const std::vector<uint8_t> pixels(32 * 16 * 4, 255);
   int result = [&]() {
     int requests = 0;
-    DesktopLyricWindow lyrics(main, []() {}, [&]() { ++requests; });
+    // SendMessage does not change physical input on this private desktop.
+    POINT cursor{100, 100};
+    bool held = true;
+    const int primary =
+        GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+    DesktopLyricWindow lyrics(
+        main, []() {}, [&]() { ++requests; },
+        [&](POINT* p) {
+          *p = cursor;
+          return TRUE;
+        },
+        [&](int key) -> SHORT {
+          if (key != primary) return 0;
+          return held ? -1 : 1;
+        });
     if (lyrics.Present(1, 4096, 16, pixels, {}, 80, false, false)) return 3;
     if (!lyrics.Present(2, 32, 16, pixels, {0, 0, 8, 16}, 80, false, false))
       return 4;
@@ -39,7 +53,21 @@ int main() {
     SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
     SendMessageW(hwnd, WM_TIMER, 1, 0);
     if (requests != 0) return 14;
+    // The overlay misses WM_LBUTTONUP. Only the recent-press bit remains.
     SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    held = false;
+    SendMessageW(hwnd, WM_TIMER, 1, 0);
+    if (requests != 0 || GetCapture() == hwnd) return 18;
+    // It can also miss WM_MOUSEMOVE while the primary button is still down.
+    held = true;
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    cursor.y -= GetSystemMetrics(SM_CYDRAG);
+    SendMessageW(hwnd, WM_TIMER, 1, 0);
+    if (requests != 0 || GetCapture() == hwnd) return 19;
+    // A long press with slight movement still fires exactly once.
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    cursor.x += GetSystemMetrics(SM_CXDRAG) - 1;
+    SendMessageW(hwnd, WM_TIMER, 1, 0);
     SendMessageW(hwnd, WM_TIMER, 1, 0);
     if (requests != 1) return 15;
     if (!lyrics.Present(3, 16, 32, pixels, {0, 0, 16, 4}, 100, true, true))

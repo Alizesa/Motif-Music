@@ -8,6 +8,10 @@ namespace {
 constexpr wchar_t kClass[] = L"MotifDesktopLyricOverlay";
 constexpr UINT_PTR kPressTimer = 1;
 constexpr UINT kLongPressMs = 500;
+bool ReachedDragThreshold(POINT down, POINT cursor) {
+  return std::abs(cursor.x - down.x) >= GetSystemMetrics(SM_CXDRAG) ||
+         std::abs(cursor.y - down.y) >= GetSystemMetrics(SM_CYDRAG);
+}
 RECT MonitorArea(HMONITOR monitor) {
   MONITORINFO info{};
   info.cbSize = sizeof(info);
@@ -22,10 +26,14 @@ LONG Limit(LONG value, LONG low, LONG high) {
 }  // namespace
 
 DesktopLyricWindow::DesktopLyricWindow(HWND main, std::function<void()> changed,
-                                       std::function<void()> lock_requested)
+                                       std::function<void()> lock_requested,
+                                       std::function<BOOL(POINT*)> cursor_pos,
+                                       std::function<SHORT(int)> key_state)
     : main_(main),
       display_changed_(std::move(changed)),
-      lock_requested_(std::move(lock_requested)) {}
+      lock_requested_(std::move(lock_requested)),
+      cursor_pos_(std::move(cursor_pos)),
+      key_state_(std::move(key_state)) {}
 DesktopLyricWindow::~DesktopLyricWindow() {
   Hide();
   if (window_) DestroyWindow(window_);
@@ -197,7 +205,10 @@ LRESULT CALLBACK DesktopLyricWindow::Procedure(HWND hwnd, UINT message,
     if (message == WM_NCHITTEST)
       return self->locked_ ? HTTRANSPARENT : HTCLIENT;
     if (message == WM_LBUTTONDOWN && !self->locked_) {
-      GetCursorPos(&self->down_);
+      if (!self->cursor_pos_(&self->down_)) {
+        self->CancelPress();
+        return 0;
+      }
       SetCapture(hwnd);
       self->pressing_ = true;
       SetTimer(hwnd, kPressTimer, kLongPressMs, nullptr);
@@ -208,11 +219,9 @@ LRESULT CALLBACK DesktopLyricWindow::Procedure(HWND hwnd, UINT message,
       self->CancelPress();
     if (message == WM_MOUSEMOVE && self->pressing_) {
       POINT p{};
-      GetCursorPos(&p);
-      if (!(wparam & MK_LBUTTON)) {
+      if (!(wparam & MK_LBUTTON) || !self->cursor_pos_(&p)) {
         self->CancelPress();
-      } else if (std::abs(p.x - self->down_.x) >= GetSystemMetrics(SM_CXDRAG) ||
-                 std::abs(p.y - self->down_.y) >= GetSystemMetrics(SM_CYDRAG)) {
+      } else if (ReachedDragThreshold(self->down_, p)) {
         // Hand a real drag back to the native move loop and its work-area clamp.
         self->CancelPress();
         return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
@@ -221,8 +230,15 @@ LRESULT CALLBACK DesktopLyricWindow::Procedure(HWND hwnd, UINT message,
       return 0;
     }
     if (message == WM_TIMER && wparam == kPressTimer && self->pressing_) {
+      // A background overlay can miss both movement and release outside it.
+      const int primary =
+          GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+      POINT p{};
+      const bool held = (self->key_state_(primary) & 0x8000) != 0 &&
+                        self->cursor_pos_(&p) &&
+                        !ReachedDragThreshold(self->down_, p);
       self->CancelPress();
-      if (self->lock_requested_) self->lock_requested_();
+      if (held && self->lock_requested_) self->lock_requested_();
       return 0;
     }
     if (message == WM_MOVING) {
