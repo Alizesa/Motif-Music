@@ -247,10 +247,12 @@ class _MotifHomePageState extends State<MotifHomePage>
     if (state == AppLifecycleState.resumed) {
       unawaited(_desktopLyrics.onResume());
     }
-    if (Platform.isAndroid &&
-        (state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.paused ||
-            state == AppLifecycleState.detached)) {
+    final background =
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    if (background) unawaited(_playback.flushSession());
+    if (Platform.isAndroid && background) {
       // The screen can turn off just after a foreground confirmation opens.
       // Resolve that exact route without waiting for another rendered frame.
       final picker = _versionPicker;

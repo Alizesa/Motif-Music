@@ -150,6 +150,18 @@ void main() {
     },
   );
 
+  test('a resume point is scoped to the requested media entry', () async {
+    const point = Duration(milliseconds: 42500);
+    await engine.openQueue(const [
+      AudioTrack(uri: '/track.flac', title: 'Local', start: point),
+    ]);
+    expect(player.opened.single.start, point);
+    await engine.openQueue(const [
+      AudioTrack(uri: '/other.flac', title: 'Other'),
+    ]);
+    expect(player.opened.single.start, isNull);
+  });
+
   test('native diagnostics record transitions and numeric codes without using the raw log', () async {
     final diagnostics = DiagnosticRecorder();
     final stream = DiagnosticPlayerStream();

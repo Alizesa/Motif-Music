@@ -18,6 +18,7 @@ class OnlinePlaybackPreferences {
 
   const OnlinePlaybackPreferences({
     this.mode = PlaybackMode.listLoop,
+    this.rememberPosition = true,
     this.quality = OnlineQuality.standard,
     this.preloadNext = true,
     this.preloadCacheMiB = defaultPreloadCacheMiB,
@@ -28,6 +29,7 @@ class OnlinePlaybackPreferences {
   });
 
   final PlaybackMode mode;
+  final bool rememberPosition;
   final OnlineQuality quality;
   final bool preloadNext;
   final int preloadCacheMiB;
@@ -63,6 +65,7 @@ class OnlinePlaybackPreferences {
   Map<String, Object?> toJson() => {
     'quality': quality.name,
     if (mode != PlaybackMode.listLoop) 'mode': mode.name,
+    if (!rememberPosition) 'rememberPosition': false,
     if (!preloadNext) 'preloadNext': false,
     'preloadCacheMiB': preloadCacheMiB,
     'preferredSourceId': preferredSourceId,
@@ -117,6 +120,7 @@ class OnlinePlaybackPreferences {
               .where((m) => m.name == json['mode'])
               .firstOrNull ??
           PlaybackMode.listLoop,
+      rememberPosition: json['rememberPosition'] != false,
       quality: qualities.single,
       preloadCacheMiB: capacity is int && preloadCacheOptions.contains(capacity)
           ? capacity
@@ -136,6 +140,7 @@ class OnlinePlaybackPreferences {
   OnlinePlaybackPreferences copyWith({
     OnlineQuality? quality,
     PlaybackMode? mode,
+    bool? rememberPosition,
     bool? preloadNext,
     int? preloadCacheMiB,
     String? preferredSourceId,
@@ -168,6 +173,7 @@ class OnlinePlaybackPreferences {
       }
       return OnlinePlaybackPreferences(
         mode: mode ?? this.mode,
+        rememberPosition: rememberPosition ?? this.rememberPosition,
         quality: quality ?? this.quality,
         preloadNext: preloadNext ?? this.preloadNext,
         preloadCacheMiB: capacity,
@@ -181,6 +187,7 @@ class OnlinePlaybackPreferences {
         : fallbackSourceId ?? this.fallbackSourceId;
     return OnlinePlaybackPreferences(
       mode: mode ?? this.mode,
+      rememberPosition: rememberPosition ?? this.rememberPosition,
       quality: quality ?? this.quality,
       preloadNext: preloadNext ?? this.preloadNext,
       preloadCacheMiB: capacity,

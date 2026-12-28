@@ -356,6 +356,7 @@ final class MpvAudioEngine
             .map(
               (track) => Media(
                 track.uri,
+                start: track.start,
                 extras: {
                   'title': track.title,
                   if (track.artist != null) 'artist': track.artist,
@@ -412,6 +413,7 @@ final class MpvAudioEngine
   Future<void> openControlledPcm(
     ControlledPcmInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,
@@ -449,7 +451,8 @@ final class MpvAudioEngine
           input.frames > 128 * 1024 * 1024) {
         throw ArgumentError('Unsupported controlled PCM layout');
       }
-      await _openSegment(track, 0, replace: true);
+      final frame = start != null && input.seekable ? track.frameAt(start) : 0;
+      await _openSegment(track, frame, replace: true);
     } catch (_) {
       track.closeInput();
       rethrow;
@@ -462,6 +465,7 @@ final class MpvAudioEngine
   Future<void> openControlledEncoded(
     ControlledEncodedInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,
@@ -510,6 +514,7 @@ final class MpvAudioEngine
         await _player.open(
           Media(
             server.uri.toString(),
+            start: input.seekable ? start : null,
             extras: {
               'title': title,
               'artist': ?artist,
@@ -858,12 +863,7 @@ final class MpvAudioEngine
     if (!track.input.seekable || track.finished) {
       throw StateError('当前测试音频无法跳转，请重新播放。');
     }
-    final frame =
-        (position.inMicroseconds *
-                track.input.sampleRate ~/
-                Duration.microsecondsPerSecond)
-            .clamp(0, track.input.frames - 1);
-    await _openSegment(track, frame, replace: false);
+    await _openSegment(track, track.frameAt(position), replace: false);
   }
 
   @override
@@ -967,6 +967,11 @@ final class _ControlledTrack {
     microseconds: frame * Duration.microsecondsPerSecond ~/ input.sampleRate,
   );
   Duration get duration => durationAt(input.frames);
+  int frameAt(Duration position) =>
+      (position.inMicroseconds *
+              input.sampleRate ~/
+              Duration.microsecondsPerSecond)
+          .clamp(0, input.frames - 1);
 
   void listenToOwner(PcmCancellation? owner, void Function() onCancel) {
     _removeOwner = owner?.listen(onCancel);

@@ -47,7 +47,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       diskCache: preloadCache,
     );
     _preloadPreferences = settings.value;
-    settings.addListener(_preloadSettingsChanged);
+    _rememberPosition = settings.isReady && settings.value.rememberPosition;
+    settings.addListener(_settingsChanged);
     resolver.sources.changes.addListener(_resetPreload);
     if (engine case BufferedAudioEngine buffering) {
       _subscriptions.add(
@@ -58,23 +59,36 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
     _subscriptions.addAll([
       engine.playWhenReady.listen((value) {
-        if (_waitingForMedia) return;
+        if (isRestored && !_opening) return;
+        if (_playing && !value && !_opening) _saveProgress();
         _playing = value;
         _clearPreloadPause();
         if (!value && !_loading) _pausePreloadAfterCompletionSignal();
         _notify();
       }),
       engine.position.listen((value) {
-        if (_waitingForMedia) return;
+        if (isRestored || _opening) return;
+        // mpv can publish its initial zero after open has already returned.
+        if (_startingAtPosition) {
+          if (value <= Duration.zero) return;
+          if (value < _duration) _startingAtPosition = false;
+        }
         // Actual forward progress can recover a native read/decoder hiccup. It
         // must not erase a failed request to replace the still-playing song.
         if (!_loading && _playing && value > _position) _engineFailed = false;
         _position = value;
+        _scheduleProgressSave();
         _maybePreload();
         _notify();
       }),
       engine.duration.listen((value) {
-        if (_waitingForMedia) return;
+        if (_opening) {
+          if (value > Duration.zero) _openingDuration = value;
+          return;
+        }
+        if (isRestored || (_startingAtPosition && value <= Duration.zero)) {
+          return;
+        }
         _duration = value;
         _notify();
       }),
@@ -83,6 +97,16 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (isRestored) return;
         _completed = value;
         if (value && !_loading && !_engineFailed) {
+          _saveProgress();
+          // A replacement recording can be shorter than the catalog says.
+          // If the initial seek hit EOF, leave this selection ready to replay.
+          if (_startingAtPosition) {
+            _startingAtPosition = false;
+            _position = Duration.zero;
+            _playing = false;
+            _notify();
+            return;
+          }
           if (_current != null) {
             unawaited(_advance(automatic: true));
           } else if (_localFile != null) {
@@ -128,6 +152,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   final PlaybackSessionStore? sessionStore;
   Future<void> _sessionWrites = Future.value();
   PlaybackSession? _lastSession;
+  Timer? _progressSave;
+  late bool _rememberPosition;
   DiagnosticTrace? _playingTrace;
   final RecommendationQueue queue = RecommendationQueue();
   late final RecommendationContinuation continuation;
@@ -157,6 +183,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool _completed = false;
   int _generation = 0;
   int? _openingGeneration;
+  Duration? _openingDuration;
+  bool _startingAtPosition = false;
   ({int generation, bool navigating})? _confirmation;
   bool _engineFailed = false;
   String? _error;
@@ -182,10 +210,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       !_loading &&
       hasMedia &&
       _duration > Duration.zero;
-  bool get isRestored =>
-      _currentUri == null && (_current != null || _localFile != null);
-  bool get _waitingForMedia =>
-      isRestored && (!_loading || _openingGeneration != _generation);
+  bool get isRestored => _currentUri == null && _hasSelection;
+  bool get _opening => _loading && _openingGeneration == _generation;
   bool get isLoading => _loading;
   // A version picker may stay open indefinitely. Only real work or a still
   // playing previous song needs the CPU while a choice is outstanding.
@@ -243,23 +269,67 @@ class OnlinePlaybackController extends ChangeNotifier {
         _localFile = local;
         _external = _localTrack(local);
       }
-      _duration = Duration(
-        milliseconds: local?.metadata.durationMs ?? _current?.durationMs ?? 0,
-      );
-      if (missingLocal) _rememberQueue();
+      _lastSession = session;
+      _duration = _metadataDuration;
+      _position = Duration.zero;
+      if (_rememberPosition && !missingLocal && isRestored) {
+        if (session.duration > Duration.zero) _duration = session.duration;
+        _position = _safePosition(session.position, _duration);
+      }
+      if (missingLocal || session.position != _position) _rememberQueue();
       _notify();
     } catch (_) {
       // A damaged snapshot or temporarily unavailable index must not block play.
     }
   }
 
+  Duration get _metadataDuration => Duration(
+    milliseconds: _localFile?.metadata.durationMs ?? _current?.durationMs ?? 0,
+  );
+
+  // A start beyond EOF can immediately advance the native player. Require a
+  // known duration and leave the last five seconds for a fresh replay.
+  static Duration _safePosition(Duration position, Duration duration) =>
+      position > Duration.zero &&
+          duration - position > const Duration(seconds: 5)
+      ? position
+      : Duration.zero;
+
+  Duration get _sessionDuration =>
+      _duration > Duration.zero ? _duration : _metadataDuration;
+  bool get _hasSelection => _current != null || _localFile != null;
+  bool get _canRecordPosition =>
+      !_closed && sessionStore != null && _rememberPosition && _hasSelection;
+  Duration get _sessionPosition => _canRecordPosition && !_completed
+      ? _safePosition(_position, _sessionDuration)
+      : Duration.zero;
+
+  void _scheduleProgressSave() {
+    if (!_canRecordPosition || _progressSave != null) return;
+    // One timer for any number of native ticks, including Android background
+    // playback. No recurring work while the player is idle.
+    _progressSave = Timer(const Duration(seconds: 20), _saveProgress);
+  }
+
+  void _saveProgress() {
+    _progressSave?.cancel();
+    _progressSave = null;
+    if (_canRecordPosition && _lastSession?.position != _sessionPosition) {
+      _rememberQueue();
+    }
+  }
+
   void _rememberQueue() {
     final store = sessionStore;
     if (_closed || store == null) return;
+    _progressSave?.cancel();
+    _progressSave = null;
     final session = _lastSession = PlaybackSession(
       tracks: queue.tracks,
       currentIndex: _current == null ? null : queue.currentIndex,
       localFileId: _localFile?.id,
+      position: _sessionPosition,
+      duration: _sessionDuration,
       shuffleOrder: mode == PlaybackMode.shuffle && queue.tracks.isNotEmpty
           ? _shuffle.snapshot(queue)
           : const [],
@@ -272,11 +342,15 @@ class OnlinePlaybackController extends ChangeNotifier {
         await store.save(session);
       } catch (_) {
         // Playback remains available on a full disk or read-only profile.
+        if (identical(session, _lastSession)) _lastSession = null;
       }
     });
   }
 
-  Future<void> flushSession() => _sessionWrites;
+  Future<void> flushSession() {
+    _saveProgress();
+    return _sessionWrites;
+  }
 
   int get _remaining => mode == PlaybackMode.shuffle && queue.tracks.isNotEmpty
       ? _shuffle.remaining(queue)
@@ -300,8 +374,26 @@ class OnlinePlaybackController extends ChangeNotifier {
         : queue.currentIndex,
   };
 
-  void _preloadSettingsChanged() {
-    if (identical(_preloadPreferences, settings.value)) {
+  void _settingsChanged() {
+    final next = settings.value;
+    final remember = settings.isReady && next.rememberPosition;
+    if (_rememberPosition != remember) {
+      _rememberPosition = remember;
+      if (!remember && isRestored) _position = Duration.zero;
+      if (_hasSelection) _rememberQueue();
+    }
+    // The preloader keys leases by preferences identity. A position-only
+    // edit must neither drop a ready lease nor restart a failed attempt.
+    final old = _preloadPreferences;
+    if (identical(old, next) ||
+        (old.mode == next.mode &&
+            old.quality == next.quality &&
+            old.preloadNext == next.preloadNext &&
+            old.preloadCacheMiB == next.preloadCacheMiB &&
+            old.preferredSourceId == next.preferredSourceId &&
+            old.fallbackSourceId == next.fallbackSourceId &&
+            listEquals(old.scriptOrder, next.scriptOrder) &&
+            listEquals(old.fallbackOrder, next.fallbackOrder))) {
       _notify(); // Saving/initialization state also drives the mode button.
       return;
     }
@@ -402,7 +494,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     final index = _neighbor();
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
-    _preloader.onEligibleProgress(next, settings.value);
+    _preloader.onEligibleProgress(next, _preloadPreferences);
   }
 
   Future<bool> playQueue(
@@ -454,6 +546,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           queue.tracks.indexWhere((t) => t.identity == track.identity),
         ),
         navigating: navigating,
+        resume: isRestored && identical(track, _current),
       ),
     );
   }
@@ -462,6 +555,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     QqTrack track,
     void Function() commitQueue, {
     bool navigating = false,
+    bool resume = false,
   }) async {
     if (_closed) return false;
     _clearPreloadPause();
@@ -487,6 +581,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       if (!isCurrent()) return false;
       if (!settings.isReady) throw StateError('Preferences unavailable');
       final preferences = settings.value;
+      final preloadPreferences = _preloadPreferences;
       stage = DiagnosticStage.resolve;
       final resolved = await resolver.resolve(
         track,
@@ -516,7 +611,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         isCurrent: isCurrent,
         cancellation: intent,
         trace: trace,
-        takePreloaded: () => _preloader.take(track, preferences, intent),
+        takePreloaded: () => _preloader.take(track, preloadPreferences, intent),
       );
       if (resolved.stream case ControlledOnlineStream stream) managed = stream;
       if (!isCurrent()) return false;
@@ -524,6 +619,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (!isCurrent()) return;
         stage = DiagnosticStage.engine;
         _openingGeneration = generation;
+        _openingDuration = null;
         _engineFailed = false;
         final input = managed?.input;
         final medium = switch (input) {
@@ -544,6 +640,23 @@ class OnlinePlaybackController extends ChangeNotifier {
           ControlledEncodedInput(:final seekable) => seekable,
           _ => null,
         };
+        final length = switch (input) {
+          ControlledPcmInput(:final frames, :final sampleRate)
+              when sampleRate > 0 =>
+            Duration(
+              microseconds:
+                  frames * Duration.microsecondsPerSecond ~/ sampleRate,
+            ),
+          _ =>
+            VerifiedAudioDuration.of(input) ??
+                Duration(
+                  milliseconds:
+                      resolved.localFile?.metadata.durationMs ??
+                      track.durationMs ??
+                      0,
+                ),
+        };
+        final start = resume && seekable != false ? _resumeStart(length) : null;
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: medium,
           DiagnosticField.quality:
@@ -566,6 +679,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             await (player as ControlledPcmAudioEngine).openControlledPcm(
               input,
               title: track.title,
+              start: start,
               artist: track.artists.join('、'),
               album: track.album,
               artwork: artwork,
@@ -580,6 +694,7 @@ class OnlinePlaybackController extends ChangeNotifier {
                 .openControlledEncoded(
                   input,
                   title: track.title,
+                  start: start,
                   artist: track.artists.join('、'),
                   album: track.album,
                   artwork: artwork,
@@ -596,6 +711,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             AudioTrack(
               uri: resolved.uri,
               title: track.title,
+              start: start,
               artist: track.artists.join('、'),
               album: track.album,
               artwork: artwork,
@@ -625,9 +741,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             _notify();
           });
         }
-        _position = Duration.zero;
-        _completed = false;
-        _rememberQueue();
+        _commitTimeline(length, start);
         trace?.record(DiagnosticEvent.playbackReady, {
           DiagnosticField.medium: medium,
         });
@@ -657,6 +771,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       if (identical(_intent, intent)) _intent = null;
       if (isCurrent()) {
         _resetPreload();
+        if (isRestored) _playing = false;
         _loading = false;
         _requested = null;
         _notify();
@@ -664,12 +779,32 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
   }
 
+  Duration? _resumeStart(Duration length) {
+    if (!_rememberPosition) return null;
+    final point = _safePosition(
+      _position,
+      length > Duration.zero ? length : _duration,
+    );
+    return point > Duration.zero ? point : null;
+  }
+
+  void _commitTimeline(Duration length, Duration? start) {
+    _startingAtPosition = start != null;
+    _position = start ?? Duration.zero;
+    _duration =
+        _openingDuration ??
+        (start != null && length == Duration.zero ? _duration : length);
+    _completed = false;
+    _rememberQueue();
+  }
+
   /// The library route has already verified this file using playFile.
   Future<void> playLocal(LocalAudioFile file) => _openLocal(file);
 
-  AudioTrack _localTrack(LocalAudioFile file) => AudioTrack(
+  AudioTrack _localTrack(LocalAudioFile file, {Duration? start}) => AudioTrack(
     uri: file.location.locator,
     title: file.displayTitle,
+    start: start,
     artist: file.metadata.artist.isEmpty ? null : file.metadata.artist,
     album: file.metadata.album.isEmpty ? null : file.metadata.album,
   );
@@ -696,11 +831,14 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();
         }
-        final track = _localTrack(file);
+        final length = Duration(milliseconds: file.metadata.durationMs ?? 0);
+        final start = resume ? _resumeStart(length) : null;
+        final track = _localTrack(file, start: start);
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: DiagnosticMedium.file,
         });
         _openingGeneration = generation;
+        _openingDuration = null;
         _engineFailed = false;
         await engine.openQueue([track]);
         if (_closed || generation != _generation) {
@@ -711,7 +849,6 @@ class OnlinePlaybackController extends ChangeNotifier {
           _shuffle.reset();
         }
         _error = null;
-        _completed = false;
         _stopWatchingControlled();
         _current = null;
         _localFile = file;
@@ -719,8 +856,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _seekAllowed = true;
         _currentUri = track.uri;
         _playingTrace = trace;
-        _position = Duration.zero;
-        _rememberQueue();
+        _commitTimeline(length, start);
         trace?.record(DiagnosticEvent.playbackReady, {
           DiagnosticField.medium: DiagnosticMedium.file,
         });
@@ -738,6 +874,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       rethrow;
     } finally {
       if (!_closed && generation == _generation) {
+        if (isRestored) _playing = false;
         _loading = false;
         _notify();
       }
@@ -768,9 +905,11 @@ class OnlinePlaybackController extends ChangeNotifier {
     _stopWatchingControlled();
     continuation.stop();
     queue.clear();
+    _startingAtPosition = false;
     if (isRestored) {
       _external = null;
       _duration = Duration.zero;
+      _position = Duration.zero;
     }
     if (_current != null && _currentUri != null) {
       _external = AudioTrack(uri: _currentUri!, title: _current!.title);
@@ -876,7 +1015,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
     if (_playing) _resetPreload();
     _action(action);
-    if (isRestored && _localFile != null) {
+    if ((isRestored || _completed) && _localFile != null) {
       await _reopenLocal();
       return;
     }
@@ -894,6 +1033,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       await _serializeEngine(() async {
         if (!_closed && generation == _generation) {
           await (pause ? engine.pause() : engine.play());
+          if (pause && generation == _generation) _saveProgress();
         }
       });
     } catch (error) {
@@ -905,6 +1045,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<void> seek(Duration target) async {
     if (_closed || _loading || isRestored) return;
+    _startingAtPosition = false;
     _resetPreload();
     _action(DiagnosticAction.seek, target: target);
     final generation = _generation;
@@ -955,8 +1096,12 @@ class OnlinePlaybackController extends ChangeNotifier {
   void _onNativeQueue(AudioQueueSnapshot snapshot) {
     if (_closed) return;
     _nativeQueue = snapshot;
+    // A transient empty native playlist (including a failed load) is not an
+    // application queue release. Keep navigation and the last snapshot intact.
+    if (_hasSelection && snapshot.currentTrack == null) return;
     if (!_loading && snapshot.currentTrack?.uri != _currentUri) {
       _resetPreload();
+      _startingAtPosition = false;
       _generation++;
       _intent?.cancel();
       _stopWatchingControlled();
@@ -1009,9 +1154,10 @@ class OnlinePlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     if (_closed) return;
+    _saveProgress();
     _closed = true;
     _resetPreload();
-    settings.removeListener(_preloadSettingsChanged);
+    settings.removeListener(_settingsChanged);
     resolver.sources.changes.removeListener(_resetPreload);
     if (engine case ApplicationQueueAudioEngine navigation) {
       navigation.useApplicationQueueNavigation(false);

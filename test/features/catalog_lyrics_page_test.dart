@@ -38,6 +38,7 @@ class _Engine extends FakeAudioEngine implements ControlledEncodedAudioEngine {
   Future<void> openControlledEncoded(
     ControlledEncodedInput input, {
     required String title,
+    Duration? start,
     required String identity,
     String? artist,
     String? album,

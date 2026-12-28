@@ -70,6 +70,23 @@ void main() {
   RadioListTile<PlaybackQualityMode> tile(WidgetTester tester, String name) =>
       tester.widget(find.byKey(ValueKey('quality-$name')));
 
+  testWidgets('position memory defaults on and can be disabled independently', (
+    tester,
+  ) async {
+    final store = MemoryPlaybackPreferencesStore();
+    final settings = OnlinePlaybackSettingsController(store);
+    addTearDown(settings.dispose);
+    await open(tester, online: settings);
+    final option = find.widgetWithText(SwitchListTile, '记忆歌曲播放位置');
+    await tester.scrollUntilVisible(option, 160);
+    expect(tester.widget<SwitchListTile>(option).value, isTrue);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(option).value, isFalse);
+    expect(store.value.rememberPosition, isFalse);
+    expect(store.value.preloadNext, isTrue);
+  });
+
   testWidgets(
     'preload switch is on by default and saving off survives reopening',
     (tester) async {

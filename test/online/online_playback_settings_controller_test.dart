@@ -8,6 +8,29 @@ import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'playback_fakes.dart';
 
 void main() {
+  test(
+    'all preference versions remember position by default and preserve opt-out',
+    () {
+      for (final version in [1, 2, 3]) {
+        final old = OnlinePlaybackPreferences.fromJson({
+          'version': version,
+          'quality': 'high',
+          'preferredSourceId': 'qq',
+          if (version == 2) 'scriptOrder': ['backup'],
+          if (version == 3) 'fallbackOrder': ['backup'],
+        });
+        expect(old.rememberPosition, isTrue);
+        final saved = old
+            .copyWith(rememberPosition: false)
+            .copyWith(mode: PlaybackMode.shuffle);
+        final reopened = OnlinePlaybackPreferences.fromJson(saved.toJson());
+        expect(reopened.rememberPosition, isFalse);
+        expect(reopened.mode, PlaybackMode.shuffle);
+        expect(reopened.copyWith(fallbackOrder: []).rememberPosition, isFalse);
+      }
+    },
+  );
+
   test('disk cache defaults to 1 GiB; explicit capacities including zero survive edits and restart', () {
     const defaults = OnlinePlaybackPreferences();
     expect(defaults.preloadCacheBytes, 1024 * 1024 * 1024);

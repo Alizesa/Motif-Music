@@ -132,6 +132,8 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
               const Text('音质信息不足、版本冲突或存在多个同等版本时，会请你确认。'),
               if (widget.onlineSettings case final settings?) ...[
                 const SizedBox(height: 28),
+                _positionOption(settings),
+                const SizedBox(height: 28),
                 _preloadOption(settings),
               ],
             ],
@@ -167,6 +169,26 @@ class _PlaybackSettingsPageState extends State<PlaybackSettingsPage> {
           .showSnackBar(SnackBar(content: Text(message)));
     }
   }
+
+  Widget _positionOption(OnlinePlaybackSettingsController settings) =>
+      AnimatedBuilder(
+        animation: settings,
+        builder: (context, _) => Card(
+          child: SwitchListTile(
+            key: const ValueKey('remember-playback-position'),
+            title: const Text('记忆歌曲播放位置'),
+            subtitle: const Text('重新打开应用后，点播放可从上次的位置继续。关闭后仍会保留播放队列。'),
+            value: settings.value.rememberPosition,
+            onChanged: settings.isReady && !settings.isSaving
+                ? (value) => unawaited(
+                    settings.save(
+                      settings.value.copyWith(rememberPosition: value),
+                    ),
+                  )
+                : null,
+          ),
+        ),
+      );
 
   Widget _preloadOption(
     OnlinePlaybackSettingsController settings,

@@ -1219,6 +1219,7 @@ final class _ControlledPlayer extends FakeAudioEngine
   Future<void> openControlledPcm(
     ControlledPcmInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,
@@ -1239,6 +1240,7 @@ final class _ControlledPlayer extends FakeAudioEngine
   Future<void> openControlledEncoded(
     ControlledEncodedInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,

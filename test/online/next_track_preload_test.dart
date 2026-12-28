@@ -354,6 +354,18 @@ void main() {
       },
     );
   }
+  test('position memory changes preserve a failed preload attempt', () async {
+    source.warm = backup.warm = (_, _, _) async =>
+        throw const OnlineException(OnlineErrorKind.unavailable);
+    await start();
+    await progress();
+    final attempts = (source.warmed.length, backup.warmed.length);
+    expect(attempts.$1, isPositive);
+    await settings.save(settings.value.copyWith(rememberPosition: false));
+    await progress(first: 7, last: 15);
+    expect((source.warmed.length, backup.warmed.length), attempts);
+  });
+
   test('failed primary warms the selected backup once, not on every progress event', () async {
     source.warm = (_, _, _) async =>
         throw const OnlineException(OnlineErrorKind.unavailable);
@@ -700,6 +712,7 @@ class _WarmEngine extends FakeAudioEngine
   Future<void> openControlledEncoded(
     ControlledEncodedInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,

@@ -11,6 +11,7 @@ class AudioTrack {
     this.artist,
     this.album,
     this.artwork,
+    this.start,
   });
 
   final String uri;
@@ -18,6 +19,7 @@ class AudioTrack {
   final String? artist;
   final String? album;
   final Uri? artwork;
+  final Duration? start;
 }
 
 @immutable
@@ -82,6 +84,7 @@ abstract interface class ControlledPcmAudioEngine {
   Future<void> openControlledPcm(
     ControlledPcmInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,
@@ -95,6 +98,7 @@ abstract interface class ControlledEncodedAudioEngine {
   Future<void> openControlledEncoded(
     ControlledEncodedInput input, {
     required String title,
+    Duration? start,
     String? artist,
     String? album,
     Uri? artwork,

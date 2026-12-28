@@ -14,12 +14,16 @@ class PlaybackSession {
     this.currentIndex,
     this.localFileId,
     this.shuffleOrder = const [],
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
   });
 
   final List<QqTrack> tracks;
   final int? currentIndex;
   final int? localFileId;
   final List<String> shuffleOrder;
+  final Duration position;
+  final Duration duration;
 
   Map<String, Object?> toJson() => {
     'version': 1,
@@ -27,6 +31,10 @@ class PlaybackSession {
     'currentIndex': ?currentIndex,
     'localFileId': ?localFileId,
     if (shuffleOrder.isNotEmpty) 'shuffleOrder': shuffleOrder,
+    if (position > Duration.zero) ...{
+      'positionMs': position.inMilliseconds,
+      'durationMs': duration.inMilliseconds,
+    },
   };
 
   factory PlaybackSession.fromJson(Map<String, Object?> json) {
@@ -50,12 +58,21 @@ class PlaybackSession {
       tracks: List.unmodifiable(tracks),
       currentIndex: index,
       localFileId: local,
+      position: Duration(milliseconds: _milliseconds(json['positionMs']) ?? 0),
+      duration: Duration(milliseconds: _milliseconds(json['durationMs']) ?? 0),
       shuffleOrder:
           order is List && order.length == ids.length && order.every(ids.remove)
           ? List.unmodifiable(order.cast<String>())
           : const [],
     );
   }
+
+  static int? _milliseconds(Object? ms) =>
+      ms is int &&
+          ms > 0 &&
+          ms <= 0x7fffffffffffffff ~/ Duration.microsecondsPerMillisecond
+      ? ms
+      : null;
 
   static Map<String, Object?> _encodeTrack(QqTrack track) => {
     'mid': track.mid,
@@ -91,7 +108,7 @@ class PlaybackSession {
       artistMids: (row['artistMids'] as Map).cast<String, String>(),
       album: row['album'] as String,
       albumMid: row['albumMid'] as String?,
-      durationMs: row['durationMs'] as int?,
+      durationMs: _milliseconds(row['durationMs']),
       qualityCatalogKnown: row['qualityCatalogKnown'] as bool,
       qualitySizes: {
         for (final quality in OnlineQuality.values)
