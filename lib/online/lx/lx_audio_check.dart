@@ -32,6 +32,7 @@ final class LxAudioCheck {
         (ms - expected).abs() <= math.max(2000, expected * .02);
   }
 
+  /// AAC [bitRate] measures encoded samples, excluding container overhead.
   void verify(
     String codec,
     double durationMs, {

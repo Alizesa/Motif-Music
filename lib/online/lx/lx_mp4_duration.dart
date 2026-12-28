@@ -305,8 +305,11 @@ Future<_Mp4Info> _readMp4(
     state.movieScale,
   );
   // Edits trim or repeat media without changing its encoded bitrate.
-  final bitRate =
-      track.sampleBytes * 8.0 * track.timescale / track.sampleDuration;
+  final bitRate = _sampleBitRate(
+    track.sampleBytes,
+    track.timescale,
+    track.sampleDuration,
+  );
   if (!durationMs.isFinite || durationMs <= 0 || !bitRate.isFinite) {
     throw _formatError;
   }

@@ -92,19 +92,24 @@ Uint8List flacFixture({
 }
 
 // Self-generated silent ADTS AAC frames, with no third-party recording.
-Uint8List aacFixture({int frames = 518, int payloadBytes = 4}) {
+Uint8List aacFixture({
+  int frames = 518,
+  int payloadBytes = 4,
+  bool crc = false,
+}) {
   assert(payloadBytes >= 4);
-  final frameLength = 7 + payloadBytes;
+  final frameLength = (crc ? 9 : 7) + payloadBytes;
   final data = Uint8List(frames * frameLength);
   for (var pos = 0; pos < data.length; pos += frameLength) {
     data.setAll(pos, [
       255,
-      241,
+      crc ? 240 : 241,
       80,
       64 | ((frameLength >> 11) & 3),
       (frameLength >> 3) & 255,
       ((frameLength & 7) << 5) | 31,
       252,
+      if (crc) ...[0, 0],
       0,
       0,
       32,

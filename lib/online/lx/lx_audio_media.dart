@@ -437,6 +437,10 @@ String _text(List<int> bytes) => String.fromCharCodes(bytes);
 int _size24(List<int> bytes, int offset) =>
     (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2];
 
+// Use the encoded sample clock so edits and rounding cannot change the tier.
+double _sampleBitRate(int payloadBytes, int timescale, int ticks) =>
+    payloadBytes * 8.0 * timescale / ticks;
+
 final class _Mp3Frame {
   const _Mp3Frame(this.version, this.rate, this.size, this.kbps);
   final int version, rate, size, kbps;
