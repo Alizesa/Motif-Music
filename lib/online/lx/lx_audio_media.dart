@@ -261,6 +261,12 @@ Future<ControlledAudioInput> openLxAudio(
         fallback: fallback,
       );
       final info = await _readMp4(source, inspection: inspection);
+      // With mdat before moov the decoder must read backwards. A 200 head
+      // can qualify only through a verified If-Range read of this same file.
+      if (!sequential && info.requiresSeek && !seekable) {
+        if (fallback?.hasVerifiedRange != true) throw _rangeError;
+        seekable = true;
+      }
       format = ControlledAudioFormat.m4a;
       dataOffset = 0;
       header = Uint8List(0);

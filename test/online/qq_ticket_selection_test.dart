@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
@@ -251,6 +252,85 @@ void main() {
         expect(opens, hasLength(cancel ? 1 : 2));
         expect(signed.requests, hasLength(1));
         expect(public.requests, isEmpty);
+      },
+    );
+  }
+  EncodedFixtureTransport trailingMoov({int frames = 518, String? fault}) {
+    final wire = EncodedFixtureTransport(
+      m4aFixture(frames: frames, sampleSize: 550, moovAtEnd: true),
+    );
+    withBackup((uri, headers, scope) {
+      final range = headers['range']!;
+      final offset = int.parse(range.substring(6, range.length - 1));
+      wire.ranges = offset > 0;
+      if (offset > 0 && fault != null) wire.fault = fault;
+      return wire.open(offset, headers['if-range'], scope);
+    });
+    return wire;
+  }
+
+  test(
+    'a verified moov range enables controlled M4A readback after a 200 head',
+    () async {
+      final wire = trailingMoov();
+      final stream =
+          await client.resolve(track, high) as ControlledOnlineStream;
+      final input = stream.input as ControlledEncodedInput;
+      addTearDown(input.close);
+      expect(input.format, ControlledAudioFormat.m4a);
+      expect(input.seekable, isTrue);
+      expect(wire.opens.first, (0, null));
+      expect(wire.opens.last.$1, greaterThan(0));
+      expect(wire.readers.first.offset, lessThan(1024));
+      for (final offset in [0, input.size - 16, 32]) {
+        final read = await input.openAt(offset, PcmCancellation());
+        expect(await read.read(16), wire.bytes.sublist(offset, offset + 16));
+        read.close();
+      }
+      expect(wire.opens.last, (32, wire.tag));
+      expect(wire.opens.skip(1).every((r) => r.$2 == wire.tag), isTrue);
+      wire.fault = 'etag';
+      await expectLater(
+        input.openAt(64, PcmCancellation()),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      expect(wire.readers.every((r) => r.closed), isTrue);
+      expect(opens.every((u) => u.host == 'first.fixture.invalid'), isTrue);
+    },
+  );
+
+  test(
+    'a small trailing moov read in a 200 head alone cannot prove seeking',
+    () async {
+      final wire = trailingMoov(frames: 22);
+      full = mp3Fixture(frames: 20, kbps: 320, timing: true);
+      await play(song(ms: 511));
+      expect(wire.opens, [(0, null)]);
+      expect(wire.readers.single.closed, isTrue);
+      expect(opens.last.host, 'next.fixture.invalid');
+      expect(signed.requests, hasLength(1));
+      expect(public.requests, isEmpty);
+    },
+  );
+  for (final fault in ['200', 'offset', 'etag']) {
+    test(
+      'an invalid moov range ($fault) stops preload before the backup',
+      () async {
+        final wire = trailingMoov(fault: fault);
+        await expectLater(
+          play(track, warm: true),
+          throwsA(
+            isA<OnlineException>().having(
+              (e) => e.kind,
+              'kind',
+              OnlineErrorKind.operationRejected,
+            ),
+          ),
+        );
+        expect(wire.opens, hasLength(2));
+        expect(wire.readers.every((r) => r.closed), isTrue);
+        expect(opens.every((u) => u.host == 'first.fixture.invalid'), isTrue);
+        expect(signed.requests, hasLength(1));
       },
     );
   }

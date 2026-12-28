@@ -46,17 +46,19 @@ final class _Mp4Info {
     this.durationMs,
     this.audioMs,
     this.bitRate, {
+    required this.requiresSeek,
     this.depth,
     this.rate,
   });
   final String codec;
   final double durationMs, audioMs, bitRate;
+  final bool requiresSeek;
   final int? depth, rate;
 }
 
 abstract interface class _Mp4Source {
   int get size;
-  bool get canSeek;
+  bool get canRequestRanges;
   Future<Uint8List> readAt(int position, int length);
 }
 
@@ -83,7 +85,10 @@ final class _Mp4RangeSource implements _Mp4Source {
   @override
   final int size;
   @override
-  bool get canSeek => true;
+  bool get canRequestRanges => true;
+
+  // Only complete blocks from a matching, validated 206 enter the cache.
+  bool get hasVerifiedRange => _blocks.isNotEmpty;
 
   @override
   Future<Uint8List> readAt(int position, int length) async {
@@ -178,7 +183,7 @@ final class _Mp4SequentialSource implements _Mp4Source {
   int _length = 0;
 
   @override
-  bool get canSeek => fallback != null;
+  bool get canRequestRanges => fallback != null;
 
   Uint8List get bytes =>
       Uint8List.fromList(Uint8List.sublistView(_buffer, 0, _length));
@@ -252,6 +257,7 @@ Future<_Mp4Info> _readMp4(
   inspection?.stage = LxMediaProbeStage.mp4Boxes;
   final state = _Mp4State();
   var movie = false, fragmented = false, hasVideo = false;
+  var requiresSeek = false;
   final media = <_Mp4Box>[];
   _Mp4Track? audio;
   for (var position = 0; position < source.size;) {
@@ -264,7 +270,10 @@ Future<_Mp4Info> _readMp4(
       hasVideo = hasVideo || parsed.hasVideo;
       fragmented = fragmented || parsed.fragmented;
     } else if (box.type == _mp4Mdat) {
-      if (!movie && !source.canSeek) throw _rangeError;
+      if (!movie) {
+        if (!source.canRequestRanges) throw _rangeError;
+        requiresSeek = true;
+      }
       media.add(box);
     } else if (box.type == _mp4Moof) {
       fragmented = true;
@@ -306,6 +315,7 @@ Future<_Mp4Info> _readMp4(
     durationMs,
     audioMs,
     bitRate,
+    requiresSeek: requiresSeek,
     depth: track.depth,
     rate: track.rate,
   );
