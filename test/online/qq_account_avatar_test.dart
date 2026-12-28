@@ -1,0 +1,193 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/online/network/qq_account_transport.dart';
+import 'package:motif/online/qq/auth/qq_credential.dart';
+import 'package:motif/online/qq/auth/qq_login_protocol.dart';
+import 'package:motif/online/qq/auth/qq_session_manager.dart';
+import 'package:motif/online/qq/qq_account_api.dart';
+
+import 'online_fakes.dart';
+import 'qq_auth_fakes.dart';
+
+void main() {
+  test('nested login head pictures outrank generic logos and retain the supplied size', () {
+    final login = QqCredential.fromLoginData({
+      ...loginData(),
+      'logo': 'https://images.example/logo',
+      'headpic': 'file:///bad',
+      'userInfo': [
+        {'uin': '84', 'headpic': 'https://images.example/other'},
+        {
+          'uin': 'o00042',
+          'head_pic-URL': ' //thirdqq.qlogo.cn/qqapp/face/100 ',
+        },
+      ],
+    });
+    final restored = QqCredential.fromSecretJson(login.toSecretJson());
+    expect(
+      restored.account.avatar.toString(),
+      'https://thirdqq.qlogo.cn/qqapp/face/100',
+    );
+    expect(
+      restored.account.fallbackAvatar.toString(),
+      'https://q1.qlogo.cn/g?b=qq&nk=42&s=640',
+    );
+    expect(const QqAccount(id: 'o000', name: '').fallbackAvatar, isNull);
+    expect(const QqAccount(id: 'unknown', name: '').fallbackAvatar, isNull);
+  });
+
+  test('old sessions can recover an avatar from a cookie without crossing accounts', () {
+    const cookie =
+        'uin=o00042; avatar=%zz; headpic=http%3A%2F%2Fimages.example%2Fface';
+    final login = QqCredential.fromLoginData(loginData(), cookie: cookie);
+    expect(login.account.avatar, Uri.https('images.example', '/face'));
+    final restored = QqCredential.fromSecretJson(
+      login.toSecretJson()..remove('avatar'),
+    );
+    expect(restored.account.avatar, login.account.avatar);
+    final other = QqCredential.fromLoginData(
+      loginData(id: '84'),
+      cookie: cookie,
+      previousAccount: restored.account,
+    );
+    expect(
+      QqCredential.fromSecretJson(other.toSecretJson()).account.avatar,
+      isNull,
+    );
+  });
+
+  late QqSessionManager sessions;
+  late FakeQqAccountTransport transport;
+  late QqAccountApi api;
+  setUp(() async {
+    sessions = await signedSession(MemoryQqVault());
+    transport = FakeQqAccountTransport();
+    api = QqAccountApi(
+      sessions: sessions,
+      transport: transport,
+      coordinator: TestClock().coordinator(),
+    );
+  });
+  tearDown(() async {
+    api.close();
+    await sessions.close();
+  });
+
+  test(
+    'web profile accepts wrapped creator data and shares a single request',
+    () async {
+      transport.reply = (_) async => accountResponse(
+        'callback({"code":0,"data":{"creator":{"uin":0,"logo":"http://images.example/face"}}})',
+      );
+      final snapshot = sessions.snapshot;
+      final avatar = api.profileAvatar(sessions.account!);
+      expect(api.profileAvatar(sessions.account!), same(avatar));
+      expect(await avatar, Uri.https('images.example', '/face'));
+      final r = transport.requests.single;
+      expect(r.uri.host, 'c6.y.qq.com');
+      expect(IoQqAccountTransport.hosts, contains(r.uri.host));
+      expect(r.uri.path, '/rsc/fcgi-bin/fcg_get_profile_homepage.fcg');
+      expect(r.uri.queryParameters['userid'], '42');
+      expect(r.uri.queryParameters['loginUin'], '42');
+      expect(
+        r.uri.queryParameters['g_tk'],
+        qqQrToken('fixture-key', seed: 5381).toString(),
+      );
+      expect(r.uri.toString(), isNot(contains('fixture-key')));
+      expect(r.cookie, snapshot.credential!.cookie);
+      expect(r.referer, 'https://y.qq.com/');
+      expect(r.origin, 'https://y.qq.com');
+      expect(r.userAgent, qqWebUserAgent);
+      expect(sessions.isCurrent(snapshot), isTrue);
+    },
+  );
+
+  test('a web-only refusal can fall back to the signed app profile', () async {
+    transport.reply = (r) async => r.jsonBody == null
+        ? accountResponse({'code': 1000})
+        : accountModuleResponse(r, {
+            'baseInfo': {'portrait': '//images.example/app'},
+          });
+    expect(
+      await api.profileAvatar(sessions.account!),
+      Uri.https('images.example', '/app'),
+    );
+    final r = transport.requests.last;
+    expect(r.jsonBody!['userInfo'], {
+      'module': 'music.UserInfo.userInfoServer',
+      'method': 'GetLoginUserInfo',
+      'param': {},
+    });
+    expect(r.userAgent, qqMusicUserAgent);
+    expect(sessions.status, QqSessionStatus.signedIn);
+  });
+
+  test(
+    'a playlist logo on the profile page is never the account avatar',
+    () async {
+      transport.reply = (r) async => r.jsonBody == null
+          ? accountResponse({
+              'code': 0,
+              'data': {
+                'disslist': [
+                  {'logo': 'https://images.example/playlist'},
+                ],
+              },
+            })
+          : accountModuleResponse(r, {});
+      expect(await api.profileAvatar(sessions.account!), isNull);
+      expect(transport.requests, hasLength(2));
+    },
+  );
+
+  test('a foreign profile and an expired app reply do not change the signed-in user', () async {
+    transport.reply = (r) async => r.jsonBody == null
+        ? accountResponse({
+            'code': 0,
+            'data': {
+              'user': {'uin': 84, 'headpic': '//images.example/other'},
+            },
+          })
+        : accountModuleResponse(r, {}, code: 1000);
+    final snapshot = sessions.snapshot;
+    expect(await api.profileAvatar(sessions.account!), isNull);
+    expect(transport.requests, hasLength(2));
+    expect(sessions.isCurrent(snapshot), isTrue);
+  });
+
+  test(
+    'changing account cancels lookup and discards late profile responses',
+    () async {
+      final started = Completer<void>();
+      final pending = Completer<QqAccountResponse>();
+      transport.reply = (r) {
+        started.complete();
+        return pending.future;
+      };
+      final old = sessions.account!;
+      final lookup = api.profileAvatar(old);
+      await started.future;
+      final attempt = await sessions.beginLogin();
+      await sessions.completeLogin(attempt, testCredential(id: '84'));
+      pending.complete(
+        accountResponse({
+          'code': 0,
+          'data': {'headpic': '//images.example/old'},
+        }),
+      );
+      expect(await lookup, isNull);
+      expect(transport.requests.single.cancellation!.cancelled, isTrue);
+      expect(await api.profileAvatar(old), isNull);
+      transport.reply = (_) async => accountResponse({
+        'code': 0,
+        'data': {'headpic': '//images.example/new'},
+      });
+      expect(
+        await api.profileAvatar(sessions.account!),
+        Uri.https('images.example', '/new'),
+      );
+      expect(transport.requests, hasLength(2));
+    },
+  );
+}

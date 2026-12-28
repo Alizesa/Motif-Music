@@ -44,6 +44,7 @@ class QqAccountApi {
       if (sessions.epoch != _epoch) {
         _epoch = sessions.epoch;
         _verifiedCookie = '';
+        _avatar = null;
         _expiry?.cancel();
         _membershipWork?.cancel();
         _memberFlight = null;
@@ -67,11 +68,106 @@ class QqAccountApi {
   bool _closed = false;
   String _verifiedCookie = '';
   int _verificationSequence = 0;
+  Future<Uri?>? _avatar;
+  int? _avatarEpoch;
   Future<void>? _renewing;
   int? _renewingEpoch;
   DateTime? _renewFailedAt;
   int? _renewFailedEpoch;
   QqVerify? verify;
+
+  // Both account surfaces share one optional lookup for this session. Never
+  // replace a credential or invalidate playback to publish a profile image.
+  Future<Uri?> profileAvatar(QqAccount account) {
+    final snapshot = sessions.snapshot;
+    if (_closed || !identical(snapshot.credential?.account, account)) {
+      return Future.value();
+    }
+    if (_avatarEpoch != snapshot.epoch) {
+      _avatarEpoch = snapshot.epoch;
+      _avatar = null;
+    }
+    return _avatar ??= _getProfileAvatar(snapshot);
+  }
+
+  Future<Uri?> _getProfileAvatar(QqSessionSnapshot snapshot) async {
+    final credential = snapshot.credential!;
+    final id = credential.accountId;
+    final work = PcmCancellation();
+    final limit = Timer(const Duration(seconds: 5), work.cancel);
+    try {
+      final response = await _coordinator.runTransient(
+        cancellation: work,
+        request: () {
+          _active(snapshot);
+          return _transport.send(
+            QqAccountRequest(
+              uri: Uri.https(
+                'c6.y.qq.com',
+                '/rsc/fcgi-bin/fcg_get_profile_homepage.fcg',
+                {
+                  'g_tk': '${qqQrToken(credential.musicKey, seed: 5381)}',
+                  'format': 'json',
+                  'inCharset': 'utf-8',
+                  'outCharset': 'utf-8',
+                  'notice': '0',
+                  'cid': '205360838',
+                  'needNewCode': '0',
+                  'loginUin': id,
+                  'hostUin': '0',
+                  'userid': id,
+                  'reqfrom': '1',
+                },
+              ),
+              cookie: credential.cookie,
+              userAgent: qqWebUserAgent,
+              origin: 'https://y.qq.com',
+              cancellation: work,
+            ),
+          );
+        },
+      );
+      _active(snapshot);
+      if (response.status != 200) return null;
+      // The web endpoint can wrap its JSON object in a callback.
+      final text = response.text;
+      final start = text.indexOf('{'), end = text.lastIndexOf('}');
+      if (start < 0 || end < start) return null;
+      final root = qqObject(jsonDecode(text.substring(start, end + 1)));
+      final code = qqInt(root['code'] ?? 0);
+      if (code != 0 && code != 1000) return null;
+      final data = root['data'];
+      if (code == 0 && data is Map<String, Object?>) {
+        // The homepage can also contain other users and playlist logos.
+        final profile = data['creator'] ?? data['user'] ?? data['profile'];
+        final avatar = qqProfileAvatar(
+          profile ?? data,
+          id,
+          nested: profile != null,
+        );
+        if (avatar != null) return avatar;
+      }
+
+      // App-only logins can lack a web profile. An optional read cannot
+      // prompt for verification or log the user out on a refusal.
+      final app = await _call(
+        'avatar',
+        'music.UserInfo.userInfoServer',
+        'GetLoginUserInfo',
+        {},
+        requestKey: 'userInfo',
+        captured: snapshot,
+        speculative: work,
+        cancellation: work,
+      );
+      _active(snapshot);
+      return qqProfileAvatar(app, id);
+    } on Exception {
+      return null;
+    } finally {
+      limit.cancel();
+    }
+  }
 
   final bool monitorMembership;
   final _membershipChanges = StreamController<void>.broadcast(sync: true);
@@ -905,6 +1001,7 @@ class QqAccountApi {
   void close() {
     if (_closed) return;
     _closed = true;
+    _avatar = null;
     unawaited(_subscription.cancel());
     _membershipWork?.cancel();
     _expiry?.cancel();

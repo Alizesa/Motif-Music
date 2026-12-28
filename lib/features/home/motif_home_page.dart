@@ -323,7 +323,13 @@ class _MotifHomePageState extends State<MotifHomePage>
       await _openLogin();
       return;
     }
-    await _push(QqAccountPage(sessions: widget.sessions!, onLogin: _openLogin));
+    await _push(
+      QqAccountPage(
+        sessions: widget.sessions!,
+        accountApi: _home?.api,
+        onLogin: _openLogin,
+      ),
+    );
   }
 
   Future<void> _openList(QqTrackListKind kind, {QqPlaylist? playlist}) async {
@@ -645,7 +651,10 @@ class _MotifHomePageState extends State<MotifHomePage>
             ? null
             : () => _handleThemeChange(toggleTheme),
         onOpenDownloads: _openDownloads,
-        sessions: widget.sessions,
+        // The IndexedStack also builds My while it is offstage. Defer
+        // avatar requests until the user actually opens that tab.
+        sessions: _selectedIndex == 1 ? widget.sessions : null,
+        accountApi: _home?.api,
         onOpenAccount: _openAccount,
       ),
     ];

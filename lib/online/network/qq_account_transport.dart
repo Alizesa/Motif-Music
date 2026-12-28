@@ -116,6 +116,7 @@ class IoQqAccountTransport implements QqAccountTransport {
   static const hosts = {
     'u.y.qq.com',
     'c.y.qq.com',
+    'c6.y.qq.com',
     'y.qq.com',
     'ssl.ptlogin2.qq.com',
     'ssl.ptlogin2.graph.qq.com',

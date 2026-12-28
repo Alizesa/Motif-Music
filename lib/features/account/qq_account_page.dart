@@ -4,15 +4,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../online/qq/auth/qq_auth_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
+import '../../online/qq/qq_account_api.dart';
 import 'qq_account_avatar.dart';
 
 class QqAccountPage extends StatefulWidget {
   const QqAccountPage({
     super.key,
     required this.sessions,
+    this.accountApi,
     required this.onLogin,
   });
   final QqSessionManager sessions;
+  final QqAccountApi? accountApi;
   final VoidCallback onLogin;
   @override
   State<QqAccountPage> createState() => _QqAccountPageState();
@@ -70,7 +73,10 @@ class _QqAccountPageState extends State<QqAccountPage> {
               padding: const EdgeInsets.all(24),
               children: [
                 ListTile(
-                  leading: QqAccountAvatar(account: account),
+                  leading: QqAccountAvatar(
+                    account: account,
+                    api: widget.accountApi,
+                  ),
                   title: Text(
                     account?.name ?? '未登录',
                     maxLines: 1,

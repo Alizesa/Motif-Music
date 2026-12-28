@@ -39,11 +39,99 @@ String qqCookieHeader(Map<String, String> values) =>
 String mergeQqCookies(String first, String second) =>
     qqCookieHeader({...qqCookieValues(first), ...qqCookieValues(second)});
 
+String? _dataAccountId(Map<String, Object?> data) => const [
+  'musicid',
+  'str_musicid',
+  'musicId',
+  'userid',
+  'user_id',
+  'uin',
+].map((key) => normalizeQqAccountId(data[key])).whereType<String>().firstOrNull;
+
+// SMS, QR and GetLoginUserInfo wrap the same fields differently. Prefer a
+// specific head picture over a generic logo, even when it is nested deeper.
+const _avatarFields = [
+  'headpic',
+  'headpicurl',
+  'headurl',
+  'avatar',
+  'avatarurl',
+  'head',
+  'portrait',
+  'face',
+  'photo',
+  'logo',
+];
+
+Uri? qqProfileAvatar(Object? data, String accountId, {bool nested = true}) {
+  Uri? avatar;
+  var priority = _avatarFields.length;
+  void visit(Object? value, int depth) {
+    if (depth > 6 || priority == 0) return;
+    if (value is List) {
+      for (final item in value) {
+        visit(item, depth + 1);
+      }
+    } else if (value is Map<String, Object?>) {
+      final owner = _dataAccountId(value);
+      if (owner != null && owner != accountId) return;
+      for (final entry in value.entries) {
+        if (entry.value is! String) continue;
+        final field = entry.key
+            .toLowerCase()
+            .replaceAll('_', '')
+            .replaceAll('-', '');
+        final index = _avatarFields.indexOf(field);
+        if (index < 0 || index >= priority) continue;
+        if (qqArtworkUri(entry.value) case final uri?) {
+          avatar = uri;
+          priority = index;
+        }
+      }
+      if (nested) {
+        for (final child in value.values) {
+          visit(child, depth + 1);
+        }
+      }
+    }
+  }
+
+  visit(data, 0);
+  return avatar;
+}
+
+const _avatarCookies = {'avatar', 'avatarUrl', 'headpic'};
+
+Uri? _cookieAvatar(Map<String, String> values) {
+  for (final key in _avatarCookies) {
+    final raw = values[key];
+    if (raw == null) continue;
+    if (qqArtworkUri(raw) case final uri?) return uri;
+    try {
+      if (qqArtworkUri(Uri.decodeComponent(raw)) case final uri?) return uri;
+    } on ArgumentError {
+      // Invalid percent escapes.
+      continue;
+    } on FormatException {
+      // Invalid UTF-8.
+      continue;
+    }
+  }
+  return null;
+}
+
 class QqAccount {
   const QqAccount({required this.id, required this.name, this.avatar});
   final String id;
   final String name;
   final Uri? avatar;
+
+  Uri? get fallbackAvatar {
+    final uin = normalizeQqAccountId(id);
+    return uin == null
+        ? null
+        : Uri.https('q1.qlogo.cn', '/g', {'b': 'qq', 'nk': uin, 's': '640'});
+  }
 }
 
 class QqCredential {
@@ -98,13 +186,16 @@ class QqCredential {
         value['cookie'] is! String) {
       throw const QqAuthException(QqAuthErrorKind.malformed);
     }
+    final cookie = value['cookie']! as String;
     return QqCredential(
       account: QqAccount(
         id: value['id']! as String,
         name: value['name']! as String,
-        avatar: qqArtworkUri(value['avatar']),
+        avatar:
+            qqArtworkUri(value['avatar']) ??
+            _cookieAvatar(qqCookieValues(cookie)),
       ),
-      cookie: value['cookie']! as String,
+      cookie: cookie,
     );
   }
 
@@ -114,10 +205,7 @@ class QqCredential {
     int? loginType,
     QqAccount? previousAccount,
   }) {
-    final id = ['musicid', 'str_musicid', 'musicId', 'userid', 'user_id', 'uin']
-        .map((key) => normalizeQqAccountId(data[key]))
-        .whereType<String>()
-        .firstOrNull;
+    final id = _dataAccountId(data);
     final key =
         ['musickey', 'music_key', 'qqmusic_key', 'qm_keyst', 'strMusicKey']
             .map((key) => data[key])
@@ -149,8 +237,13 @@ class QqCredential {
     if (RegExp(r'[;\x00-\x20\x7f]').hasMatch(key)) {
       throw const QqAuthException(QqAuthErrorKind.malformed);
     }
+    final cookies = qqCookieValues(cookie);
+    final cookieOwner = accountIdFromCookies(cookies);
+    if (cookieOwner != null && cookieOwner != id) {
+      cookies.removeWhere((key, _) => _avatarCookies.contains(key));
+    }
     final values = <String, String>{
-      ...qqCookieValues(cookie),
+      ...cookies,
       for (final name in allowed)
         if (data[name] != null && data[name].toString().isNotEmpty)
           name: data[name].toString(),
@@ -170,14 +263,7 @@ class QqCredential {
         .whereType<String>()
         .where((name) => name.trim().isNotEmpty)
         .firstOrNull;
-    final avatar = [
-      'avatar',
-      'avatarUrl',
-      'head',
-      'headPic',
-      'headpic',
-      'headurl',
-    ].map((field) => qqArtworkUri(data[field])).whereType<Uri>().firstOrNull;
+    final avatar = qqProfileAvatar(data, id) ?? _cookieAvatar(cookies);
     final displayName = name?.trim() ?? previous?.name ?? 'QQ 用户';
     return QqCredential(
       account: QqAccount(

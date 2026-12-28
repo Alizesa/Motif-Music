@@ -21,6 +21,8 @@ import 'package:motif/online/network/qq_account_transport.dart'
     show QqAccountResponse;
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
 import 'package:motif/online/qq/auth/qq_credential.dart';
+import 'package:motif/online/qq/auth/qq_login_protocol.dart'
+    show qqBrowserUserAgent;
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/settings/playback_session_store.dart';
@@ -243,26 +245,43 @@ void main() {
     }
   }
 
+  Future<void> cacheAvatar(
+    WidgetTester t,
+    String url, {
+    bool referer = false,
+  }) async {
+    final key = await ResizeImage(
+      NetworkImage(
+        url,
+        headers: {
+          'User-Agent': qqBrowserUserAgent,
+          if (referer) 'Referer': 'https://y.qq.com/',
+        },
+      ),
+      width: 156,
+    ).obtainKey(ImageConfiguration.empty);
+    final pixels = (await t.runAsync(
+      () => createTestImage(width: 16, height: 16, cache: false),
+    ))!;
+    final cache = PaintingBinding.instance.imageCache;
+    cache.putIfAbsent(
+      key,
+      () => OneFrameImageStreamCompleter(
+        SynchronousFuture(ImageInfo(image: pixels)),
+      ),
+    );
+    addTearDown(() => cache.evict(key));
+  }
+
   testWidgets('My and account pages share the QQ avatar and update on logout', (
     t,
   ) async {
-    await withSearchAccount(t, (sessions, auth, _) async {
+    await withSearchAccount(t, (sessions, auth, catalog) async {
       const url = 'https://images.example/avatar';
-      final key = await const ResizeImage(
-        NetworkImage(url),
-        width: 156,
-      ).obtainKey(ImageConfiguration.empty);
-      final pixels = (await t.runAsync(
-        () => createTestImage(width: 16, height: 16, cache: false),
-      ))!;
-      final cache = PaintingBinding.instance.imageCache;
-      cache.putIfAbsent(
-        key,
-        () => OneFrameImageStreamCompleter(
-          SynchronousFuture(ImageInfo(image: pixels)),
-        ),
-      );
-      addTearDown(() => cache.evict(key));
+      await cacheAvatar(t, url);
+      catalog.reply = (request) async => request.jsonBody == null
+          ? accountResponse('', status: 403)
+          : accountModuleResponse(request, {});
       await pumpHome(t, sessions: sessions, auth: auth);
       await t.tap(find.text('我的').last);
       await t.pumpAndSettle();
@@ -290,6 +309,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('退出登录'), findsOneWidget);
       expect(t.widget<RawImage>(image).image?.width, 16);
+      expect(catalog.requests.where((r) => r.jsonBody == null), isEmpty);
 
       await sessions.renew(
         sessions.snapshot,
@@ -302,6 +322,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('小'), findsOneWidget);
       expect(image, findsNothing);
+      expect(catalog.requests.where((r) => r.jsonBody == null), hasLength(1));
       expect(t.takeException(), isNull);
       await t.tap(find.text('退出登录'));
       await t.pumpAndSettle();
@@ -313,6 +334,56 @@ void main() {
       expect(find.text('我'), findsOneWidget);
     });
   });
+
+  testWidgets(
+    'My resolves missing avatars on demand and falls back to qlogo on image failure',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        await cacheAvatar(t, 'https://y.gtimg.cn/face', referer: true);
+        await cacheAvatar(t, 'https://q1.qlogo.cn/g?b=qq&nk=84&s=640');
+        catalog.reply = (r) async => r.jsonBody != null
+            ? accountModuleResponse(r, {})
+            : accountResponse({
+                'code': 0,
+                'data': {
+                  'creator': {
+                    'headpic': r.uri.queryParameters['userid'] == '42'
+                        ? 'http://y.gtimg.cn/face'
+                        : '//images.example/missing',
+                  },
+                },
+              });
+        await pumpHome(t, sessions: sessions, auth: auth);
+        final profiles = catalog.requests.where((r) => r.jsonBody == null);
+        expect(profiles, isEmpty);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        final image = find.descendant(
+          of: find.byType(QqAccountAvatar),
+          matching: find.byType(RawImage),
+        );
+        expect(t.widget<RawImage>(image).image?.width, 16);
+        await t.tap(find.byKey(const Key('my-qq-account')));
+        await t.pumpAndSettle();
+        expect(t.widget<RawImage>(image).image?.width, 16);
+        expect(profiles, hasLength(1));
+
+        final attempt = await sessions.beginLogin();
+        await sessions.completeLogin(attempt, testCredential(id: '84'));
+        await t.pumpAndSettle();
+        expect(profiles, hasLength(2));
+        expect(find.text('Account 84'), findsOneWidget);
+        expect(t.widget<RawImage>(image).image?.width, 16);
+        expect(
+          find.byKey(
+            ValueKey(Uri.parse('https://q1.qlogo.cn/g?b=qq&nk=84&s=640')),
+          ),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      }, signedIn: true);
+    },
+  );
 
   testWidgets('renewal keeps the restored queue until logout', (t) async {
     await withSearchAccount(t, (sessions, auth, _) async {
@@ -681,10 +752,12 @@ void main() {
       setPhoneView(t, const Size(390, 844));
       await withSearchAccount(t, (sessions, auth, catalog) async {
         var searches = 0, lists = 0;
-        catalog.reply = (r) async => accountModuleResponse(
-          r,
-          homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
-        );
+        catalog.reply = (r) async => r.jsonBody == null
+            ? accountResponse('', status: 403)
+            : accountModuleResponse(
+                r,
+                homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
+              );
         transport.reply = (r) async {
           final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm');
           QqHttpResponse response(Map data, {int code = 0}) => jsonResponse({

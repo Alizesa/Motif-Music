@@ -4,6 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
 
 import '../../online/qq/auth/qq_session_manager.dart';
+import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_home_controller.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../account/qq_account_avatar.dart';
@@ -416,6 +417,7 @@ class MotifMyTab extends StatelessWidget {
     this.onToggleTheme,
     this.onOpenDownloads,
     this.sessions,
+    this.accountApi,
     this.onOpenAccount,
   });
   final VoidCallback onOpenLibrary;
@@ -424,6 +426,7 @@ class MotifMyTab extends StatelessWidget {
   final VoidCallback? onToggleTheme;
   final VoidCallback? onOpenDownloads;
   final QqSessionManager? sessions;
+  final QqAccountApi? accountApi;
   final VoidCallback? onOpenAccount;
   @override
   Widget build(BuildContext context) {
@@ -466,7 +469,7 @@ class MotifMyTab extends StatelessWidget {
                 child: ListTile(
                   key: const Key('my-qq-account'),
                   onTap: onOpenAccount,
-                  leading: QqAccountAvatar(account: account),
+                  leading: QqAccountAvatar(account: account, api: accountApi),
                   title: Text(
                     account?.name ?? 'QQ 音乐账号',
                     maxLines: 1,
