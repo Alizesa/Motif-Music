@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/features/account/qq_account_avatar.dart';
 import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
@@ -19,6 +20,7 @@ import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/network/qq_account_transport.dart'
     show QqAccountResponse;
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
+import 'package:motif/online/qq/auth/qq_credential.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/settings/playback_session_store.dart';
@@ -216,6 +218,77 @@ void main() {
       await sessions.close();
     }
   }
+
+  testWidgets('My and account pages share the QQ avatar and update on logout', (
+    t,
+  ) async {
+    await withSearchAccount(t, (sessions, auth, _) async {
+      const url = 'https://images.example/avatar';
+      final key = await const ResizeImage(
+        NetworkImage(url),
+        width: 156,
+      ).obtainKey(ImageConfiguration.empty);
+      final pixels = (await t.runAsync(
+        () => createTestImage(width: 16, height: 16, cache: false),
+      ))!;
+      final cache = PaintingBinding.instance.imageCache;
+      cache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(
+          SynchronousFuture(ImageInfo(image: pixels)),
+        ),
+      );
+      addTearDown(() => cache.evict(key));
+      await pumpHome(t, sessions: sessions, auth: auth);
+      await t.tap(find.text('我的').last);
+      await t.pumpAndSettle();
+      final avatar = find.byType(QqAccountAvatar);
+      final image = find.descendant(
+        of: avatar,
+        matching: find.byType(RawImage),
+      );
+      expect(find.text('我'), findsOneWidget);
+      expect(image, findsNothing);
+
+      final attempt = await sessions.beginLogin();
+      await sessions.completeLogin(
+        attempt,
+        QqCredential.fromLoginData({
+          ...loginData(),
+          'nick': '小梦',
+          'headPic': url,
+        }),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('小梦'), findsOneWidget);
+      expect(t.widget<RawImage>(image).image?.width, 16);
+      await t.tap(find.byKey(const Key('my-qq-account')));
+      await t.pumpAndSettle();
+      expect(find.text('退出登录'), findsOneWidget);
+      expect(t.widget<RawImage>(image).image?.width, 16);
+
+      await sessions.renew(
+        sessions.snapshot,
+        QqCredential.fromLoginData({
+          ...loginData(),
+          'nick': '小梦',
+          'avatar': 'https://images.example/missing',
+        }),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('小'), findsOneWidget);
+      expect(image, findsNothing);
+      expect(t.takeException(), isNull);
+      await t.tap(find.text('退出登录'));
+      await t.pumpAndSettle();
+      expect(find.text('我'), findsOneWidget);
+      expect(find.text('小梦'), findsNothing);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('未登录'), findsOneWidget);
+      expect(find.text('我'), findsOneWidget);
+    });
+  });
 
   testWidgets('renewal keeps the restored queue until logout', (t) async {
     await withSearchAccount(t, (sessions, auth, _) async {

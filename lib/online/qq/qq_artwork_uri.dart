@@ -1,13 +1,17 @@
-import 'auth/qq_credential.dart' show qqAvatar;
-
-// QQ catalog responses still advertise some CDN covers as http. Upgrade the URI,
-// never the transport policy, and apply the same checks as other QQ images.
+// QQ can advertise both covers and avatars with http or no scheme. Only
+// return HTTPS URLs to image providers, without embedded credentials.
 Uri? qqArtworkUri(Object? raw) {
   if (raw is! String || raw.length > 2048) return null;
   final text = raw.trim();
-  if (!text.toLowerCase().startsWith('http://')) return qqAvatar(text);
-  final http = Uri.tryParse(text);
-  return http == null
-      ? null
-      : qqAvatar(http.replace(scheme: 'https').toString());
+  final uri = Uri.tryParse(text.startsWith('//') ? 'https:$text' : text);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasFragment) {
+    return null;
+  }
+  if (uri.scheme == 'https') return uri;
+  if (!text.toLowerCase().startsWith('http://')) return null;
+  final https = uri.replace(scheme: 'https');
+  return https.toString().length <= 2048 ? https : null;
 }

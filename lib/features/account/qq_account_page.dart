@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../online/qq/auth/qq_auth_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
+import 'qq_account_avatar.dart';
 
 class QqAccountPage extends StatefulWidget {
   const QqAccountPage({
@@ -69,15 +70,12 @@ class _QqAccountPageState extends State<QqAccountPage> {
               padding: const EdgeInsets.all(24),
               children: [
                 ListTile(
-                  leading: CircleAvatar(
-                    backgroundImage: account?.avatar == null
-                        ? null
-                        : NetworkImage(account!.avatar.toString()),
-                    child: account?.avatar == null
-                        ? const Icon(Icons.person_outline_rounded)
-                        : null,
+                  leading: QqAccountAvatar(account: account),
+                  title: Text(
+                    account?.name ?? '未登录',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  title: Text(account?.name ?? '未登录'),
                   subtitle: account == null ? null : Text(account.id),
                 ),
                 const SizedBox(height: 20),

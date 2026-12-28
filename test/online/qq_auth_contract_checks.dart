@@ -43,6 +43,32 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           'Request diagnostic exposed a key',
         );
       },
+  'login restores a valid avatar and never borrows another account’s profile':
+      () async {
+        final credential = QqCredential.fromLoginData({
+          ...loginData(),
+          'nick': ' ',
+          'nickname': '  测试昵称  ',
+          'avatar': 'https://user@images.example/invalid',
+          'headpic': ' //images.example/face ',
+        });
+        final restored = QqCredential.fromSecretJson(credential.toSecretJson());
+        _check(
+          restored.account.name == '测试昵称' &&
+              restored.account.avatar == Uri.https('images.example', '/face'),
+          'Stored profile lost the nickname or normalized avatar',
+        );
+        final other = QqCredential.fromLoginData({
+          ...loginData(id: '84'),
+          'nick': null,
+          'head': 'file:///local',
+          'avatarUrl': 'http://images.example/other#fragment',
+        }, previousAccount: restored.account);
+        _check(
+          other.account.name == 'QQ 用户' && other.account.avatar == null,
+          'Invalid or stale avatar shown after account switch',
+        );
+      },
   'credential cookie control characters are rejected': () async {
     await _throws<QqAuthException>(
       () async => qqCookieValues('musickey=bad\r\nheader=x'),
@@ -1459,6 +1485,7 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
       () async {
         final previous = QqCredential.fromLoginData({
           ...loginData(),
+          'avatarUrl': 'http://images.example/face',
           'openid': 'fixture-openid',
           'refresh_key': 'fixture-refresh',
           'expired_at': 1234567890,
@@ -1480,6 +1507,8 @@ Map<String, Future<void> Function()> qqAuthChecks() => {
           final params = (body['phoneLogin'] as Map)['param'] as Map;
           _check(
             result.accountId == '42' &&
+                result.account.name == previous.account.name &&
+                result.account.avatar == Uri.https('images.example', '/face') &&
                 result.musicKey == 'fixture-new-key' &&
                 result.loginType == 2 &&
                 comm['qq'] == '42' &&

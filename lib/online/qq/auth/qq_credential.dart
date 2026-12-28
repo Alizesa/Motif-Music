@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../qq_artwork_uri.dart';
 import 'qq_auth_error.dart';
 
 String? normalizeQqAccountId(Object? value) {
@@ -101,7 +102,7 @@ class QqCredential {
       account: QqAccount(
         id: value['id']! as String,
         name: value['name']! as String,
-        avatar: qqAvatar(value['avatar']),
+        avatar: qqArtworkUri(value['avatar']),
       ),
       cookie: value['cookie']! as String,
     );
@@ -111,6 +112,7 @@ class QqCredential {
     Map<String, Object?> data, {
     String cookie = '',
     int? loginType,
+    QqAccount? previousAccount,
   }) {
     final id = ['musicid', 'str_musicid', 'musicId', 'userid', 'user_id', 'uin']
         .map((key) => normalizeQqAccountId(data[key]))
@@ -161,6 +163,8 @@ class QqCredential {
       'authst': key,
       if (loginType != null) 'loginType': '$loginType',
     };
+    // Renewal can omit profile fields. Only reuse them for the same account.
+    final previous = previousAccount?.id == id ? previousAccount : null;
     final name = ['nick', 'nickname', 'nickName', 'name']
         .map((field) => data[field])
         .whereType<String>()
@@ -171,16 +175,17 @@ class QqCredential {
       'avatarUrl',
       'head',
       'headPic',
+      'headpic',
       'headurl',
-    ].map((field) => qqAvatar(data[field])).whereType<Uri>().firstOrNull;
-    final displayName = name?.trim() ?? 'QQ 用户';
+    ].map((field) => qqArtworkUri(data[field])).whereType<Uri>().firstOrNull;
+    final displayName = name?.trim() ?? previous?.name ?? 'QQ 用户';
     return QqCredential(
       account: QqAccount(
         id: id,
         name: displayName.length > 512
             ? displayName.substring(0, 512)
             : displayName,
-        avatar: avatar,
+        avatar: avatar ?? previous?.avatar,
       ),
       cookie: qqCookieHeader(values),
     );
@@ -216,18 +221,6 @@ String musicKeyFromCookies(Map<String, String> values) =>
         .where((value) => value.isNotEmpty)
         .firstOrNull ??
     '';
-
-Uri? qqAvatar(Object? value) {
-  if (value is! String || value.length > 2048) return null;
-  final text = value.startsWith('//') ? 'https:$value' : value;
-  final uri = Uri.tryParse(text);
-  return uri?.scheme == 'https' &&
-          uri!.host.isNotEmpty &&
-          uri.userInfo.isEmpty &&
-          !uri.hasFragment
-      ? uri
-      : null;
-}
 
 abstract interface class QqCredentialVault {
   Future<String?> read();

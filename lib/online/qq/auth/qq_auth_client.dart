@@ -462,6 +462,7 @@ class QqAuthClient {
       data,
       cookie: response.$2,
       loginType: previous.loginType,
+      previousAccount: previous.account,
     );
     if (updated.accountId != previous.accountId) {
       throw const QqAuthException(QqAuthErrorKind.rejected);
