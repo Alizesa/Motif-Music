@@ -48,7 +48,7 @@ Uint8List _taggedCbr({
 
 void main() {
   test(
-    'foreground accepts a sub-frame Info excess without a whole-file read',
+    'foreground checks the last frames before accepting a 365-byte Info excess',
     () async {
       final bytes = _taggedCbr(
         id3: 101,
@@ -74,9 +74,11 @@ void main() {
       expect(info.audioOffset, 101);
       expect(info.probeBytes, lessThan(8192));
       expect(input.size, bytes.length - 101);
+      expect(wire.opens, [(0, null), (bytes.length - 8192, wire.tag)]);
+      expect(wire.readers.first.offset, info.probeBytes);
+      expect(wire.readers.last.closed, isTrue);
       input.close();
-      expect(wire.opens, [(0, null)]);
-      expect(wire.readers.single.closed, isTrue);
+      expect(wire.readers.first.closed, isTrue);
 
       for (final (ms, quality, issue) in [
         (360000, OnlineQuality.high, LxAudioCheckIssue.wrongDuration),
@@ -97,6 +99,53 @@ void main() {
           ),
         );
       }
+    },
+  );
+  test(
+    'a 500-byte cut still fits the CBR count but splits the last frame',
+    () async {
+      final bytes = _taggedCbr();
+      final cut = Uint8List.sublistView(bytes, 0, bytes.length - 500);
+      final wire = EncodedFixtureTransport(cut);
+      final info = LxMediaInspection();
+      await expectLater(
+        openLxAudio(
+          wire,
+          PcmCancellation(),
+          check: LxAudioCheck(
+            226000,
+            expectedCodec: 'mp3',
+            playbackQuality: OnlineQuality.high,
+            inspection: info,
+          ),
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      expect(info.timingIssue, Mp3TimingIssue.payloadBounds);
+      expect(wire.opens, [(0, null), (cut.length - 8192, wire.tag)]);
+      expect(wire.readers.every((reader) => reader.closed), isTrue);
+    },
+  );
+  test(
+    'an Info excess without a validator requires a full frame scan',
+    () async {
+      const check = LxAudioCheck(
+        226000,
+        expectedCodec: 'mp3',
+        playbackQuality: OnlineQuality.high,
+      );
+      final bytes = _taggedCbr(declaredBytes: _bytes + 200);
+      final wire = EncodedFixtureTransport(bytes)..tag = null;
+      (await openLxAudio(wire, PcmCancellation(), check: check)).close();
+      expect(wire.readers.single.offset, bytes.length);
+      final cut = EncodedFixtureTransport(
+        Uint8List.sublistView(bytes, 0, _bytes - 500),
+      )..tag = null;
+      await expectLater(
+        openLxAudio(cut, PcmCancellation(), check: check),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      expect(cut.readers.single.closed, isTrue);
     },
   );
   test(

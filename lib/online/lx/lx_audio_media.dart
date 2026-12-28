@@ -22,7 +22,7 @@ part 'lx_segmented_media.dart';
 
 const _maximumMediaBytes = 512 * 1024 * 1024;
 const _flacEndBudget = 32 * 1024;
-const _flacEndTimeout = Duration(seconds: 3);
+const _tailTimeout = Duration(seconds: 3);
 const lxPreloadHeadBytes = 64 * 1024;
 const _preloadFirstResponseLimit = 128 * 1024;
 const lxMaximumAudioMetadata = 16 * 1024 * 1024;
@@ -177,7 +177,7 @@ Future<ControlledAudioInput> openLxAudio(
               (count > _flacEndBudget || !preload.reserveMedia(count))) {
             throw const LxPreloadLimit();
           }
-          final tail = await _readFlacTail(
+          final tail = await _readValidatedTail(
             transport,
             envelope.size,
             count,
@@ -392,7 +392,7 @@ void _requireMediaStatus(int status, {required bool checked}) {
   }
 }
 
-Future<Uint8List?> _readFlacTail(
+Future<Uint8List?> _readValidatedTail(
   FixtureRangeTransport transport,
   int size,
   int count,
@@ -402,7 +402,7 @@ Future<Uint8List?> _readFlacTail(
   cancellation.check();
   final work = PcmCancellation();
   final unlink = cancellation.listen(work.cancel);
-  final timer = Timer(_flacEndTimeout, work.cancel);
+  final timer = Timer(_tailTimeout, work.cancel);
   FixtureRangeResponse? tail;
   try {
     final offset = size - count;
@@ -411,7 +411,7 @@ Future<Uint8List?> _readFlacTail(
       discard: (late) => late.body.close(),
     );
     // An origin that ignored If-Range hasn't proven these bytes belong to the
-    // open representation. The already opened response can still play in order.
+    // open representation.
     if (tail.status == 200 || tail.status == 416) return null;
     _requireMediaStatus(tail.status, checked: true);
     try {
@@ -637,7 +637,10 @@ Future<Uint8List> _checkMp3(
   if (excess > 0 && (sampled < sampleFrames || !fitsCount)) {
     invalid(Mp3TimingIssue.countSizeMismatch);
   }
-  if (requiredEnd != null || (checkCount && !fitsCount)) {
+  // Without a validated range, only the original response can prove the end.
+  if (requiredEnd != null ||
+      (checkCount && !fitsCount) ||
+      (excess > 0 && validator == null)) {
     if (!canCount) invalid(Mp3TimingIssue.countSizeMismatch);
     return _countMp3(
       check,
@@ -650,7 +653,7 @@ Future<Uint8List> _checkMp3(
       requiredEnd: requiredEnd,
     );
   }
-  final payload = math.min(audioBytes, declaredBytes ?? audioBytes);
+  var payload = math.min(audioBytes, declaredBytes ?? audioBytes);
   if (payload < parts.length + next.size - 4) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
@@ -668,6 +671,37 @@ Future<Uint8List> _checkMp3(
       tag == null ? 0 : first.size,
       constant,
     );
+  }
+  if (excess > 0) {
+    // Padding can hide a partial last frame in the byte count. Require a
+    // matching frame chain ending exactly before any recognized trailer.
+    final tail = await _readValidatedTail(
+      transport,
+      total,
+      math.min(_mp3SampleBytes, audioBytes - first.size),
+      validator!,
+      probe.cancellation,
+    );
+    if (tail == null) invalid(Mp3TimingIssue.payloadBounds);
+    final end = await _bufferedMpegEnd(tail);
+    if (!_hasCbrChain(
+      Uint8List.sublistView(tail, 0, end),
+      audioFrame,
+      terminal: true,
+    )) {
+      invalid(Mp3TimingIssue.payloadBounds);
+    }
+    final trailer = tail.length - end;
+    payload -= trailer;
+    if (trailer > 0 &&
+        !_fitsCbrCount(
+          payload - first.size,
+          frames,
+          audioFrame,
+          excess + trailer,
+        )) {
+      invalid(Mp3TimingIssue.countSizeMismatch);
+    }
   }
   final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
   final bps = payload * 8000 / ms;

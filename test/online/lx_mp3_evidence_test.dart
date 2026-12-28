@@ -286,6 +286,31 @@ void main() {
     input.close();
     await expectLater(r.read(32), throwsA(isA<PcmCancelled>()));
   });
+  test('a stale Info size needs a matching tail up to the ID3v1 tag', () async {
+    final audio = _frames(2000, (_) => 320);
+    final bytes = Uint8List(audio.length + 128)
+      ..setAll(0, audio)
+      ..setAll(36, 'Info'.codeUnits)
+      ..setAll(audio.length, 'TAG'.codeUnits);
+    ByteData.sublistView(bytes)
+      ..setUint32(40, 3)
+      ..setUint32(44, 2000)
+      ..setUint32(48, bytes.length + 10);
+    const check = LxAudioCheck(
+      52245,
+      expectedCodec: 'mp3',
+      playbackQuality: OnlineQuality.high,
+    );
+    final good = EncodedFixtureTransport(bytes);
+    (await openLxAudio(good, PcmCancellation(), check: check)).close();
+    final changed = EncodedFixtureTransport(bytes);
+    await expectLater(
+      openLxAudio(_Changed(changed), PcmCancellation(), check: check),
+      throwsA(isA<FixtureMediaException>()),
+    );
+    expect(changed.opens, hasLength(2));
+    expect(changed.readers.every((reader) => reader.closed), isTrue);
+  });
   test('changed range validator cannot authenticate an MP3 tail', () async {
     final bytes = _frames(2000, (_) => 320);
     final base = EncodedFixtureTransport(bytes);

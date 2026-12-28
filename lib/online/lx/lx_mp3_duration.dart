@@ -1,6 +1,7 @@
 part of 'lx_audio_media.dart';
 
 const _unknownMp3 = LxAudioCheckFailure(LxAudioCheckIssue.unknownVbrDuration);
+const _mp3SampleBytes = 8192;
 
 bool _sig(Uint8List b, int pos, String name) {
   if (pos < 0 || pos + name.length > b.length) return false;
@@ -55,6 +56,11 @@ Future<int> _mpegEnd(int size, Future<Uint8List> Function(int, int) at) async {
   throw _unknownMp3;
 }
 
+Future<int> _bufferedMpegEnd(Uint8List bytes) => _mpegEnd(
+  bytes.length,
+  (p, n) async => Uint8List.sublistView(bytes, p, p + n),
+);
+
 /// Verify the entire original response frame by frame. Callers budget the
 /// read before entry. Only recognized trailing tags can follow the last frame.
 Future<Uint8List> _countMp3(
@@ -68,10 +74,7 @@ Future<Uint8List> _countMp3(
   int? requiredEnd,
 }) async {
   final all = await probe.readForFrameCount(prefix, size);
-  final end = await _mpegEnd(
-    size,
-    (p, n) async => Uint8List.sublistView(all, p, p + n),
-  );
+  final end = await _bufferedMpegEnd(all);
   if (requiredEnd != null && end != requiredEnd) {
     probe.inspection?.timingIssue = Mp3TimingIssue.byteCount;
     throw _formatError;
@@ -137,7 +140,7 @@ Future<Uint8List> _withoutCount(
     if (p < 0 ||
         n <= 0 ||
         p + n > size ||
-        n > 8192 ||
+        n > _mp3SampleBytes ||
         (budget != null && !budget.reserveMedia(n))) {
       if (budget != null) throw const LxPreloadLimit();
       throw _unknownMp3;
@@ -168,36 +171,20 @@ Future<Uint8List> _withoutCount(
   }
 
   final end = await _mpegEnd(size, read);
-  if (end < 16384 || end <= carrier) throw _unknownMp3;
+  if (end < 2 * _mp3SampleBytes || end <= carrier) throw _unknownMp3;
   // Inspect actual frame chains well beyond the prefix, including one ending
   // precisely at the verified audio boundary. Never use a single sync byte.
-  bool chain(Uint8List data, bool terminal) {
-    for (var start = 0; start < 2048 && start + 4 <= data.length; start++) {
-      if (data[start] != 255) continue;
-      var pos = start, matched = 0;
-      while (pos + 4 <= data.length) {
-        _Mp3Frame frame;
-        try {
-          frame = _Mp3Frame.parse(Uint8List.sublistView(data, pos, pos + 4));
-        } on FixtureMediaException {
-          break;
-        }
-        if (frame.version != reference.version ||
-            frame.rate != reference.rate ||
-            frame.kbps != reference.kbps) {
-          break;
-        }
-        if (pos + frame.size > data.length) break;
-        pos += frame.size;
-        matched++;
-        if (matched >= 3 && (!terminal || pos == data.length)) return true;
-      }
-    }
-    return false;
-  }
-
-  if (!chain(await read((end - 8192) ~/ 2, 8192), false) ||
-      !chain(await read(end - 8192, 8192), true)) {
+  final last = end - _mp3SampleBytes;
+  if (!_hasCbrChain(
+        await read(last ~/ 2, _mp3SampleBytes),
+        reference,
+        terminal: false,
+      ) ||
+      !_hasCbrChain(
+        await read(last, _mp3SampleBytes),
+        reference,
+        terminal: true,
+      )) {
     throw _unknownMp3;
   }
   probe.inspection?.timingMethod = Mp3TimingMethod.sampledCbr;
@@ -210,4 +197,33 @@ Future<Uint8List> _withoutCount(
   }
   check.verify('mp3', ms, bitRate: reference.kbps * 1000.0);
   return prefix;
+}
+
+bool _hasCbrChain(
+  Uint8List data,
+  _Mp3Frame reference, {
+  required bool terminal,
+}) {
+  for (var start = 0; start < 2048 && start + 4 <= data.length; start++) {
+    if (data[start] != 255) continue;
+    var pos = start, matched = 0;
+    while (pos + 4 <= data.length) {
+      _Mp3Frame frame;
+      try {
+        frame = _Mp3Frame.parse(Uint8List.sublistView(data, pos, pos + 4));
+      } on FixtureMediaException {
+        break;
+      }
+      if (frame.version != reference.version ||
+          frame.rate != reference.rate ||
+          frame.kbps != reference.kbps) {
+        break;
+      }
+      if (pos + frame.size > data.length) break;
+      pos += frame.size;
+      matched++;
+      if (matched >= 3 && (!terminal || pos == data.length)) return true;
+    }
+  }
+  return false;
 }
