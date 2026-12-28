@@ -31,9 +31,13 @@ import 'request_coordinator_test.dart' show kind;
 
 void main() {
   final track = catalogTrack(duration: 12000);
-  Map<String, Object?> ticket() => {
+  Map<String, Object?> ticket([String prefix = 'M500', String ext = 'mp3']) => {
     'midurlinfo': [
-      {'result': 0, 'songmid': track.mid, 'purl': 'M500${track.mediaMid}.mp3'},
+      {
+        'result': 0,
+        'songmid': track.mid,
+        'purl': '$prefix${track.mediaMid}.$ext',
+      },
     ],
     'sip': ['https://audio.fixture.invalid/'],
   };
@@ -526,6 +530,132 @@ void main() {
       },
     );
   }
+  test(
+    'signed standard playback uses the measured M4A on the original ticket',
+    () async {
+      media = EncodedFixtureTransport(m4aFixture(sampleSize: 280));
+      final source = await open(loggedIn: true);
+      final stream = await warm(source);
+      addTearDown(stream.input.close);
+      expect(stream.effectiveQuality, OnlineQuality.standard);
+      expect(
+        (stream.input as ControlledEncodedInput).format,
+        ControlledAudioFormat.m4a,
+      );
+      expect(media.opens, [(0, null)]);
+      expect(signed.requests, hasLength(1));
+      expect(public.requests, isEmpty);
+    },
+  );
+  test(
+    'a sequential M4A stays controlled and multiple audio tracks fail closed',
+    () async {
+      media = EncodedFixtureTransport(m4aFixture(sampleSize: 280))
+        ..ranges = false
+        ..tag = null;
+      final source = await open(loggedIn: true);
+      final stream = await source.resolve(
+        track,
+        OnlineQuality.standard,
+      ) as ControlledOnlineStream;
+      expect((stream.input as ControlledEncodedInput).seekable, isFalse);
+      stream.input.close();
+      expect(media.readers.single.closed, isTrue);
+      media = EncodedFixtureTransport(m4aFixture(secondAudio: true));
+      await expectLater(
+        source.resolve(track, OnlineQuality.standard),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+      expect(media.readers.single.closed, isTrue);
+      expect(signed.requests, hasLength(1));
+    },
+  );
+  test(
+    'signed high playback keeps counted ADTS on the checked input',
+    () async {
+      signed.reply = (req) async => accountModuleResponse(req, ticket('M800'));
+      media = EncodedFixtureTransport(aacFixture(payloadBytes: 550))
+        ..ranges = false
+        ..tag = null;
+      final source = await open(loggedIn: true);
+      final stream = await source.resolve(
+        track,
+        OnlineQuality.high,
+      ) as ControlledOnlineStream;
+      addTearDown(stream.input.close);
+      final input = stream.input as ControlledEncodedInput;
+      expect(input.format, ControlledAudioFormat.aac);
+      expect(input.seekable, isTrue);
+      expect(stream.effectiveQuality, OnlineQuality.high);
+      expect(VerifiedAudioDuration.of(input)?.inSeconds, 12);
+      final read = await input.openAt(0, PcmCancellation());
+      expect(await read.read(7), media.bytes.sublist(0, 7));
+      read.close();
+      final seek = await input.openAt(1234, PcmCancellation());
+      expect(await seek.read(32), media.bytes.sublist(1234, 1266));
+      seek.close();
+      expect(media.opens, [(0, null)]);
+      expect(signed.requests, hasLength(1));
+    },
+  );
+  for (final (prefix, ext, quality, bytes, issue) in [
+    (
+      'M500',
+      'mp3',
+      OnlineQuality.standard,
+      m4aFixture(frames: 100, sampleSize: 280),
+      LxAudioCheckIssue.wrongDuration,
+    ),
+    (
+      'M800',
+      'mp3',
+      OnlineQuality.high,
+      m4aFixture(sampleSize: 280),
+      LxAudioCheckIssue.wrongQuality,
+    ),
+    (
+      'F000',
+      'flac',
+      OnlineQuality.lossless,
+      aacFixture(),
+      LxAudioCheckIssue.wrongCodec,
+    ),
+  ]) {
+    test('signed $prefix still rejects AAC for $issue', () async {
+      signed.reply = (req) async =>
+          accountModuleResponse(req, ticket(prefix, ext));
+      media = EncodedFixtureTransport(bytes);
+      final source = await open(loggedIn: true);
+      await expectLater(
+        source.resolve(track, quality),
+        throwsA(
+          isA<LxAudioCheckFailure>().having((e) => e.issue, 'issue', issue),
+        ),
+      );
+      expect(media.readers.single.closed, isTrue);
+    });
+  }
+  test(
+    'AAC cannot replace an anonymous MP3 or an explicit download codec',
+    () async {
+      media = EncodedFixtureTransport(m4aFixture(sampleSize: 280));
+      final source = await open();
+      await expectLater(
+        source.resolve(track, OnlineQuality.standard),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+      const check = LxAudioCheck(
+        12000,
+        expectedCodec: 'mp3',
+        allowAacPlayback: true,
+        downloadQuality: OnlineQuality.standard,
+      );
+      expect(
+        () => check.verify('aac', 12000, bitRate: 96000),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+    },
+  );
   test(
     'QQ checked selection never delivers MP3 under a lossless ticket',
     () async {

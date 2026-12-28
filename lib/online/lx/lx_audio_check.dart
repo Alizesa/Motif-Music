@@ -14,11 +14,13 @@ final class LxAudioCheck {
     this.downloadQuality,
     this.playbackQuality,
     this.expectedCodec,
+    this.allowAacPlayback = false,
     this.inspection,
   });
   final int? expectedMs;
   final OnlineQuality? downloadQuality, playbackQuality;
   final String? expectedCodec;
+  final bool allowAacPlayback;
   final LxMediaInspection? inspection;
 
   bool durationMatches(double ms) {
@@ -38,7 +40,15 @@ final class LxAudioCheck {
     int? rate,
   }) {
     inspection?.observeMeasurement(codec, durationMs);
-    if (expectedCodec != null && expectedCodec != codec) {
+    // A lossy playback ticket can carry AAC in ADTS or MP4. The parser must
+    // still prove its duration and actual bitrate against the requested tier.
+    final alternate =
+        allowAacPlayback &&
+        downloadQuality == null &&
+        playbackQuality != null &&
+        expectedCodec == 'mp3' &&
+        codec == 'aac';
+    if (expectedCodec != null && expectedCodec != codec && !alternate) {
       throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongCodec);
     }
     final expected = expectedMs;

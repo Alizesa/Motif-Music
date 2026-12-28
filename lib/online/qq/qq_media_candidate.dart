@@ -34,6 +34,8 @@ final class _QqMediaCandidate {
   final LxPreloadBudget? budget;
   String get expectedCodec =>
       quality.index <= OnlineQuality.high.index ? 'mp3' : 'flac';
+  bool get allowAacPlayback => signed && expectedCodec == 'mp3';
+
   Future<ControlledAudioInput> open() async {
     return await work.until<ControlledAudioInput>(
       openLxAudio(
@@ -42,6 +44,7 @@ final class _QqMediaCandidate {
         check: LxAudioCheck(
           ms,
           expectedCodec: expectedCodec,
+          allowAacPlayback: allowAacPlayback,
           playbackQuality: quality,
           inspection: inspection,
         ),

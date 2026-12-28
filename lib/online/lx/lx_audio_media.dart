@@ -292,12 +292,14 @@ Future<ControlledAudioInput> openLxAudio(
           )
         : const <int>[];
     cancellation.check();
-    // Counting a complete response already paid for these bytes. QQ can
-    // seek in the verified copy instead of opening an unbound CDN URL again.
+    // QQ can seek in a fully counted MP3 or ADTS response, including when
+    // the CDN supplied no validator. Never reopen it under another format.
     final complete =
-        keepCountedMp3 &&
         !sequential &&
-        format == ControlledAudioFormat.mp3 &&
+        ((format == ControlledAudioFormat.mp3 && keepCountedMp3) ||
+            (format == ControlledAudioFormat.aac &&
+                check?.allowAacPlayback == true &&
+                verifiedDuration != null)) &&
         audio.length == envelope.size - dataOffset;
     if (complete) first.body.close();
     return _EncodedAudio(

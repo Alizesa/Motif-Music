@@ -534,9 +534,11 @@ class QqMusicClient
             check();
             if (!speculative &&
                 input is ControlledEncodedInput &&
-                !input.seekable) {
-              // Preserve the native QQ seek path only AFTER a successful media check,
-              // using the inspected final CDN, not the original redirector.
+                !input.seekable &&
+                !(candidate.allowAacPlayback &&
+                    input.format == ControlledAudioFormat.m4a)) {
+              // Preserve native QQ seek on the inspected CDN. Keep alternate
+              // MP4 on the checked response with the MP4 demuxer pinned.
               return OnlineStream(
                 uri: candidate.transport.resolvedMediaUri!,
                 sourceId: sourceId,
