@@ -59,7 +59,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
     _subscriptions.addAll([
       engine.playWhenReady.listen((value) {
-        if (isRestored && !_opening) return;
+        if (_awaitingPlay && (!_opening || _openingEnded)) return;
         if (_playing && !value && !_opening) _saveProgress();
         _playing = value;
         _clearPreloadPause();
@@ -67,11 +67,12 @@ class OnlinePlaybackController extends ChangeNotifier {
         _notify();
       }),
       engine.position.listen((value) {
-        if (isRestored || _opening) return;
-        // mpv can publish its initial zero after open has already returned.
+        if (_awaitingPlay || _opening) return;
+        // mpv may echo the requested seek or report a shorter file's end
+        // before its duration. Keep the start until playback moves past it.
         if (_startingAtPosition) {
-          if (value <= Duration.zero) return;
-          if (value < _duration) _startingAtPosition = false;
+          if (!_playing || value <= _position || value >= _duration) return;
+          _startingAtPosition = false;
         }
         // Actual forward progress can recover a native read/decoder hiccup. It
         // must not erase a failed request to replace the still-playing song.
@@ -86,7 +87,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           if (value > Duration.zero) _openingDuration = value;
           return;
         }
-        if (isRestored || (_startingAtPosition && value <= Duration.zero)) {
+        if (_awaitingPlay || (_startingAtPosition && value <= Duration.zero)) {
           return;
         }
         _duration = value;
@@ -94,19 +95,19 @@ class OnlinePlaybackController extends ChangeNotifier {
       }),
       engine.queue.listen(_onNativeQueue),
       engine.completed.distinct().listen((value) {
-        if (isRestored) return;
+        // A restored item has no previous native track. The seek can hit
+        // EOF before the open future returns, followed by a reset to false.
+        if (isRestored && _opening && value) _openingEnded = true;
+        if (_awaitingPlay) return;
+        if (value && _startingAtPosition) {
+          _stopAtResumeEof();
+          _saveProgress();
+          _notify();
+          return;
+        }
         _completed = value;
         if (value && !_loading && !_engineFailed) {
           _saveProgress();
-          // A replacement recording can be shorter than the catalog says.
-          // If the initial seek hit EOF, leave this selection ready to replay.
-          if (_startingAtPosition) {
-            _startingAtPosition = false;
-            _position = Duration.zero;
-            _playing = false;
-            _notify();
-            return;
-          }
           if (_current != null) {
             unawaited(_advance(automatic: true));
           } else if (_localFile != null) {
@@ -184,6 +185,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   int _generation = 0;
   int? _openingGeneration;
   Duration? _openingDuration;
+  bool _openingEnded = false;
   bool _startingAtPosition = false;
   ({int generation, bool navigating})? _confirmation;
   bool _engineFailed = false;
@@ -211,6 +213,9 @@ class OnlinePlaybackController extends ChangeNotifier {
       hasMedia &&
       _duration > Duration.zero;
   bool get isRestored => _currentUri == null && _hasSelection;
+  // After a failed initial seek, even a false/true EOF pair belongs to the
+  // stopped item. A new open resets both flags in _commitTimeline.
+  bool get _awaitingPlay => isRestored || (_startingAtPosition && _completed);
   bool get _opening => _loading && _openingGeneration == _generation;
   bool get isLoading => _loading;
   // A version picker may stay open indefinitely. Only real work or a still
@@ -618,9 +623,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       await _serializeEngine(() async {
         if (!isCurrent()) return;
         stage = DiagnosticStage.engine;
-        _openingGeneration = generation;
-        _openingDuration = null;
-        _engineFailed = false;
+        _beginOpening(generation);
         final input = managed?.input;
         final medium = switch (input) {
           ControlledEncodedInput(:final format) => switch (format) {
@@ -788,6 +791,19 @@ class OnlinePlaybackController extends ChangeNotifier {
     return point > Duration.zero ? point : null;
   }
 
+  void _beginOpening(int generation) {
+    _openingGeneration = generation;
+    _openingDuration = null;
+    _openingEnded = false;
+    _engineFailed = false;
+  }
+
+  void _stopAtResumeEof() {
+    _completed = true;
+    _position = Duration.zero;
+    _playing = false;
+  }
+
   void _commitTimeline(Duration length, Duration? start) {
     _startingAtPosition = start != null;
     _position = start ?? Duration.zero;
@@ -795,6 +811,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _openingDuration ??
         (start != null && length == Duration.zero ? _duration : length);
     _completed = false;
+    if (_startingAtPosition && _openingEnded) _stopAtResumeEof();
     _rememberQueue();
   }
 
@@ -837,9 +854,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: DiagnosticMedium.file,
         });
-        _openingGeneration = generation;
-        _openingDuration = null;
-        _engineFailed = false;
+        _beginOpening(generation);
         await engine.openQueue([track]);
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();

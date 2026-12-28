@@ -334,20 +334,29 @@ void main() {
     },
   );
 
+  Future<OnlinePlaybackController> restoreAt42Seconds() async {
+    memory.value = PlaybackSession(
+      tracks: [playbackTrack(1), playbackTrack(2)],
+      currentIndex: 0,
+      position: const Duration(seconds: 42),
+    );
+    final player = create();
+    await player.restoreSession(lookupLocal: lookup);
+    return player;
+  }
+
   test(
-    'idle signals and immediate EOF cannot discard or advance a restored song',
+    'a shorter recording cannot advance on repeated EOF during resume',
     () async {
       const point = Duration(seconds: 42);
-      memory.value = PlaybackSession(
-        tracks: [playbackTrack(1), playbackTrack(2)],
-        currentIndex: 0,
-        position: point,
-      );
-      final player = create();
-      await player.restoreSession(lookupLocal: lookup);
+      final player = await restoreAt42Seconds();
       await player.togglePlay();
+      expect(engine.opened.single.start, point);
       await engine.openQueue([]);
       engine.ticks.add(Duration.zero);
+      engine.ticks.add(point);
+      engine.ticks.add(const Duration(seconds: 9));
+      engine.ticks.add(const Duration(seconds: 10));
       await player.flushSession();
       expect(memory.value!.position, point);
       engine.completeTrack();
@@ -355,6 +364,18 @@ void main() {
       expect(player.currentTrack?.mid, 'songMid1');
       expect(player.position, Duration.zero);
       expect(player.isPlaying, isFalse);
+
+      // The empty native queue emits completed=false before the next EOF.
+      await engine.openQueue([]);
+      engine.ticks.add(const Duration(seconds: 43));
+      engine.completeTrack();
+      await Future<void>.delayed(Duration.zero);
+      await player.flushSession();
+      expect(qq.calls, hasLength(1));
+      expect(player.position, Duration.zero);
+      expect(memory.value!.position, Duration.zero);
+      expect(memory.value!.currentIndex, 0);
+
       await player.togglePlay();
       expect(engine.opened.single.start, isNull);
       engine.completeTrack();
@@ -362,6 +383,43 @@ void main() {
       expect(player.currentTrack?.mid, 'songMid2');
     },
   );
+
+  test(
+    'EOF before open returns leaves the same selection ready to replay',
+    () async {
+      final player = await restoreAt42Seconds();
+      final gate = Completer<void>();
+      engine.openWait = gate.future;
+      final opening = player.togglePlay();
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.openCount, 1);
+      final ended = engine.completed.first;
+      engine.completeTrack();
+      await ended;
+      gate.complete();
+      await opening;
+      await player.flushSession();
+      expect(player.position, Duration.zero);
+      expect(player.isPlaying, isFalse);
+      expect(memory.value!.position, Duration.zero);
+      await player.togglePlay();
+      expect(player.currentTrack?.mid, 'songMid1');
+      expect(engine.opened.single.start, isNull);
+    },
+  );
+
+  test('progress beyond the resume point allows normal completion', () async {
+    final player = await restoreAt42Seconds();
+    await player.togglePlay();
+    const progress = Duration(seconds: 43);
+    engine.ticks.add(progress);
+    await player.flushSession();
+    expect(memory.value!.position, progress);
+    engine.completeTrack();
+    await Future<void>.delayed(Duration.zero);
+    expect(player.currentTrack?.mid, 'songMid2');
+    expect(engine.opened.single.start, isNull);
+  });
 
   test(
     'a newly resolved stream must still be seekable and long enough',
