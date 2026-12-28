@@ -88,7 +88,7 @@ void main() {
       coordinator: clock.coordinator(),
       now: clock.now,
       mediaOpen: (u, h, s) async {
-        expect(h.keys, isNot(contains('cookie')));
+        expectSync(h.keys, isNot(contains('cookie')));
         opens.add(u);
         if (firstCdn != null && u.host.startsWith('first.')) {
           return firstCdn!(u, h, s);
