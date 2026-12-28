@@ -536,6 +536,28 @@ final class LxMediaTransport implements FixtureRangeTransport {
   Uri? _representation;
   Uri? get resolvedMediaUri => _representation;
 
+  // Only canonicalize single, explicit aliases on QQ playback responses.
+  // Apply the same rule to probe and seek ranges. Leave ambiguous headers to
+  // the envelope checks and never change the download transport's headers.
+  Map<String, List<String>> _mediaHeaders(Map<String, List<String>> headers) {
+    final types = headers['content-type'];
+    if (source != DiagnosticSource.qq || types == null || types.length != 1) {
+      return headers;
+    }
+    final type = types.single.split(';').first.trim().toLowerCase();
+    final canonical = switch (type) {
+      'audio/mpeg3' || 'audio/x-mpeg3' || 'audio/x-mpeg-3' => 'audio/mpeg',
+      'application/flac' || 'application/x-flac' => 'audio/flac',
+      'audio/x-mp4' || 'application/mp4' => 'audio/mp4',
+      _ => null,
+    };
+    if (canonical == null) return headers;
+    return {
+      ...headers,
+      'content-type': [canonical],
+    };
+  }
+
   @override
   Future<FixtureRangeResponse> open(
     int offset,
@@ -571,10 +593,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
               'audio/mpeg, audio/mp4, audio/aac, audio/flac, audio/wav, '
               'application/octet-stream',
           if (_wholeFile) 'user-agent': _downloadUserAgent,
-          if (!whole) ...{
-            'range': 'bytes=$offset-',
-            'if-range': ?validator,
-          },
+          if (!whole) ...{'range': 'bytes=$offset-', 'if-range': ?validator},
         }, scope);
         if (watch != null) {
           final length = int.tryParse(
@@ -593,13 +612,12 @@ final class LxMediaTransport implements FixtureRangeTransport {
           });
         }
         if (!const {301, 302, 303, 307, 308}.contains(reply.status)) {
-          if (offset == 0 &&
-              const {200, 206}.contains(reply.status)) {
+          if (offset == 0 && const {200, 206}.contains(reply.status)) {
             _representation = next;
           }
           return FixtureRangeResponse(
             status: reply.status,
-            headers: reply.headers,
+            headers: _mediaHeaders(reply.headers),
             body: _RangeBody(reply.body, () {
               unlisten();
               unlistenOwner();

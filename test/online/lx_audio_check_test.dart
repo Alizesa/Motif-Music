@@ -1,11 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
+import 'package:motif/online/lx/lx_download.dart';
+import 'package:motif/online/lx/lx_network.dart';
 
 import '../support/lx_encoded_fixture.dart';
 import '../support/lx_fixture_range.dart';
@@ -117,6 +120,61 @@ void main() {
           await expectLater(result, throwsA(isA<LxAudioCheckFailure>()));
         }
       }
+    }
+  });
+  test('QQ aliases apply to checked playback and seeks only', () async {
+    final uri = Uri.https('audio.fixture.invalid', '/audio');
+    for (final (type, bytes, codec, quality) in [
+      (
+        'Audio/X-MPEG-3; charset=binary',
+        mp3Fixture(timing: true),
+        'mp3',
+        OnlineQuality.standard,
+      ),
+      ('application/x-flac', flacFixture(), 'flac', OnlineQuality.lossless),
+      ('application/mp4', m4aFixture(), 'aac', OnlineQuality.standard),
+    ]) {
+      final source = EncodedFixtureTransport(bytes);
+      final wire = _WithType(source, type);
+      final work = PcmCancellation();
+      Future<FixtureRangeResponse> open(
+        Uri uri,
+        Map<String, String> headers,
+        PcmCancellation scope,
+      ) {
+        final range = headers['range'];
+        final start = range == null
+            ? 0
+            : int.parse(range.substring(6, range.length - 1));
+        return wire.open(start, headers['if-range'], scope);
+      }
+
+      final input = await openLxAudio(
+        LxMediaTransport.qq(uri, work, open: open),
+        work,
+        check: LxAudioCheck(
+          12000,
+          expectedCodec: codec,
+          playbackQuality: quality,
+        ),
+      ) as ControlledEncodedInput;
+      final seek = await input.openAt(100, work);
+      expect(await seek.read(8), hasLength(8));
+      expect(source.opens.last.$2, source.tag);
+      seek.close();
+      input.close();
+      source.ranges = false;
+      await expectLater(
+        downloadLxAudio(
+          LxMediaTransport.download(uri, work, open: open),
+          work,
+          (_) async => fail('unexpected write'),
+          (_) => fail('unexpected total'),
+          check: LxAudioCheck(12000, downloadQuality: quality),
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      expect(source.readers.every((r) => r.closed), isTrue);
     }
   });
   test(

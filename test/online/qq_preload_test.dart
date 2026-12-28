@@ -531,6 +531,30 @@ void main() {
     );
   }
   test(
+    'a QQ MIME alias cannot admit an error page or a protected MP4 track',
+    () async {
+      final source = await open(
+        loggedIn: true,
+        mediaOverrides: {
+          'content-type': ['application/mp4'],
+        },
+      );
+      final protected = m4aFixture();
+      final entry = latin1.decode(protected).indexOf('mp4a');
+      expect(entry, greaterThan(0));
+      protected.setAll(entry, 'enca'.codeUnits);
+      for (final bytes in [utf8.encode('<html>error</html>'), protected]) {
+        media = EncodedFixtureTransport(bytes);
+        await expectLater(
+          source.resolve(track, OnlineQuality.standard),
+          throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+        );
+        expect(media.readers.single.closed, isTrue);
+      }
+      expect(signed.requests, hasLength(1));
+    },
+  );
+  test(
     'signed standard playback uses the measured M4A on the original ticket',
     () async {
       media = EncodedFixtureTransport(m4aFixture(sampleSize: 280));
