@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/network/qq_account_transport.dart';
 import 'package:motif/online/qq/auth/qq_credential.dart';
 import 'package:motif/online/qq/auth/qq_login_protocol.dart';
@@ -8,6 +9,7 @@ import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 
 import 'online_fakes.dart';
+import 'playback_fakes.dart';
 import 'qq_auth_fakes.dart';
 
 void main() {
@@ -60,13 +62,15 @@ void main() {
   late QqSessionManager sessions;
   late FakeQqAccountTransport transport;
   late QqAccountApi api;
+  late TestClock clock;
   setUp(() async {
     sessions = await signedSession(MemoryQqVault());
     transport = FakeQqAccountTransport();
+    clock = TestClock();
     api = QqAccountApi(
       sessions: sessions,
       transport: transport,
-      coordinator: TestClock().coordinator(),
+      coordinator: clock.coordinator(),
     );
   });
   tearDown(() async {
@@ -103,56 +107,84 @@ void main() {
     },
   );
 
-  test('a web-only refusal can fall back to the signed app profile', () async {
-    transport.reply = (r) async => r.jsonBody == null
-        ? accountResponse({'code': 1000})
-        : accountModuleResponse(r, {
-            'baseInfo': {'portrait': '//images.example/app'},
-          });
-    expect(
-      await api.profileAvatar(sessions.account!),
-      Uri.https('images.example', '/app'),
+  QqAccountResponse ticket(QqAccountRequest request) =>
+      accountModuleResponse(request, {
+        'midurlinfo': [
+          {'result': 0, 'songmid': 'songMid1', 'purl': 'M500mediaMid1.mp3'},
+        ],
+        'sip': ['https://audio.example/'],
+      });
+
+  for (final code in [1000, 403]) {
+    test(
+      'web profile code $code leaves the next playback ticket available immediately',
+      () async {
+        transport.reply = (r) async {
+          if (r.jsonBody == null) return accountResponse({'code': code});
+          if (r.jsonBody!.containsKey('userInfo')) {
+            return accountModuleResponse(r, {}, code: 403);
+          }
+          return ticket(r);
+        };
+        final snapshot = sessions.snapshot;
+        expect(await api.profileAvatar(sessions.account!), isNull);
+        final result = await api.playbackTicket(
+          playbackTrack(1),
+          OnlineQuality.standard,
+        );
+        expect(result.uri, Uri.https('audio.example', '/M500mediaMid1.mp3'));
+        expect(transport.requests, hasLength(2));
+        expect(transport.requests.last.jsonBody, contains('req_1'));
+        expect(clock.waits, isEmpty);
+        expect(sessions.isCurrent(snapshot), isTrue);
+      },
     );
-    final r = transport.requests.last;
-    expect(r.jsonBody!['userInfo'], {
-      'module': 'music.UserInfo.userInfoServer',
-      'method': 'GetLoginUserInfo',
-      'param': {},
-    });
-    expect(r.userAgent, qqMusicUserAgent);
-    expect(sessions.status, QqSessionStatus.signedIn);
+  }
+
+  test('a pending avatar request never occupies the playback queue', () async {
+    final pending = Completer<QqAccountResponse>();
+    transport.reply = (r) async {
+      if (r.jsonBody == null) return pending.future;
+      return ticket(r);
+    };
+    final avatar = api.profileAvatar(sessions.account!);
+    final result = await api.playbackTicket(
+      playbackTrack(1),
+      OnlineQuality.standard,
+    );
+    expect(result.uri, Uri.https('audio.example', '/M500mediaMid1.mp3'));
+    expect(transport.requests.first.cancellation!.cancelled, isFalse);
+    pending.complete(accountResponse('', status: 403));
+    expect(await avatar, isNull);
+    expect(transport.requests, hasLength(2));
   });
 
   test(
     'a playlist logo on the profile page is never the account avatar',
     () async {
-      transport.reply = (r) async => r.jsonBody == null
-          ? accountResponse({
-              'code': 0,
-              'data': {
-                'disslist': [
-                  {'logo': 'https://images.example/playlist'},
-                ],
-              },
-            })
-          : accountModuleResponse(r, {});
+      transport.reply = (_) async => accountResponse({
+        'code': 0,
+        'data': {
+          'disslist': [
+            {'logo': 'https://images.example/playlist'},
+          ],
+        },
+      });
       expect(await api.profileAvatar(sessions.account!), isNull);
-      expect(transport.requests, hasLength(2));
+      expect(transport.requests, hasLength(1));
     },
   );
 
-  test('a foreign profile and an expired app reply do not change the signed-in user', () async {
-    transport.reply = (r) async => r.jsonBody == null
-        ? accountResponse({
-            'code': 0,
-            'data': {
-              'user': {'uin': 84, 'headpic': '//images.example/other'},
-            },
-          })
-        : accountModuleResponse(r, {}, code: 1000);
+  test('a foreign profile cannot change the signed-in user', () async {
+    transport.reply = (_) async => accountResponse({
+      'code': 0,
+      'data': {
+        'user': {'uin': 84, 'headpic': '//images.example/other'},
+      },
+    });
     final snapshot = sessions.snapshot;
     expect(await api.profileAvatar(sessions.account!), isNull);
-    expect(transport.requests, hasLength(2));
+    expect(transport.requests, hasLength(1));
     expect(sessions.isCurrent(snapshot), isTrue);
   });
 

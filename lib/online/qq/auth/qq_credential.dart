@@ -48,7 +48,7 @@ String? _dataAccountId(Map<String, Object?> data) => const [
   'uin',
 ].map((key) => normalizeQqAccountId(data[key])).whereType<String>().firstOrNull;
 
-// SMS, QR and GetLoginUserInfo wrap the same fields differently. Prefer a
+// Login and web profile responses wrap the same fields differently. Prefer a
 // specific head picture over a generic logo, even when it is nested deeper.
 const _avatarFields = [
   'headpic',

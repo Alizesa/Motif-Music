@@ -385,6 +385,27 @@ void main() {
     },
   );
 
+  testWidgets('a web profile without a picture goes straight to qlogo', (
+    t,
+  ) async {
+    await withSearchAccount(t, (sessions, _, catalog) async {
+      final user = sessions.account!;
+      final logo = user.fallbackAvatar!;
+      await cacheAvatar(t, logo.toString());
+      catalog.reply = (_) async => accountResponse({'code': 0, 'data': {}});
+      await t.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: QqAccountAvatar(account: user, api: client.accountApi),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(catalog.requests.single.uri.host, 'c6.y.qq.com');
+      expect(find.byKey(ValueKey(logo)), findsOneWidget);
+    }, signedIn: true);
+  });
+
   testWidgets('renewal keeps the restored queue until logout', (t) async {
     await withSearchAccount(t, (sessions, auth, _) async {
       final store = MemorySessionStore()
