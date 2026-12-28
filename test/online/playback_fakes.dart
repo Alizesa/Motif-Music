@@ -16,7 +16,12 @@ QqTrack playbackTrack(int id) => QqTrack(
   durationMs: 180000,
 );
 
-LocalAudioFile playbackFile(int id, {int bitrate = 128}) => LocalAudioFile(
+LocalAudioFile playbackFile(
+  int id, {
+  int bitrate = 128,
+  int revision = 1,
+  int durationMs = 180000,
+}) => LocalAudioFile(
   id: id,
   location: FileLocation(
     platform: LibraryPlatform.windows,
@@ -30,13 +35,13 @@ LocalAudioFile playbackFile(int id, {int bitrate = 128}) => LocalAudioFile(
     title: 'Song 1',
     artist: 'Artist',
     album: 'Album',
-    durationMs: 180000,
+    durationMs: durationMs,
     bitrateKbps: bitrate,
     sampleRateHz: 44100,
     channels: 2,
     isLossless: false,
   ),
-  revision: 1,
+  revision: revision,
   normalizationVersion: TrackNormalization.version,
   isPresent: true,
 );

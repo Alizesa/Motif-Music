@@ -173,6 +173,7 @@ void main() {
     player.append([playbackTrack(2)]);
     await player.flushSession();
     expect(memory.value!.toJson().toString(), isNot(contains('file:///')));
+    expect(memory.value!.localFileRevision, playbackFile(7).revision);
     final restored = create();
     await restored.restoreSession(lookupLocal: lookup);
     expect(restored.localQueueTrack?.uri, playbackFile(7).location.locator);
@@ -195,6 +196,39 @@ void main() {
     expect(removed.position, Duration.zero);
     expect(engine.openCount, 0);
   });
+
+  test(
+    'a changed or unknown file revision discards only the old timeline',
+    () async {
+      for (final revision in [1, null]) {
+        await memory.save(
+          PlaybackSession(
+            tracks: [playbackTrack(2)],
+            localFileId: 7,
+            localFileRevision: revision,
+            position: const Duration(seconds: 42),
+            duration: const Duration(minutes: 3),
+          ),
+        );
+        final player = create();
+        await player.restoreSession(
+          lookupLocal: (id) async =>
+              playbackFile(id, revision: 2, durationMs: 120000),
+        );
+        expect(player.localQueueTrack?.uri, playbackFile(7).location.locator);
+        expect(player.position, Duration.zero);
+        expect(player.duration, const Duration(minutes: 2));
+        await player.flushSession();
+        expect(memory.value!.localFileRevision, 2);
+        expect(memory.value!.position, Duration.zero);
+        expect(memory.value!.tracks.single.mid, 'songMid2');
+        await player.togglePlay();
+        expect(engine.opened.single.uri, playbackFile(7).location.locator);
+        expect(engine.opened.single.start, isNull);
+        await player.flushSession();
+      }
+    },
+  );
 
   test('failed source resolution leaves the restored selection ready for navigation', () async {
     memory.value = PlaybackSession(

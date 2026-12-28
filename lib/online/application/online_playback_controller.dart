@@ -261,6 +261,11 @@ class OnlinePlaybackController extends ChangeNotifier {
       final local = id == null ? null : await lookupLocal(id);
       if (!untouched()) return;
       final missingLocal = id != null && local == null;
+      // Rescanning a replaced file can keep its row ID. Older snapshots
+      // without a revision can restore the selection but not its timeline.
+      final staleLocal =
+          missingLocal ||
+          (local != null && session.localFileRevision != local.revision);
       if (session.tracks.isNotEmpty) {
         queue.replace(session.tracks, startIndex: session.currentIndex ?? 0);
         if (session.currentIndex != null || missingLocal) {
@@ -277,11 +282,11 @@ class OnlinePlaybackController extends ChangeNotifier {
       _lastSession = session;
       _duration = _metadataDuration;
       _position = Duration.zero;
-      if (_rememberPosition && !missingLocal && isRestored) {
+      if (_rememberPosition && !staleLocal && isRestored) {
         if (session.duration > Duration.zero) _duration = session.duration;
         _position = _safePosition(session.position, _duration);
       }
-      if (missingLocal || session.position != _position) _rememberQueue();
+      if (staleLocal || session.position != _position) _rememberQueue();
       _notify();
     } catch (_) {
       // A damaged snapshot or temporarily unavailable index must not block play.
@@ -333,6 +338,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       tracks: queue.tracks,
       currentIndex: _current == null ? null : queue.currentIndex,
       localFileId: _localFile?.id,
+      localFileRevision: _localFile?.revision,
       position: _sessionPosition,
       duration: _sessionDuration,
       shuffleOrder: mode == PlaybackMode.shuffle && queue.tracks.isNotEmpty

@@ -6,13 +6,14 @@ import '../online/qq/qq_response_parser.dart' show validQqMid;
 import '../online/qq/qq_track.dart';
 import 'json_settings_file.dart';
 
-/// Only catalog data and a library row ID survive an engine restart. A local
-/// song can have catalog entries queued behind it, with none selected yet.
+/// Local selections use a library ID and revision, never a file path. Catalog
+/// entries can be queued behind a local song with none selected yet.
 class PlaybackSession {
   const PlaybackSession({
     required this.tracks,
     this.currentIndex,
     this.localFileId,
+    this.localFileRevision,
     this.shuffleOrder = const [],
     this.position = Duration.zero,
     this.duration = Duration.zero,
@@ -21,6 +22,7 @@ class PlaybackSession {
   final List<QqTrack> tracks;
   final int? currentIndex;
   final int? localFileId;
+  final int? localFileRevision;
   final List<String> shuffleOrder;
   final Duration position;
   final Duration duration;
@@ -30,6 +32,7 @@ class PlaybackSession {
     'tracks': tracks.map(_encodeTrack).toList(),
     'currentIndex': ?currentIndex,
     'localFileId': ?localFileId,
+    'localFileRevision': ?localFileRevision,
     if (shuffleOrder.isNotEmpty) 'shuffleOrder': shuffleOrder,
     if (position > Duration.zero) ...{
       'positionMs': position.inMilliseconds,
@@ -41,6 +44,7 @@ class PlaybackSession {
     final rows = json['tracks'];
     final index = json['currentIndex'] as int?;
     final local = json['localFileId'] as int?;
+    final revision = json['localFileRevision'];
     if (json['version'] != 1 ||
         rows is! List ||
         rows.length > RecommendationQueue.defaultMaxTracks ||
@@ -58,6 +62,9 @@ class PlaybackSession {
       tracks: List.unmodifiable(tracks),
       currentIndex: index,
       localFileId: local,
+      localFileRevision: local != null && revision is int && revision > 0
+          ? revision
+          : null,
       position: Duration(milliseconds: _milliseconds(json['positionMs']) ?? 0),
       duration: Duration(milliseconds: _milliseconds(json['durationMs']) ?? 0),
       shuffleOrder:
