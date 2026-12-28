@@ -227,6 +227,7 @@ Future<ControlledAudioInput> openLxAudio(
               envelope.size - dataOffset,
               transport,
               sequential || !seekable ? null : envelope.tag,
+              allowRecount: !sequential && preload == null,
             );
       header = Uint8List(0);
     } else {
@@ -503,8 +504,9 @@ Future<Uint8List> _checkMp3(
   _Mp3Frame next,
   int audioBytes,
   FixtureRangeTransport transport,
-  String? validator,
-) async {
+  String? validator, {
+  required bool allowRecount,
+}) async {
   final data = ByteData.sublistView(prefix, 0, first.size);
   final mono = prefix[3] >> 6 == 3;
   final side = first.version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
@@ -551,12 +553,26 @@ Future<Uint8List> _checkMp3(
   if (frames == 0) frames = null;
   if (declaredBytes == 0) declaredBytes = null;
   if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
-  // Some timing headers count the whole file rather than just MPEG frames.
-  // Only consider the EXACT prefix the reader has already verified as ID3.
+  // A count including leading ID3 may predate an appended ID3v1/APE tag.
+  // Trust no size discrepancy unless an exact scan can prove both boundaries.
   final id3Bytes = probe.offset - prefix.length;
-  final includesId3 = id3Bytes > 0 && declaredBytes == audioBytes + id3Bytes;
+  final total = audioBytes + id3Bytes;
+  final canCount =
+      allowRecount &&
+      check.expectedCodec == 'mp3' &&
+      check.playbackQuality != null &&
+      check.downloadQuality == null &&
+      total <= lxMaximumAudioMetadata;
+  final includesId3 = id3Bytes > 0 && declaredBytes == total;
+  int? requiredEnd;
   if (declaredBytes != null && declaredBytes > audioBytes && !includesId3) {
-    invalid(Mp3TimingIssue.byteCount);
+    // Even a footer-only APE tag needs 32 bytes. Reject impossible sizes early.
+    if (!canCount ||
+        declaredBytes > total - 32 ||
+        declaredBytes < id3Bytes + prefix.length) {
+      invalid(Mp3TimingIssue.byteCount);
+    }
+    requiredEnd = declaredBytes - id3Bytes;
   }
   final parts = BytesBuilder()..add(prefix);
   // The Info/Xing carrier can use a different bitrate from the audio frames.
@@ -580,15 +596,23 @@ Future<Uint8List> _checkMp3(
   if (sampled < 4 || parts.length + next.size - 4 > audioBytes) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
-  if (includesId3 || (unsetSize && frames != null)) {
-    // Don't turn a contradictory size into acceptance of a truncated VBR.
-    // Require corroborating CBR frames and a payload compatible with their
-    // count at that bitrate, allowing exactly one padding byte per frame.
-    if (!constant ||
-        frames == null ||
-        !_fitsCbrCount(audioBytes - first.size, frames, audioFrame)) {
-      invalid(Mp3TimingIssue.countSizeMismatch);
-    }
+  final checkCount = includesId3 || (unsetSize && frames != null);
+  final fitsCount =
+      constant &&
+      frames != null &&
+      _fitsCbrCount(audioBytes - first.size, frames, audioFrame);
+  if (requiredEnd != null || (checkCount && !fitsCount)) {
+    if (!canCount) invalid(Mp3TimingIssue.countSizeMismatch);
+    return _countMp3(
+      check,
+      probe,
+      parts.takeBytes(),
+      audioBytes,
+      first,
+      first.size,
+      declaredFrames: frames,
+      requiredEnd: requiredEnd,
+    );
   }
   final payload = includesId3 ? audioBytes : (declaredBytes ?? audioBytes);
   if (payload < parts.length + next.size - 4) {
