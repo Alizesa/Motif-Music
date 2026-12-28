@@ -61,6 +61,7 @@ class MotifHomePage extends StatefulWidget {
     required this.library,
     required this.qqMusic,
     this.onThemeChanged,
+    this.onToggleTheme,
     this.engineFactory,
     this.preferencesStore,
     this.desktopLyricStore,
@@ -74,6 +75,7 @@ class MotifHomePage extends StatefulWidget {
   final LibraryController library;
   final QqMusicClient qqMusic;
   final Future<void> Function(ThemeMode)? onThemeChanged;
+  final AsyncCallback? onToggleTheme;
   final AudioEngine Function()? engineFactory;
   final OnlinePlaybackPreferencesStore? preferencesStore;
   final DesktopLyricStore? desktopLyricStore;
@@ -448,18 +450,20 @@ class _MotifHomePageState extends State<MotifHomePage>
     );
   }
 
+  Future<void> _handleThemeChange(AsyncCallback changeTheme) async {
+    try {
+      await changeTheme();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('主题保存失败，请重试。')));
+    }
+  }
+
   ValueChanged<ThemeMode>? get _onThemeChanged {
     final changeTheme = widget.onThemeChanged;
     if (changeTheme == null) return null;
-    return (mode) async {
-      try {
-        await changeTheme(mode);
-      } catch (_) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('主题保存失败，请重试。')));
-      }
-    };
+    return (mode) => _handleThemeChange(() => changeTheme(mode));
   }
 
   Future<void> _openSettings() => _push(
@@ -608,6 +612,7 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   @override
   Widget build(BuildContext context) {
+    final toggleTheme = widget.onToggleTheme;
     final pages = [
       MotifHomeTab(
         onOpenSearch: _openSearch,
@@ -623,7 +628,9 @@ class _MotifHomePageState extends State<MotifHomePage>
         onOpenLibrary: _openLibrary,
         onOpenPlayer: _openPlayer,
         onOpenSettings: _openSettings,
-        onThemeChanged: _onThemeChanged,
+        onToggleTheme: toggleTheme == null
+            ? null
+            : () => _handleThemeChange(toggleTheme),
         onOpenDownloads: _openDownloads,
         sessions: widget.sessions,
         onOpenAccount: _openAccount,

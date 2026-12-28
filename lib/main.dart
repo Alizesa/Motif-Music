@@ -70,6 +70,10 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
   late ThemeMode _themeMode = widget.initialThemeMode;
   bool _savingTheme = false;
 
+  Future<void> _toggleTheme() => _changeTheme(
+    _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark,
+  );
+
   Future<void> _changeTheme(ThemeMode mode) async {
     if (mode == _themeMode) return;
     var saved = _themeMode;
@@ -192,6 +196,7 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
       },
       home: MotifHomePage(
         onThemeChanged: _changeTheme,
+        onToggleTheme: _toggleTheme,
         library: _library,
         qqMusic: _qqMusic,
         engineFactory: widget.engineFactory,

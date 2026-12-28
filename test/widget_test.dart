@@ -136,6 +136,23 @@ void main() {
     }),
   );
 
+  testAppWidgets('a second tap mid-animation restores and saves dark mode', (
+    tester,
+  ) async {
+    final shortcut = find.byKey(const Key('my-theme-toggle'));
+    await tester.tap(shortcut);
+    // Start the animation on the next frame and tap again at 100 ms.
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 84));
+    expect(themes.mode, ThemeMode.light);
+    expect(Theme.of(tester.element(shortcut)).brightness, Brightness.dark);
+
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(shortcut)).brightness, Brightness.dark);
+    expect(themes.mode, ThemeMode.dark);
+  });
+
   testAppWidgets('theme changes before saving and rolls back on failure', (
     tester,
   ) async {
