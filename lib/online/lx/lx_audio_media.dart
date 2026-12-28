@@ -230,7 +230,7 @@ Future<ControlledAudioInput> openLxAudio(
               envelope.size - dataOffset,
               transport,
               sequential || !seekable ? null : envelope.tag,
-              allowRecount: !sequential && preload == null,
+              foreground: !sequential && preload == null,
             );
       header = Uint8List(0);
     } else {
@@ -442,8 +442,15 @@ double _sampleBitRate(int payloadBytes, int timescale, int ticks) =>
     payloadBytes * 8.0 * timescale / ticks;
 
 final class _Mp3Frame {
-  const _Mp3Frame(this.version, this.rate, this.size, this.kbps);
-  final int version, rate, size, kbps;
+  const _Mp3Frame(
+    this.version,
+    this.rate,
+    this.baseSize,
+    this.padding,
+    this.kbps,
+  );
+  final int version, rate, baseSize, padding, kbps;
+  int get size => baseSize + padding;
   factory _Mp3Frame.parse(List<int> bytes) {
     if (bytes.length != 4 ||
         bytes[0] != 255 ||
@@ -499,10 +506,10 @@ final class _Mp3Frame {
             144,
             160,
           ])[bitrate];
-    final size =
-        (version == 3 ? 144000 : 72000) * kbps ~/ rate + ((bytes[2] >> 1) & 1);
-    if (size < 24 || size > 2048) throw _formatError;
-    return _Mp3Frame(version, rate, size, kbps);
+    final base = (version == 3 ? 144000 : 72000) * kbps ~/ rate;
+    final frame = _Mp3Frame(version, rate, base, (bytes[2] >> 1) & 1, kbps);
+    if (frame.size < 24 || frame.size > 2048) throw _formatError;
+    return frame;
   }
 }
 
@@ -518,7 +525,7 @@ Future<Uint8List> _checkMp3(
   int audioBytes,
   FixtureRangeTransport transport,
   String? validator, {
-  required bool allowRecount,
+  required bool foreground,
 }) async {
   final data = ByteData.sublistView(prefix, 0, first.size);
   final mono = prefix[3] >> 6 == 3;
@@ -566,33 +573,46 @@ Future<Uint8List> _checkMp3(
   if (frames == 0) frames = null;
   if (declaredBytes == 0) declaredBytes = null;
   if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
-  // A count including leading ID3 may predate an appended ID3v1/APE tag.
-  // Trust no size discrepancy unless an exact scan can prove both boundaries.
   final id3Bytes = probe.offset - prefix.length;
   final total = audioBytes + id3Bytes;
-  final canCount =
-      allowRecount &&
+  final checkedPlayback =
+      foreground &&
       check.expectedCodec == 'mp3' &&
       check.playbackQuality != null &&
-      check.downloadQuality == null &&
-      total <= lxMaximumAudioMetadata;
+      check.downloadQuality == null;
+  final canCount = checkedPlayback && total <= lxMaximumAudioMetadata;
   final includesId3 = id3Bytes > 0 && declaredBytes == total;
+  var excess = 0;
   int? requiredEnd;
   if (declaredBytes != null && declaredBytes > audioBytes && !includesId3) {
-    // Even a footer-only APE tag needs 32 bytes. Reject impossible sizes early.
-    if (!canCount ||
-        declaredBytes > total - 32 ||
-        declaredBytes < id3Bytes + prefix.length) {
-      invalid(Mp3TimingIssue.byteCount);
+    if (declaredBytes > total) {
+      // A stale Info size can exceed the entire response. Compare against
+      // actual MPEG bytes (never credit ID3) and corroborate the count below.
+      excess = declaredBytes - audioBytes;
+      if (!checkedPlayback ||
+          tag != Mp3TimingHeader.info ||
+          frames == null ||
+          excess >= next.baseSize) {
+        invalid(Mp3TimingIssue.byteCount);
+      }
+    } else {
+      // A count including ID3 may predate an appended ID3v1/APE tag. Even a
+      // footer-only APE tag needs 32 bytes. Prove the exact end by scanning.
+      if (!canCount ||
+          declaredBytes > total - 32 ||
+          declaredBytes < id3Bytes + prefix.length) {
+        invalid(Mp3TimingIssue.byteCount);
+      }
+      requiredEnd = declaredBytes - id3Bytes;
     }
-    requiredEnd = declaredBytes - id3Bytes;
   }
   final parts = BytesBuilder()..add(prefix);
   // The Info/Xing carrier can use a different bitrate from the audio frames.
   final audioFrame = tag == null ? first : next;
   var constant = audioFrame.kbps == next.kbps;
+  const sampleFrames = 8;
   var sampled = 2;
-  for (var n = 2; n < 8 && parts.length + next.size <= audioBytes; n++) {
+  while (sampled < sampleFrames && parts.length + next.size <= audioBytes) {
     final bytes = await probe.read(next.size);
     try {
       next = _Mp3Frame.parse(bytes.sublist(bytes.length - 4));
@@ -613,7 +633,10 @@ Future<Uint8List> _checkMp3(
   final fitsCount =
       constant &&
       frames != null &&
-      _fitsCbrCount(audioBytes - first.size, frames, audioFrame);
+      _fitsCbrCount(audioBytes - first.size, frames, audioFrame, excess);
+  if (excess > 0 && (sampled < sampleFrames || !fitsCount)) {
+    invalid(Mp3TimingIssue.countSizeMismatch);
+  }
   if (requiredEnd != null || (checkCount && !fitsCount)) {
     if (!canCount) invalid(Mp3TimingIssue.countSizeMismatch);
     return _countMp3(
@@ -627,7 +650,7 @@ Future<Uint8List> _checkMp3(
       requiredEnd: requiredEnd,
     );
   }
-  final payload = includesId3 ? audioBytes : (declaredBytes ?? audioBytes);
+  final payload = math.min(audioBytes, declaredBytes ?? audioBytes);
   if (payload < parts.length + next.size - 4) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
@@ -656,10 +679,12 @@ Future<Uint8List> _checkMp3(
   return parts.takeBytes();
 }
 
-bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
-  final base = (frame.version == 3 ? 144000 : 72000) * frame.kbps ~/ frame.rate;
-  // Encoders may include or exclude the timing header in the frame count.
-  bool fits(int count) => bytes >= count * base && bytes <= count * (base + 1);
+bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame, int excess) {
+  final base = frame.baseSize;
+  // Both sizes must fit the same count with at most one padding byte per
+  // frame. Encoders may include or exclude the timing header in that count.
+  bool fits(int count) =>
+      bytes >= count * base && bytes + excess <= count * (base + 1);
   return fits(frames) || fits(frames - 1);
 }
 
