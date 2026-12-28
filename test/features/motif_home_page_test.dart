@@ -21,6 +21,7 @@ import 'package:motif/online/network/qq_account_transport.dart'
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
+import 'package:motif/settings/playback_session_store.dart';
 
 import '../online/online_fakes.dart';
 import '../online/playback_fakes.dart';
@@ -75,6 +76,7 @@ void main() {
     DiagnosticSave? saveDiagnosticReport,
     QqSessionManager? sessions,
     QqAuthClient? auth,
+    PlaybackSessionStore? sessionStore,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -89,6 +91,7 @@ void main() {
           authClient: auth,
           engineFactory: () => engine,
           preferencesStore: MemoryPlaybackPreferencesStore(),
+          sessionStore: sessionStore ?? MemorySessionStore(),
           desktopLyricStore: MemoryDesktopLyricStore(),
           saveDiagnosticReport: saveDiagnosticReport,
         ),
@@ -97,6 +100,23 @@ void main() {
     await tester.pumpAndSettle();
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('restored mini player stays idle on $platform', (tester) async {
+      await _withTargetPlatform(platform, () async {
+        final store = MemorySessionStore()
+          ..value = PlaybackSession(
+            tracks: [playbackTrack(1), playbackTrack(2)],
+            currentIndex: 1,
+          );
+        await pumpHome(tester, sessionStore: store);
+        expect(find.text('Song 2'), findsOneWidget);
+        expect(find.byKey(const Key('mini-toggle-play')), findsOneWidget);
+        expect(engine.openCount, 0);
+        expect(engine.playCount, 0);
+      });
     });
   }
 

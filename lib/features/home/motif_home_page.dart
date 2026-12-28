@@ -28,6 +28,7 @@ import '../../online/qq/qq_track.dart' show QqTrack;
 import '../../settings/file_online_playback_preferences_store.dart';
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
+import '../../settings/playback_session_store.dart';
 import '../library/library_page.dart';
 import '../player/catalog_player_page.dart';
 import '../player/catalog_player_widgets.dart';
@@ -64,6 +65,9 @@ class MotifHomePage extends StatefulWidget {
     this.onToggleTheme,
     this.engineFactory,
     this.preferencesStore,
+    this.sessionStore = const FilePlaybackSessionStore(
+      getApplicationSupportDirectory,
+    ),
     this.desktopLyricStore,
     this.thirdPartySources = const [],
     this.sessions,
@@ -78,6 +82,7 @@ class MotifHomePage extends StatefulWidget {
   final AsyncCallback? onToggleTheme;
   final AudioEngine Function()? engineFactory;
   final OnlinePlaybackPreferencesStore? preferencesStore;
+  final PlaybackSessionStore sessionStore;
   final DesktopLyricStore? desktopLyricStore;
   final List<MusicSourceRegistration> thirdPartySources;
   final QqSessionManager? sessions;
@@ -171,6 +176,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     _playback = OnlinePlaybackController(
       engine: _engine,
       settings: _settings,
+      sessionStore: widget.sessionStore,
       diagnostics: _diagnostics,
       preloadCache: _preloadCache,
       resolver: TrackPlaybackResolver(
@@ -196,7 +202,9 @@ class _MotifHomePageState extends State<MotifHomePage>
           FileDesktopLyricStore(getApplicationSupportDirectory),
     );
     unawaited(_desktopLyrics.initialize());
-    unawaited(_settings.initialize());
+    unawaited(
+      _playback.restoreSession(lookupLocal: widget.library.lookupPlaybackFile),
+    );
     final sessions = widget.sessions;
     final api = widget.accountApi ?? widget.qqMusic.accountApi;
     if (sessions != null && api != null) {
@@ -218,7 +226,7 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   @override
   Future<AppExitResponse> didRequestAppExit() async {
-    await _downloads.close();
+    await Future.wait([_playback.flushSession(), _downloads.close()]);
     return AppExitResponse.exit;
   }
 

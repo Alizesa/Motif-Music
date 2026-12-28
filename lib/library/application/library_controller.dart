@@ -214,6 +214,16 @@ final class LibraryController extends ChangeNotifier {
     _setPage(rows);
   }, reload: false);
 
+  /// Read the current index entry without touching the filesystem on startup.
+  /// The player rechecks access via preparePlaybackFile when play is pressed.
+  Future<LocalAudioFile?> lookupPlaybackFile(int id) async {
+    await initialize();
+    if (_closed || !_initialized) {
+      throw const LibraryPlaybackException(LibraryPlaybackErrorKind.notReady);
+    }
+    return _repository.fileById(id);
+  }
+
   Future<bool> playFile(
     int fileId,
     Future<void> Function(LocalAudioFile) play,

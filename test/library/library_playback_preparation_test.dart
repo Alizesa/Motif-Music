@@ -29,6 +29,22 @@ void main() {
   tearDown(() => library.close());
 
   test(
+    'session lookup reads the current index without opening the file',
+    () async {
+      final id = library.files.single.id;
+      var checks = 0;
+      verify = (_) async {
+        checks++;
+      };
+      expect((await library.lookupPlaybackFile(id))?.id, id);
+      source.files = [];
+      await library.scanDirectory(library.directories.single.id);
+      expect(await library.lookupPlaybackFile(id), isNull);
+      expect(checks, 0);
+    },
+  );
+
+  test(
     'playback preparation rechecks access and preserves the revision',
     () async {
       final expected = library.files.single;

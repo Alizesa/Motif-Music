@@ -205,7 +205,8 @@ final class DesktopLyricController extends ChangeNotifier {
 
   void _tick() {
     if (_closed || !_attached) return;
-    final track = playback.isLoading || playback.error != null
+    final track =
+        playback.isRestored || playback.isLoading || playback.error != null
         ? null
         : playback.currentTrack;
     if (track?.identity != _track) {

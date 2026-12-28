@@ -1,7 +1,6 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
+import 'json_settings_file.dart';
 import 'online_playback_preferences.dart';
 
 /// Non-secret playback preferences; account credentials do not enter this file.
@@ -20,32 +19,13 @@ class FileOnlinePlaybackPreferencesStore
 
   @override
   Future<OnlinePlaybackPreferences> load() => _serial(() async {
-    final target = await file();
-    if (!await target.exists()) return const OnlinePlaybackPreferences();
-    if (await target.length() > 16 * 1024) {
-      throw const FormatException('Oversized preferences');
-    }
-    final json = jsonDecode(await target.readAsString());
-    if (json is! Map<String, Object?>) {
-      throw const FormatException('Invalid preferences');
-    }
+    final json = await readSettingsJson(await file(), 16 * 1024);
+    if (json == null) return const OnlinePlaybackPreferences();
     return OnlinePlaybackPreferences.fromJson(json);
   });
 
   @override
   Future<void> save(OnlinePlaybackPreferences preferences) => _serial(() async {
-    final target = await file();
-    await target.parent.create(recursive: true);
-    final suffix = Random.secure().nextInt(0x7fffffff);
-    final temporary = File('${target.path}.$suffix.tmp');
-    try {
-      await temporary.writeAsString(
-        jsonEncode(preferences.toJson()),
-        flush: true,
-      );
-      await temporary.rename(target.path);
-    } finally {
-      if (await temporary.exists()) await temporary.delete();
-    }
+    await writeSettingsJson(await file(), preferences.toJson());
   });
 }

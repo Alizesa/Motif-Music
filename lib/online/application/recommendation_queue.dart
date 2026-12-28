@@ -4,7 +4,11 @@ import '../qq/qq_track.dart';
 
 /// A bounded catalog queue. Future entries contain identities, never URLs.
 class RecommendationQueue {
-  RecommendationQueue({this.maxTracks = 200, this.maxSeenIdentities = 1000}) {
+  static const defaultMaxTracks = 200;
+  RecommendationQueue({
+    this.maxTracks = defaultMaxTracks,
+    this.maxSeenIdentities = 1000,
+  }) {
     if (maxTracks < 20 || maxSeenIdentities < maxTracks) {
       throw ArgumentError('Invalid queue limits');
     }

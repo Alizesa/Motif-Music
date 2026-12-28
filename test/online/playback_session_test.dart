@@ -1,0 +1,253 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/library/domain/library_models.dart';
+import 'package:motif/library/domain/library_playback_error.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/domain/playback_source.dart';
+import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/settings/online_playback_preferences.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
+import 'package:motif/settings/playback_session_store.dart';
+
+import '../support/library_fixtures.dart';
+import 'playback_fakes.dart';
+
+void main() {
+  late MemoryPlaybackPreferencesStore preferences;
+  late MemorySessionStore memory;
+  late FakeAudioEngine engine;
+  late FakePlaybackSource qq;
+  late bool accessible;
+  late int checks;
+
+  setUp(() {
+    preferences = MemoryPlaybackPreferencesStore();
+    memory = MemorySessionStore();
+    accessible = true;
+    checks = 0;
+  });
+
+  OnlinePlaybackController create({PlaybackSessionStore? store}) {
+    final player = engine = FakeAudioEngine();
+    final sources = MusicSourceRegistry(qq: qq = FakePlaybackSource('qq'));
+    final settings = OnlinePlaybackSettingsController(preferences);
+    final controller = OnlinePlaybackController(
+      engine: player,
+      settings: settings,
+      sessionStore: store ?? memory,
+      resolver: TrackPlaybackResolver(
+        sources: sources,
+        matchLocal: (_, _) async => LocalPlaybackResolution(
+          status: LocalPlaybackStatus.noMatch,
+          reason: LocalPlaybackReason.noCandidates,
+          candidates: [],
+        ),
+        prepareLocal: (file) async {
+          checks++;
+          if (!accessible) {
+            throw const LibraryPlaybackException(
+              LibraryPlaybackErrorKind.unavailable,
+            );
+          }
+          return file;
+        },
+      ),
+      confirmLocal: (_, _) async => null,
+    );
+    addTearDown(() async {
+      controller.dispose();
+      sources.close();
+      settings.dispose();
+      await player.dispose();
+    });
+    return controller;
+  }
+
+  Future<LocalAudioFile?> lookup(int id) async => playbackFile(id);
+
+  test(
+    'bounded catalog round trip keeps metadata, never resolved addresses',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('motif-playback-');
+      addTearDown(() => deleteTestDirectory(dir));
+      final store = FilePlaybackSessionStore(() async => dir);
+      final player = create(store: store);
+      final song = QqTrack(
+        mid: 'extra',
+        songType: 1,
+        songId: 987,
+        mediaMid: 'media',
+        title: '标题',
+        artists: ['歌手'],
+        artistMids: {'歌手': 'artist'},
+        album: '专辑',
+        albumMid: 'album',
+        durationMs: 180000,
+        qualityCatalogKnown: true,
+        qualitySizes: {OnlineQuality.high: 4000000},
+      );
+      await player.playQueue([
+        ...List.generate(199, playbackTrack),
+        song,
+      ], startIndex: 199);
+      await player.flushSession();
+      final file = await dir.list().single as File;
+      expect(await file.length(), greaterThan(16 * 1024));
+      expect(await file.readAsString(), isNot(contains('audio.example')));
+      final restored = create(store: store);
+      await restored.restoreSession(lookupLocal: lookup);
+      expect(restored.queue.tracks, hasLength(200));
+      expect(restored.queue.currentIndex, 199);
+      final current = restored.currentTrack!;
+      expect(current.identity, song.identity);
+      expect(current.mediaMid, song.mediaMid);
+      expect(current.artistMids, song.artistMids);
+      expect(current.qualitySizes, song.qualitySizes);
+      expect(current.qualityCatalogKnown, isTrue);
+      expect(current.artwork, song.artwork);
+      expect(restored.isPlaying, isFalse);
+      expect(restored.needsPlaybackWakeLock, isFalse);
+      expect(qq.calls, isEmpty);
+      expect(engine.openCount, 0);
+      await restored.togglePlay();
+      expect(qq.calls.single.$1.identity, song.identity);
+      expect(engine.opened.single.title, song.title);
+      await restored.flushSession();
+      await file.writeAsString('{bad');
+      final damaged = create(store: store);
+      await damaged.restoreSession(lookupLocal: lookup);
+      expect(damaged.hasMedia, isFalse);
+      expect(damaged.error, isNull);
+    },
+  );
+
+  test(
+    'shuffle order and recommendation appends survive without a live provider',
+    () async {
+      final player = create();
+      await player.playQueue(
+        [playbackTrack(1), playbackTrack(2)],
+        startIndex: 1,
+        nextRecommendationBatch: (_, _) async =>
+            List.generate(8, (i) => playbackTrack(i + 3)),
+      );
+      await player.continuation.check();
+      await player.cycleMode();
+      await player.cycleMode();
+      await player.flushSession();
+      final restored = create();
+      await restored.restoreSession(lookupLocal: lookup);
+      expect(restored.mode, PlaybackMode.shuffle);
+      expect(restored.queue.tracks, hasLength(10));
+      expect(restored.continuation.isActive, isFalse);
+      await player.next();
+      await restored.next();
+      expect(restored.currentTrack?.mid, player.currentTrack?.mid);
+      await restored.previous();
+      expect(restored.currentTrack?.mid, 'songMid2');
+    },
+  );
+
+  test('local file is checked on play and a missing file yields to the appended queue', () async {
+    final player = create();
+    await player.playLocal(playbackFile(7));
+    player.append([playbackTrack(2)]);
+    await player.flushSession();
+    expect(memory.value!.toJson().toString(), isNot(contains('file:///')));
+    final restored = create();
+    await restored.restoreSession(lookupLocal: lookup);
+    expect(restored.localQueueTrack?.uri, playbackFile(7).location.locator);
+    expect(checks, 0);
+    accessible = false;
+    await restored.togglePlay();
+    expect(checks, 1);
+    expect(engine.openCount, 0);
+    expect(restored.canRetry, isTrue);
+    accessible = true;
+    expect(await restored.retry(), isTrue);
+    expect(engine.opened.single.uri, playbackFile(7).location.locator);
+    expect(restored.queue.tracks.single.mid, 'songMid2');
+    await restored.flushSession();
+    final removed = create();
+    await removed.restoreSession(lookupLocal: (_) async => null);
+    expect(removed.currentTrack?.mid, 'songMid2');
+    expect(removed.localQueueTrack, isNull);
+    expect(engine.openCount, 0);
+  });
+
+  test('failed source resolution leaves the restored selection ready for navigation', () async {
+    memory.value = PlaybackSession(
+      tracks: List.generate(3, playbackTrack),
+      currentIndex: 1,
+    );
+    final player = create();
+    await player.restoreSession(lookupLocal: lookup);
+    qq.reply = (_, _) async =>
+        throw const OnlineException(OnlineErrorKind.unavailable);
+    await player.togglePlay();
+    expect(player.canRetry, isTrue);
+    expect(player.queue.currentIndex, 1);
+    expect(player.isPlaying, isFalse);
+    qq.reply = null;
+    expect(await player.next(), isTrue);
+    expect(player.currentTrack?.mid, 'songMid2');
+  });
+
+  test(
+    'a slow local lookup cannot override play, append or session release',
+    () async {
+      for (final action in ['play', 'append', 'release']) {
+        memory.value = const PlaybackSession(tracks: [], localFileId: 7);
+        final player = create();
+        final entered = Completer<void>();
+        final local = Completer<LocalAudioFile?>();
+        final loading = player.restoreSession(
+          lookupLocal: (id) {
+            entered.complete();
+            return local.future;
+          },
+        );
+        await entered.future;
+        switch (action) {
+          case 'play':
+            await player.playQueue([playbackTrack(2)]);
+          case 'append':
+            player.append([playbackTrack(2)]);
+          case 'release':
+            player.releaseCatalogQueue();
+        }
+        local.complete(playbackFile(7));
+        await loading;
+        await player.flushSession();
+        expect(player.localQueueTrack, isNull);
+        expect(memory.value!.localFileId, isNull);
+        expect(player.hasMedia, action != 'release');
+      }
+    },
+  );
+
+  test(
+    'release wins over in-flight saves and failed replacement never commits',
+    () async {
+      final player = create();
+      final gate = Completer<void>();
+      memory.saveWait = gate.future;
+      await player.playQueue([playbackTrack(1)]);
+      expect(memory.saves, 1);
+      engine.openError = StateError('opening failed');
+      expect(await player.playQueue([playbackTrack(2)]), isFalse);
+      expect(memory.saves, 1);
+      player.releaseCatalogQueue();
+      gate.complete();
+      await player.flushSession();
+      expect(memory.value!.tracks, isEmpty);
+      expect(memory.saves, 2);
+    },
+  );
+}

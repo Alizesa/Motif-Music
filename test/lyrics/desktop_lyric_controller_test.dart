@@ -22,6 +22,8 @@ class _Clock extends ChangeNotifier implements OnlinePlaybackController {
   @override
   bool isLoading = false;
   @override
+  bool isRestored = false;
+  @override
   String? error;
   @override
   Duration position = Duration.zero;
@@ -151,8 +153,12 @@ void main() {
   });
   test('restored consent uses non-interactive check and reuses the mask on confirmed position changes', () async {
     clock.currentTrack = playbackTrack(1);
+    clock.isRestored = true;
     store.saved = const DesktopLyricSettings(enabled: true);
     await c.initialize();
+    expect(loads, isEmpty);
+    clock.isRestored = false;
+    clock.tick(0);
     await until(() => host.frames.length == 1);
     expect(host.permissions, [false]);
     expect(host.rects, isEmpty);

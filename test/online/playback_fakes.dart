@@ -3,6 +3,7 @@ import 'package:motif/library/domain/track_normalization.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/settings/online_playback_preferences.dart';
+import 'package:motif/settings/playback_session_store.dart';
 
 QqTrack playbackTrack(int id) => QqTrack(
   mid: 'songMid$id',
@@ -81,5 +82,21 @@ class MemoryPlaybackPreferencesStore implements OnlinePlaybackPreferencesStore {
     if (saveWait case final pending?) await pending;
     if (saveError case final error?) throw error;
     value = preferences;
+  }
+}
+
+class MemorySessionStore implements PlaybackSessionStore {
+  PlaybackSession? value;
+  Future<void>? saveWait;
+  int saves = 0;
+
+  @override
+  Future<PlaybackSession?> load() async => value;
+
+  @override
+  Future<void> save(PlaybackSession session) async {
+    saves++;
+    await saveWait;
+    value = PlaybackSession.fromJson(session.toJson());
   }
 }
