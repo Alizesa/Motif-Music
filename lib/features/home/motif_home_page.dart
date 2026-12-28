@@ -448,9 +448,23 @@ class _MotifHomePageState extends State<MotifHomePage>
     );
   }
 
+  ValueChanged<ThemeMode>? get _onThemeChanged {
+    final changeTheme = widget.onThemeChanged;
+    if (changeTheme == null) return null;
+    return (mode) async {
+      try {
+        await changeTheme(mode);
+      } catch (_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('主题保存失败，请重试。')));
+      }
+    };
+  }
+
   Future<void> _openSettings() => _push(
     ApplicationSettingsPage(
-      onThemeChanged: widget.onThemeChanged,
+      onThemeChanged: _onThemeChanged,
       onOpenQuality: _openQualitySettings,
       onOpenDesktopLyrics: () =>
           _push(DesktopLyricSettingsPage(controller: _desktopLyrics)),
@@ -609,6 +623,7 @@ class _MotifHomePageState extends State<MotifHomePage>
         onOpenLibrary: _openLibrary,
         onOpenPlayer: _openPlayer,
         onOpenSettings: _openSettings,
+        onThemeChanged: _onThemeChanged,
         onOpenDownloads: _openDownloads,
         sessions: widget.sessions,
         onOpenAccount: _openAccount,

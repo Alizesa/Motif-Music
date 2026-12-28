@@ -412,6 +412,7 @@ class MotifMyTab extends StatelessWidget {
     required this.onOpenLibrary,
     required this.onOpenPlayer,
     required this.onOpenSettings,
+    this.onThemeChanged,
     this.onOpenDownloads,
     this.sessions,
     this.onOpenAccount,
@@ -419,16 +420,28 @@ class MotifMyTab extends StatelessWidget {
   final VoidCallback onOpenLibrary;
   final VoidCallback onOpenPlayer;
   final VoidCallback onOpenSettings;
+  final ValueChanged<ThemeMode>? onThemeChanged;
   final VoidCallback? onOpenDownloads;
   final QqSessionManager? sessions;
   final VoidCallback? onOpenAccount;
   @override
   Widget build(BuildContext context) {
     final account = sessions?.account;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: const Text('我的'),
         actions: [
+          if (onThemeChanged case final changeTheme?)
+            IconButton(
+              key: const Key('my-theme-toggle'),
+              tooltip: dark ? '当前深色模式，切换到浅色模式' : '当前浅色模式，切换到深色模式',
+              onPressed: () =>
+                  changeTheme(dark ? ThemeMode.light : ThemeMode.dark),
+              icon: Icon(
+                dark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
+              ),
+            ),
           IconButton(
             key: const Key('my-settings'),
             tooltip: '设置',

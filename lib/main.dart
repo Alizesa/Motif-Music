@@ -71,11 +71,24 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
   bool _savingTheme = false;
 
   Future<void> _changeTheme(ThemeMode mode) async {
-    if (_savingTheme || mode == _themeMode) return;
+    if (mode == _themeMode) return;
+    var saved = _themeMode;
+    setState(() => _themeMode = mode);
+
+    // A tap during a write updates the UI and the pending choice immediately.
+    if (_savingTheme) return;
     _savingTheme = true;
+    final store = widget.themeStore;
     try {
-      await widget.themeStore.save(mode);
-      if (mounted) setState(() => _themeMode = mode);
+      while (saved != _themeMode) {
+        final target = _themeMode;
+        await store.save(target);
+        saved = target;
+      }
+    } catch (_) {
+      if (!mounted || saved == _themeMode) return;
+      setState(() => _themeMode = saved);
+      rethrow;
     } finally {
       _savingTheme = false;
     }

@@ -11,7 +11,7 @@ class ApplicationSettingsPage extends StatelessWidget {
     required this.onOpenDiagnostics,
   });
 
-  final Future<void> Function(ThemeMode)? onThemeChanged;
+  final ValueChanged<ThemeMode>? onThemeChanged;
   final VoidCallback onOpenQuality;
   final VoidCallback onOpenDesktopLyrics;
   final VoidCallback onOpenSources;
@@ -37,19 +37,9 @@ class ApplicationSettingsPage extends StatelessWidget {
                         secondary: const Icon(Icons.dark_mode_outlined),
                         title: const Text('深色模式'),
                         value: Theme.of(context).brightness == Brightness.dark,
-                        onChanged: (dark) async {
-                          try {
-                            await changeTheme(
-                              dark ? ThemeMode.dark : ThemeMode.light,
-                            );
-                          } catch (_) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('主题保存失败，请重试。')),
-                              );
-                            }
-                          }
-                        },
+                        onChanged: (dark) => changeTheme(
+                          dark ? ThemeMode.dark : ThemeMode.light,
+                        ),
                       ),
                       const Divider(height: 1),
                     ],

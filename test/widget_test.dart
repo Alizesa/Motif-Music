@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/library/application/library_controller.dart';
@@ -19,12 +21,16 @@ import 'package:motif/online/qq/auth/qq_session_manager.dart';
 
 class _MemoryThemeStore implements ThemeStore {
   ThemeMode mode = ThemeMode.dark;
+  Future<void>? saveWait;
 
   @override
   Future<ThemeMode> load() async => mode;
 
   @override
-  Future<void> save(ThemeMode value) async => mode = value;
+  Future<void> save(ThemeMode value) async {
+    await saveWait;
+    mode = value;
+  }
 }
 
 void main() {
@@ -48,7 +54,11 @@ void main() {
     themes = _MemoryThemeStore();
   });
 
-  void testAppWidgets(String description, WidgetTesterCallback body) {
+  void testAppWidgets(
+    String description,
+    WidgetTesterCallback body, {
+    TestVariant<Object?> variant = const DefaultTestVariant(),
+  }) {
     testWidgets(description, (tester) async {
       try {
         await tester.pumpWidget(
@@ -76,13 +86,87 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await library.close();
       }
-    });
+    }, variant: variant);
   }
 
   Future<void> openLibrary(WidgetTester tester) async {
     await tester.tap(find.byKey(const Key('my-local-library')));
     await tester.pumpAndSettle();
   }
+
+  testAppWidgets(
+    'My shows the current theme left of Settings and both controls stay in sync',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = defaultTargetPlatform == TargetPlatform.windows
+          ? const Size(1280, 900)
+          : const Size(320, 640);
+      addTearDown(tester.view.reset);
+      await tester.pumpAndSettle();
+
+      final shortcut = find.byKey(const Key('my-theme-toggle'));
+      final settings = find.byKey(const Key('my-settings'));
+      expect(tester.getSize(shortcut), tester.getSize(settings));
+      expect(tester.getCenter(shortcut).dy, tester.getCenter(settings).dy);
+      expect(
+        tester.getRect(shortcut).right,
+        lessThanOrEqualTo(tester.getRect(settings).left),
+      );
+      expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.light_mode_outlined), findsOneWidget);
+      expect(themes.mode, ThemeMode.light);
+
+      await tester.tap(settings);
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, '深色模式');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
+      expect(themes.mode, ThemeMode.dark);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testAppWidgets('theme changes before saving and rolls back on failure', (
+    tester,
+  ) async {
+    final saving = Completer<void>();
+    themes.saveWait = saving.future;
+    await tester.tap(find.byKey(const Key('my-theme-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.light_mode_outlined), findsOneWidget);
+    expect(themes.mode, ThemeMode.dark);
+
+    saving.completeError(StateError('write failed'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
+    expect(find.text('主题保存失败，请重试。'), findsOneWidget);
+  });
+
+  testAppWidgets('a second tap while saving persists the latest theme', (
+    tester,
+  ) async {
+    final saving = Completer<void>();
+    themes.saveWait = saving.future;
+    final shortcut = find.byKey(const Key('my-theme-toggle'));
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.dark_mode_outlined), findsOneWidget);
+    saving.complete();
+    await tester.pumpAndSettle();
+    expect(themes.mode, ThemeMode.dark);
+  });
 
   testAppWidgets('changing theme keeps the settings route and player', (
     tester,
