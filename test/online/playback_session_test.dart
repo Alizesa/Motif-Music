@@ -433,7 +433,8 @@ void main() {
       final player = create();
       final gate = Completer<void>();
       memory.saveWait = gate.future;
-      await player.playQueue([playbackTrack(1)]);
+      expect(await player.playQueue([playbackTrack(1)]), isTrue);
+      await memory.firstSaveStarted.future;
       expect(memory.saves, 1);
       engine.openError = StateError('opening failed');
       expect(await player.playQueue([playbackTrack(2)]), isFalse);

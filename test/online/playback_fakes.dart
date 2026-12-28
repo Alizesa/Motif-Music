@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:motif/library/domain/library_models.dart';
 import 'package:motif/library/domain/track_normalization.dart';
 import 'package:motif/online/domain/playback_source.dart';
@@ -87,6 +89,7 @@ class MemoryPlaybackPreferencesStore implements OnlinePlaybackPreferencesStore {
 
 class MemorySessionStore implements PlaybackSessionStore {
   PlaybackSession? value;
+  final firstSaveStarted = Completer<void>();
   Future<void>? saveWait;
   int saves = 0;
 
@@ -96,6 +99,7 @@ class MemorySessionStore implements PlaybackSessionStore {
   @override
   Future<void> save(PlaybackSession session) async {
     saves++;
+    if (saves == 1) firstSaveStarted.complete();
     await saveWait;
     value = PlaybackSession.fromJson(session.toJson());
   }
