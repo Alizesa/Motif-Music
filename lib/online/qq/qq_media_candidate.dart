@@ -50,6 +50,7 @@ final class _QqMediaCandidate {
         ),
         preload: budget,
         keepCountedMp3: true,
+        frameCountTimeout: budget == null ? const Duration(seconds: 3) : null,
       ),
       discard: (late) => late.close(),
     );

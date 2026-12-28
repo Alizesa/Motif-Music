@@ -7,6 +7,7 @@ import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
+import 'package:motif/online/lx/lx_network.dart' show LxMediaOpen;
 import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
@@ -48,12 +49,14 @@ void main() {
   late QqAccountApi account;
   late List<Uri> opens;
   late Uint8List full, short;
+  LxMediaOpen? firstCdn;
   var firstShort = false, redirect = false;
   var expectedType = 7;
   setUp(() async {
     final session = await signedSession(MemoryQqVault());
     final clock = TestClock();
     opens = [];
+    firstCdn = null;
     firstShort = false;
     redirect = false;
     expectedType = 7;
@@ -86,6 +89,9 @@ void main() {
       mediaOpen: (u, h, s) async {
         expect(h.keys, isNot(contains('cookie')));
         opens.add(u);
+        if (firstCdn != null && u.host.startsWith('first.')) {
+          return firstCdn!(u, h, s);
+        }
         if (redirect && u.host.startsWith('route.')) {
           return FixtureRangeResponse(
             status: 302,
@@ -111,6 +117,17 @@ void main() {
       await session.close();
     });
   });
+  void withBackup(LxMediaOpen first) {
+    firstCdn = first;
+    signed.reply = (r) async => accountModuleResponse(
+      r,
+      ticket(file, null, [
+        'https://first.fixture.invalid/',
+        'https://next.fixture.invalid/',
+      ]),
+    );
+  }
+
   Future<void> play(
     QqTrack t, {
     bool warm = false,
@@ -187,6 +204,55 @@ void main() {
         },
       );
     }
+  }
+  for (final (codec, cancel) in [
+    ('MP3', false),
+    ('ADTS', false),
+    ('MP3', true),
+  ]) {
+    testWidgets(
+      'slow $codec frame count bounds only its CDN (cancel=$cancel)',
+      (tester) async {
+        final wire = EncodedFixtureTransport(
+          codec == 'MP3' ? _taggedMp3() : aacFixture(payloadBytes: 550),
+        );
+        withBackup((uri, headers, scope) async {
+          final response = await wire.open(0, null, scope);
+          return FixtureRangeResponse(
+            status: response.status,
+            headers: response.headers,
+            body: _SlowRead(wire.readers.single),
+          );
+        });
+        final caller = PcmCancellation();
+        final pending = client.resolveCancellable(track, high, caller);
+        await tester.pump();
+        final reader = wire.readers.single;
+        final offset = reader.offset;
+        expect(offset, greaterThan(8192));
+        await tester.pump(const Duration(seconds: 2));
+        expect(reader.offset, greaterThan(offset));
+        expect(opens, hasLength(1));
+        if (cancel) {
+          final stopped = expectLater(pending, throwsA(isA<PcmCancelled>()));
+          caller.cancel();
+          await stopped;
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(reader.closed, isTrue);
+        if (!cancel) {
+          expect(opens.last.host, 'next.fixture.invalid');
+          final stream = await pending as ControlledOnlineStream;
+          expect(stream.owner.cancelled, isFalse);
+          stream.input.close();
+        }
+        // The late read on the closed body cannot disturb the selection.
+        await tester.pump(const Duration(seconds: 1));
+        expect(opens, hasLength(cancel ? 1 : 2));
+        expect(signed.requests, hasLength(1));
+        expect(public.requests, isEmpty);
+      },
+    );
   }
   test('web compatibility is a single same-account same-tier ticket, not a lower tier', () async {
     signed.reply = (r) async {
@@ -337,4 +403,33 @@ void main() {
     expect(prompts, 0);
     expect(opens, isEmpty);
   });
+}
+
+// The Info length includes the leading ID3v2 tag but predates ID3v1.
+Uint8List _taggedMp3() {
+  final audio = mp3Fixture(id3: false, kbps: 320, timing: true);
+  const start = 138;
+  final end = start + audio.length;
+  final bytes = Uint8List(end + 128)
+    ..setAll(0, [73, 68, 51, 3, 0, 0, 0, 0, 1, 0])
+    ..setAll(start, audio)
+    ..setAll(end, 'TAG'.codeUnits);
+  ByteData.sublistView(bytes).setUint32(start + 48, end);
+  return bytes;
+}
+
+final class _SlowRead implements ControlledPcmRead {
+  _SlowRead(this.inner);
+  final EncodedFixtureRead inner;
+
+  @override
+  Future<Uint8List> read(int maximum) async {
+    if (inner.offset >= 8192) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    return inner.read(maximum);
+  }
+
+  @override
+  void close() => inner.close();
 }

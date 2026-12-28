@@ -12,7 +12,8 @@ import 'lx_flac_integrity.dart';
 import 'lx_media_inspection.dart';
 import 'lx_media_type.dart';
 import 'lx_preload_budget.dart';
-import 'lx_request_error.dart' show LxExpiredMediaAddress;
+import 'lx_request_error.dart'
+    show LxExpiredMediaAddress, LxRequestException, LxRequestFailure;
 
 part 'lx_mp3_duration.dart';
 part 'lx_mp4_duration.dart';
@@ -34,6 +35,7 @@ Future<ControlledAudioInput> openLxAudio(
   PcmCancellation cancellation, {
   bool sequential = false,
   bool keepCountedMp3 = false,
+  Duration? frameCountTimeout,
   LxPreloadBudget? preload,
   LxAudioCheck? check,
 }) async {
@@ -52,6 +54,7 @@ Future<ControlledAudioInput> openLxAudio(
       cancellation,
       limit: preload == null ? null : _preloadFirstResponseLimit,
       budget: preload,
+      frameCountTimeout: frameCountTimeout,
       inspection: inspection,
     );
     final magic = await _audioMagic(probe);
@@ -889,27 +892,60 @@ final class _Probe {
     this.cancellation, {
     this.limit,
     this.budget,
+    this.frameCountTimeout,
     this.inspection,
   });
   final LxMediaInspection? inspection;
   final int? limit;
   final LxPreloadBudget? budget;
+  final Duration? frameCountTimeout;
   final ControlledPcmRead body;
   final PcmCancellation cancellation;
   int offset = 0;
   Future<Uint8List> read(int count) async {
     _checkBudget(count);
     final result = Uint8List(count);
-    await readInto(result, 0, count);
+    await _readInto(result, 0, cancellation);
     return result;
   }
 
-  Future<void> readInto(Uint8List result, int start, int count) async {
+  // One deadline for the entire remaining response, even if individual
+  // chunks keep arriving. A slow candidate must not cancel its siblings.
+  Future<Uint8List> readForFrameCount(Uint8List prefix, int size) async {
+    final result = Uint8List(size)..setAll(0, prefix);
+    final timeout = frameCountTimeout;
+    if (timeout == null) {
+      await _readInto(result, prefix.length, cancellation);
+      return result;
+    }
+    final scope = PcmCancellation();
+    final detach = cancellation.listen(scope.cancel);
+    final timer = Timer(timeout, scope.cancel);
+    try {
+      await _readInto(result, prefix.length, scope);
+      return result;
+    } on PcmCancelled {
+      cancellation.check();
+      if (!scope.cancelled) rethrow;
+      throw const LxRequestException(LxRequestFailure.timeout);
+    } finally {
+      timer.cancel();
+      detach();
+    }
+  }
+
+  Future<void> _readInto(
+    Uint8List result,
+    int start,
+    PcmCancellation scope,
+  ) async {
+    final count = result.length - start;
     _checkBudget(count);
     var done = 0;
     while (done < count) {
+      scope.check();
       final limit = (count - done).clamp(1, 32 * 1024);
-      final chunk = await cancellation.until(body.read(limit));
+      final chunk = await scope.until(body.read(limit));
       if (chunk.isEmpty || chunk.length > limit) {
         inspection?.readIssue = chunk.isEmpty
             ? LxProbeReadIssue.earlyEnd

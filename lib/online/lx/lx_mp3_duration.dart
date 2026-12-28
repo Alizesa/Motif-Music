@@ -67,9 +67,7 @@ Future<Uint8List> _countMp3(
   int? declaredFrames,
   int? requiredEnd,
 }) async {
-  final remaining = size - prefix.length;
-  final all = Uint8List(size)..setAll(0, prefix);
-  await probe.readInto(all, prefix.length, remaining);
+  final all = await probe.readForFrameCount(prefix, size);
   final end = await _mpegEnd(
     size,
     (p, n) async => Uint8List.sublistView(all, p, p + n),

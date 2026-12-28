@@ -173,8 +173,7 @@ Future<_AdtsProbeResult> _probeAdts(
     if (budget != null) throw const LxPreloadLimit();
     throw _unknownAdts;
   }
-  final all = Uint8List(audioBytes)..setAll(0, head);
-  await probe.readInto(all, head.length, remaining);
+  final all = await probe.readForFrameCount(head, audioBytes);
   return verified(all, _scanAdts(all, first) * 1000 / first.rate);
 }
 
