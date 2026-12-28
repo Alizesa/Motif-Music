@@ -10,6 +10,7 @@ import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
+import '../player/track_action_menu.dart';
 
 class QqSearchPage extends StatefulWidget {
   const QqSearchPage({
@@ -311,34 +312,22 @@ class _QqSearchPageState extends State<QqSearchPage> {
                                         ),
                                       ),
                                     ),
-                                  PopupMenuButton<String>(
-                                    tooltip: '歌曲操作',
-                                    onSelected: (action) {
-                                      if (action == 'queue') {
-                                        _addToQueue(track);
-                                      } else if (action == 'download') {
-                                        widget.onDownload?.call(track);
-                                      } else {
-                                        unawaited(
+                                  TrackActionMenu(
+                                    actions: [
+                                      (
+                                        label: '播放',
+                                        run: () => unawaited(
                                           widget.playback.playQueue([track]),
-                                        );
-                                      }
-                                    },
-                                    itemBuilder: (_) => [
-                                      const PopupMenuItem(
-                                        value: 'play',
-                                        child: Text('播放'),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'queue',
-                                        child: Text('加入队列'),
-                                      ),
-                                      if (widget.onDownload != null)
-                                        const PopupMenuItem(
-                                          value: 'download',
-                                          child: Text('下载'),
                                         ),
+                                      ),
+                                      (
+                                        label: '加入队列',
+                                        run: () => _addToQueue(track),
+                                      ),
                                     ],
+                                    onDownload: widget.onDownload == null
+                                        ? null
+                                        : () => widget.onDownload?.call(track),
                                   ),
                                 ],
                               ),

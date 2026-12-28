@@ -133,6 +133,30 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> checkDownloadMenu(WidgetTester t, String title) async {
+    final row = find.widgetWithText(ListTile, title);
+    expect(
+      find.descendant(of: row, matching: find.byIcon(Icons.download_outlined)),
+      findsNothing,
+    );
+    await t.tap(
+      find.descendant(of: row, matching: find.byIcon(Icons.more_vert)),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('下载歌曲'), findsNothing);
+    await t.tap(find.text('下载'));
+    await t.pumpAndSettle();
+    expect(find.text('下载歌曲'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(BottomSheet), matching: find.text(title)),
+      findsOneWidget,
+    );
+    expect(engine.openCount, 0);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('下载歌曲'), findsNothing);
+  }
+
   Future<void> selectSearchSong(WidgetTester tester) async {
     transport.reply = (request) async =>
         request.jsonBody!.containsKey(qqPublicSearchModule)
@@ -342,6 +366,23 @@ void main() {
     });
   });
 
+  testWidgets('search menu opens the download sheet for the selected row', (
+    t,
+  ) async {
+    transport.reply = (_) async => searchResponse(
+      tracks: [
+        songJson(),
+        songJson(mid: 'songMid002')..['name'] = '第二首',
+      ],
+      total: 2,
+    );
+    await pumpHome(t);
+    await openSearch(t);
+    await submitQuery(t);
+    await t.pumpAndSettle();
+    await checkDownloadMenu(t, '第二首');
+  });
+
   testWidgets(
     'catalog filters keep the keyword, ignore an old tab, and open a real playlist without starting playback',
     (t) async {
@@ -413,6 +454,7 @@ void main() {
       await t.tap(find.text('结果歌单'));
       await t.pumpAndSettle();
       expect(find.text('歌单里的歌'), findsOneWidget);
+      await checkDownloadMenu(t, '歌单里的歌');
       expect(engine.openCount, 0);
       await t.pageBack();
       await t.pumpAndSettle();
@@ -953,6 +995,7 @@ void main() {
         await t.pumpAndSettle();
         expect(openedId, 776);
         expect(find.text('清单里的歌'), findsOneWidget);
+        await checkDownloadMenu(t, '清单里的歌');
       }, signedIn: true);
     },
   );

@@ -13,6 +13,7 @@ import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
+import '../player/track_action_menu.dart';
 
 /// All three result types open the songs of the exact chosen catalog ID.
 class QqCollectionPage extends StatefulWidget {
@@ -190,10 +191,10 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
                         widget.playback.playQueue(tracks, startIndex: i),
                     trailing: widget.onDownload == null
                         ? null
-                        : IconButton(
-                            tooltip: '下载',
-                            icon: const Icon(Icons.download_outlined),
-                            onPressed: () => widget.onDownload!(track),
+                        : TrackActionMenu(
+                            onDownload: () {
+                              if (!_changed) widget.onDownload?.call(track);
+                            },
                           ),
                   ),
                 Wrap(

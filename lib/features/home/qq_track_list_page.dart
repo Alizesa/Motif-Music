@@ -10,6 +10,7 @@ import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_track.dart';
 import '../player/catalog_player_widgets.dart';
+import '../player/track_action_menu.dart';
 
 enum QqTrackListKind { daily, radio, playlist, heartRadar }
 
@@ -240,12 +241,10 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                         onTap: () => _play(index),
                         trailing: widget.onDownload == null
                             ? null
-                            : IconButton(
-                                tooltip: '下载',
-                                icon: const Icon(Icons.download_outlined),
-                                onPressed: () {
+                            : TrackActionMenu(
+                                onDownload: () {
                                   if (widget.api.sessions.isCurrent(_session)) {
-                                    widget.onDownload!(track);
+                                    widget.onDownload?.call(track);
                                   }
                                 },
                               ),
