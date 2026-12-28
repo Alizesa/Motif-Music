@@ -1,10 +1,13 @@
 #include "desktop_lyric_window.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 
 namespace {
 constexpr wchar_t kClass[] = L"MotifDesktopLyricOverlay";
+constexpr UINT_PTR kPressTimer = 1;
+constexpr UINT kLongPressMs = 500;
 RECT MonitorArea(HMONITOR monitor) {
   MONITORINFO info{};
   info.cbSize = sizeof(info);
@@ -18,8 +21,11 @@ LONG Limit(LONG value, LONG low, LONG high) {
 }
 }  // namespace
 
-DesktopLyricWindow::DesktopLyricWindow(HWND main, std::function<void()> changed)
-    : main_(main), display_changed_(std::move(changed)) {}
+DesktopLyricWindow::DesktopLyricWindow(HWND main, std::function<void()> changed,
+                                       std::function<void()> lock_requested)
+    : main_(main),
+      display_changed_(std::move(changed)),
+      lock_requested_(std::move(lock_requested)) {}
 DesktopLyricWindow::~DesktopLyricWindow() {
   Hide();
   if (window_) DestroyWindow(window_);
@@ -60,17 +66,33 @@ void DesktopLyricWindow::ReleaseSurface() {
   w_ = h_ = 0;
   frame_ = -1;
 }
+void DesktopLyricWindow::CancelPress() {
+  if (!pressing_) return;
+  pressing_ = false;
+  KillTimer(window_, kPressTimer);
+  if (GetCapture() == window_) ReleaseCapture();
+}
 void DesktopLyricWindow::Hide() {
+  CancelPress();
   if (window_) ShowWindow(window_, SW_HIDE);
   ReleaseSurface();
 }
 bool DesktopLyricWindow::Present(int id, int w, int h,
                                  const std::vector<uint8_t>& rgba,
                                  const std::vector<int32_t>& clips, int opacity,
-                                 bool vertical) {
+                                 bool vertical, bool locked) {
   if (w < 1 || h < 1 || w > 2048 || h > 2048 || w * h > 1024 * 1024 ||
       rgba.size() != static_cast<size_t>(w * h) * 4 || !EnsureWindow())
     return false;
+  if (locked_ != locked) {
+    CancelPress();
+    // On layered windows WS_EX_TRANSPARENT passes clicks to other processes too.
+    const LONG_PTR style = GetWindowLongPtrW(window_, GWL_EXSTYLE);
+    const LONG_PTR next = locked ? style | WS_EX_TRANSPARENT
+                                 : style & ~WS_EX_TRANSPARENT;
+    if (!SetWindowLongPtrW(window_, GWL_EXSTYLE, next)) return false;
+    locked_ = locked;
+  }
   if (w_ != w || h_ != h) {
     ReleaseSurface();
     BITMAPINFO info{};
@@ -165,12 +187,44 @@ LRESULT CALLBACK DesktopLyricWindow::Procedure(HWND hwnd, UINT message,
       GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (self) {
     if (message == WM_NCDESTROY) {
+      self->CancelPress();
+      self->locked_ = false;
       self->window_ = nullptr;
       self->ReleaseSurface();
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
-    if (message == WM_NCHITTEST) return HTCAPTION;
+    if (message == WM_NCHITTEST)
+      return self->locked_ ? HTTRANSPARENT : HTCLIENT;
+    if (message == WM_LBUTTONDOWN && !self->locked_) {
+      GetCursorPos(&self->down_);
+      SetCapture(hwnd);
+      self->pressing_ = true;
+      SetTimer(hwnd, kPressTimer, kLongPressMs, nullptr);
+      return 0;
+    }
+    if (message == WM_LBUTTONUP || message == WM_CAPTURECHANGED ||
+        message == WM_CANCELMODE)
+      self->CancelPress();
+    if (message == WM_MOUSEMOVE && self->pressing_) {
+      POINT p{};
+      GetCursorPos(&p);
+      if (!(wparam & MK_LBUTTON)) {
+        self->CancelPress();
+      } else if (std::abs(p.x - self->down_.x) >= GetSystemMetrics(SM_CXDRAG) ||
+                 std::abs(p.y - self->down_.y) >= GetSystemMetrics(SM_CYDRAG)) {
+        // Hand a real drag back to the native move loop and its work-area clamp.
+        self->CancelPress();
+        return DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
+                              GetMessagePos());
+      }
+      return 0;
+    }
+    if (message == WM_TIMER && wparam == kPressTimer && self->pressing_) {
+      self->CancelPress();
+      if (self->lock_requested_) self->lock_requested_();
+      return 0;
+    }
     if (message == WM_MOVING) {
       auto* r = reinterpret_cast<RECT*>(lparam);
       const RECT a = MonitorArea(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST));

@@ -44,6 +44,20 @@ class _DesktopLyricSettingsPageState extends State<DesktopLyricSettingsPage> {
                             : null,
                       ),
                     ),
+                    Card(
+                      child: SwitchListTile(
+                        title: const Text('锁定桌面歌词'),
+                        subtitle: const Text(
+                          '长按歌词可锁定。锁定后无法拖动，点击会穿透。关闭此开关即可解锁。',
+                        ),
+                        value: settings.locked,
+                        onChanged: editable
+                            ? (v) => unawaited(
+                                c.save(settings.copyWith(locked: v)),
+                              )
+                            : null,
+                      ),
+                    ),
                     if (c.message case final message?)
                       Padding(
                         padding: const EdgeInsets.all(12),

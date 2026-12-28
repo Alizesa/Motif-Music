@@ -8,21 +8,24 @@ import 'package:flutter/foundation.dart';
 final class DesktopLyricSettings {
   const DesktopLyricSettings({
     this.enabled = false,
+    this.locked = false,
     this.vertical = false,
     this.fontSize = 26,
     this.opacity = 100,
   });
   static const minFont = 16, maxFont = 48, minOpacity = 20;
-  final bool enabled, vertical;
+  final bool enabled, locked, vertical;
   final int fontSize, opacity;
 
   DesktopLyricSettings copyWith({
     bool? enabled,
+    bool? locked,
     bool? vertical,
     int? fontSize,
     int? opacity,
   }) => DesktopLyricSettings(
     enabled: enabled ?? this.enabled,
+    locked: locked ?? this.locked,
     vertical: vertical ?? this.vertical,
     fontSize: (fontSize ?? this.fontSize).clamp(minFont, maxFont),
     opacity: (opacity ?? this.opacity).clamp(minOpacity, 100),
@@ -31,6 +34,7 @@ final class DesktopLyricSettings {
   Map<String, Object> toJson() => {
     'version': 1,
     'enabled': enabled,
+    'locked': locked,
     'vertical': vertical,
     'fontSize': fontSize,
     'opacity': opacity,
@@ -39,6 +43,7 @@ final class DesktopLyricSettings {
     if (json is! Map ||
         json['version'] != 1 ||
         json['enabled'] is! bool ||
+        (json.containsKey('locked') && json['locked'] is! bool) ||
         json['vertical'] is! bool ||
         json['fontSize'] is! int ||
         json['opacity'] is! int) {
@@ -46,6 +51,7 @@ final class DesktopLyricSettings {
     }
     return const DesktopLyricSettings().copyWith(
       enabled: json['enabled'] as bool,
+      locked: json['locked'] as bool?,
       vertical: json['vertical'] as bool,
       fontSize: json['fontSize'] as int,
       opacity: json['opacity'] as int,

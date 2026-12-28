@@ -20,9 +20,11 @@ int main() {
   if (!main) return 2;
   const std::vector<uint8_t> pixels(32 * 16 * 4, 255);
   int result = [&]() {
-    DesktopLyricWindow lyrics(main, []() {});
-    if (lyrics.Present(1, 4096, 16, pixels, {}, 80, false)) return 3;
-    if (!lyrics.Present(2, 32, 16, pixels, {0, 0, 8, 16}, 80, false)) return 4;
+    int requests = 0;
+    DesktopLyricWindow lyrics(main, []() {}, [&]() { ++requests; });
+    if (lyrics.Present(1, 4096, 16, pixels, {}, 80, false, false)) return 3;
+    if (!lyrics.Present(2, 32, 16, pixels, {0, 0, 8, 16}, 80, false, false))
+      return 4;
     const HWND hwnd = FindWindowW(L"MotifDesktopLyricOverlay", nullptr);
     if (!hwnd || GetWindow(hwnd, GW_OWNER) || !IsWindowVisible(hwnd)) return 5;
     const LONG_PTR required =
@@ -33,7 +35,18 @@ int main() {
     if (!IsIconic(main) || !IsWindowVisible(hwnd) ||
         !lyrics.Highlight(2, {0, 0, 16, 16}))
       return 8;
-    if (!lyrics.Present(3, 16, 32, pixels, {0, 0, 16, 4}, 100, true)) return 9;
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+    SendMessageW(hwnd, WM_TIMER, 1, 0);
+    if (requests != 0) return 14;
+    SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    SendMessageW(hwnd, WM_TIMER, 1, 0);
+    if (requests != 1) return 15;
+    if (!lyrics.Present(3, 16, 32, pixels, {0, 0, 16, 4}, 100, true, true))
+      return 9;
+    if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) ||
+        SendMessageW(hwnd, WM_NCHITTEST, 0, 0) != HTTRANSPARENT)
+      return 16;
     RECT r{};
     GetWindowRect(hwnd, &r);
     if (r.right - r.left != 16 || r.bottom - r.top != 32 ||
@@ -41,7 +54,10 @@ int main() {
       return 10;
     lyrics.Hide();
     if (IsWindowVisible(hwnd)) return 11;
-    if (!lyrics.Present(4, 32, 16, pixels, {}, 30, false)) return 12;
+    if (!lyrics.Present(4, 32, 16, pixels, {}, 30, false, false)) return 12;
+    if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) ||
+        SendMessageW(hwnd, WM_NCHITTEST, 0, 0) != HTCLIENT)
+      return 17;
     return 0;
   }();
   if (FindWindowW(L"MotifDesktopLyricOverlay", nullptr)) result = 13;

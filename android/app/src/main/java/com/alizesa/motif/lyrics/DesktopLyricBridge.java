@@ -10,6 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -17,6 +18,7 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
@@ -172,6 +174,17 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
     params.width = w;
     params.height = h;
     params.alpha = Math.max(20, Math.min(100, call.<Number>argument("opacity").intValue())) / 100f;
+    if (Boolean.TRUE.equals(call.argument("locked"))) {
+      overlay.cancelPress();
+      params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+      // Android 12+ blocks touches through overlays above the system opacity limit.
+      if (Build.VERSION.SDK_INT >= 31) {
+        InputManager input = activity.getSystemService(InputManager.class);
+        params.alpha = Math.min(params.alpha, input.getMaximumObscuringOpacityForTouch());
+      }
+    } else {
+      params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+    }
     Rect a = available();
     int margin = Math.round(24 * activity.getResources().getDisplayMetrics().density);
     position(moved ? savedX
@@ -190,6 +203,13 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
     Bitmap bitmap;
     final Paint normal = new Paint(), sung = new Paint();
     final Path clip = new Path();
+    final int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
+    boolean pressed, dragging;
+    final Runnable requestLock = () -> {
+      if (!pressed || dragging || overlay != this) return;
+      pressed = false;
+      channel.invokeMethod("lockRequested", null);
+    };
     float downX, downY;
     int originX, originY;
     MaskView() {
@@ -230,18 +250,34 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
       c.drawBitmap(bitmap, 0, 0, sung);
       c.restore();
     }
+    void cancelPress() {
+      removeCallbacks(requestLock);
+      pressed = false;
+      dragging = false;
+    }
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+      if (overlay != this || (params.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
+        return false;
       switch (event.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
+          cancelPress();
           downX = event.getRawX();
           downY = event.getRawY();
           originX = params.x;
           originY = params.y;
+          pressed = true;
+          postDelayed(requestLock, ViewConfiguration.getLongPressTimeout());
           return true;
         case MotionEvent.ACTION_MOVE:
-          position(originX + Math.round(event.getRawX() - downX),
-              originY + Math.round(event.getRawY() - downY));
+          if (!pressed) return true;
+          float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
+          if (!dragging) {
+            if (dx * dx + dy * dy <= slop * slop) return true;
+            removeCallbacks(requestLock);
+            dragging = true;
+          }
+          position(originX + Math.round(dx), originY + Math.round(dy));
           savedX = params.x;
           savedY = params.y;
           moved = true;
@@ -253,7 +289,12 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
           }
           return true;
         case MotionEvent.ACTION_UP:
-          performClick();
+          if (pressed && !dragging) performClick();
+          cancelPress();
+          return true;
+        case MotionEvent.ACTION_CANCEL:
+        case MotionEvent.ACTION_POINTER_DOWN:
+          cancelPress();
           return true;
         default:
           return true;
@@ -267,6 +308,7 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
   }
   private void hide() {
     if (overlay != null) {
+      overlay.cancelPress();
       try {
         windows.removeViewImmediate(overlay);
       } catch (RuntimeException ignored) { /* Already removed or permission revoked. */

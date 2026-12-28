@@ -143,6 +143,7 @@ void main() {
         expect((await store.load()).enabled, isFalse);
         final s = const DesktopLyricSettings().copyWith(
           enabled: true,
+          locked: true,
           vertical: true,
           fontSize: 999,
           opacity: 0,
@@ -150,6 +151,17 @@ void main() {
         await store.save(s);
         final restored = await FileDesktopLyricStore(() async => dir).load();
         expect(restored.toJson(), s.toJson());
+        expect(restored.locked, isTrue);
+        final legacy = DesktopLyricSettings.fromJson(
+          s.toJson()..remove('locked'),
+        );
+        expect(legacy.locked, isFalse);
+        expect(legacy.enabled, isTrue);
+        expect(legacy.vertical, isTrue);
+        expect(
+          () => DesktopLyricSettings.fromJson({...s.toJson(), 'locked': 1}),
+          throwsFormatException,
+        );
         expect(restored.fontSize, 48);
         expect(restored.opacity, 20);
         final f = File.fromUri(dir.uri.resolve('desktop-lyrics.json'));

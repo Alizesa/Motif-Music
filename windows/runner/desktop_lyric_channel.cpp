@@ -17,7 +17,8 @@ DesktopLyricChannel::DesktopLyricChannel(HWND main,
     : channel_(messenger, "motif/desktop_lyrics",
                &flutter::StandardMethodCodec::GetInstance()),
       window_(main,
-              [this]() { channel_.InvokeMethod("displayChanged", nullptr); }) {
+              [this]() { channel_.InvokeMethod("displayChanged", nullptr); },
+              [this]() { channel_.InvokeMethod("lockRequested", nullptr); }) {
   channel_.SetMethodCallHandler(
       [this](const flutter::MethodCall<Value>& call,
              std::unique_ptr<flutter::MethodResult<Value>> result) {
@@ -58,10 +59,11 @@ DesktopLyricChannel::DesktopLyricChannel(HWND main,
                          h = Field<int32_t>(*args, "height");
               const auto opacity = Field<int32_t>(*args, "opacity");
               const auto side = Field<bool>(*args, "vertical");
+              const auto locked = Field<bool>(*args, "locked");
               const auto rgba = Field<std::vector<uint8_t>>(*args, "pixels");
-              if (w && h && opacity && side && rgba &&
+              if (w && h && opacity && side && locked && rgba &&
                   window_.Present(*id, *w, *h, *rgba, *clips, *opacity,
-                                  *side)) {
+                                  *side, *locked)) {
                 result->Success();
                 return;
               }

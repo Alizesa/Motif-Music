@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 import 'desktop_lyric_layout.dart';
 
 abstract interface class DesktopLyricHost {
-  void watchDisplay(void Function()? callback);
+  void watch({
+    void Function()? onDisplayChanged,
+    void Function()? onLockRequested,
+  });
   Future<bool> permission({bool request = false});
   Future<LyricDisplay> display();
   Future<void> present(
@@ -14,9 +17,10 @@ abstract interface class DesktopLyricHost {
     int height,
     Uint8List pixels,
     Int32List rects,
-    int opacity,
-    bool vertical,
-  );
+    int opacity, {
+    required bool vertical,
+    required bool locked,
+  });
   Future<void> highlight(int id, Int32List rects);
   Future<void> hide();
 }
@@ -24,11 +28,15 @@ abstract interface class DesktopLyricHost {
 final class SystemDesktopLyricHost implements DesktopLyricHost {
   static const _channel = MethodChannel('motif/desktop_lyrics');
   @override
-  void watchDisplay(void Function()? callback) => _channel.setMethodCallHandler(
-    callback == null
+  void watch({
+    void Function()? onDisplayChanged,
+    void Function()? onLockRequested,
+  }) => _channel.setMethodCallHandler(
+    onDisplayChanged == null && onLockRequested == null
         ? null
         : (call) async {
-            if (call.method == 'displayChanged') callback();
+            if (call.method == 'displayChanged') onDisplayChanged?.call();
+            if (call.method == 'lockRequested') onLockRequested?.call();
           },
   );
   @override
@@ -61,9 +69,10 @@ final class SystemDesktopLyricHost implements DesktopLyricHost {
     int height,
     Uint8List pixels,
     Int32List rects,
-    int opacity,
-    bool vertical,
-  ) => _channel.invokeMethod<void>('present', {
+    int opacity, {
+    required bool vertical,
+    required bool locked,
+  }) => _channel.invokeMethod<void>('present', {
     'id': id,
     'width': width,
     'height': height,
@@ -71,6 +80,7 @@ final class SystemDesktopLyricHost implements DesktopLyricHost {
     'rects': rects,
     'opacity': opacity,
     'vertical': vertical,
+    'locked': locked,
   });
   @override
   Future<void> highlight(int id, Int32List rects) =>

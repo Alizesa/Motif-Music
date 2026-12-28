@@ -148,11 +148,11 @@ final class DesktopLyricController extends ChangeNotifier {
       _attached = next.enabled;
       if (_attached) {
         _display = null;
-        host.watchDisplay(_displayChanged);
+        host.watch(onDisplayChanged: _displayChanged, onLockRequested: _lock);
         playback.addListener(_tick);
       } else {
         playback.removeListener(_tick);
-        host.watchDisplay(null);
+        host.watch();
         _clearTrack();
       }
     }
@@ -172,6 +172,11 @@ final class DesktopLyricController extends ChangeNotifier {
   int _revision = 0, _page = -1, _frame = 0;
   Int32List? _lastRects;
   bool _rendering = false, _dirty = false, _visible = false;
+  void _lock() {
+    if (!_attached || !_visible || _settings.locked) return;
+    unawaited(save(_settings.copyWith(locked: true)));
+  }
+
   void _displayChanged() {
     if (!_attached || _closed) return;
     _display = null;
@@ -288,7 +293,8 @@ final class DesktopLyricController extends ChangeNotifier {
               pixels,
               rects,
               _settings.opacity,
-              _settings.vertical,
+              vertical: _settings.vertical,
+              locked: _settings.locked,
             );
             if (!_current(rev)) continue;
             _page = page;
@@ -322,7 +328,7 @@ final class DesktopLyricController extends ChangeNotifier {
     _permissionEpoch++;
     if (_attached) {
       playback.removeListener(_tick);
-      host.watchDisplay(null);
+      host.watch();
       _attached = false;
     }
     _clearTrack();

@@ -43,12 +43,16 @@ class _Host implements DesktopLyricHost {
   Completer<LyricDisplay>? displayGate;
   bool allowed = true;
   int hides = 0, updates = 0, displays = 0;
-  final frames = <(int, bool, int)>[];
+  final frames = <(int, bool, int, bool)>[];
   Int32List? rects;
-  void Function()? changed;
+  void Function()? changed, requestLock;
   @override
-  void watchDisplay(void Function()? f) {
-    changed = f;
+  void watch({
+    void Function()? onDisplayChanged,
+    void Function()? onLockRequested,
+  }) {
+    changed = onDisplayChanged;
+    requestLock = onLockRequested;
   }
 
   @override
@@ -71,11 +75,12 @@ class _Host implements DesktopLyricHost {
     int h,
     Uint8List pixels,
     Int32List clip,
-    int opacity,
-    bool vertical,
-  ) async {
+    int opacity, {
+    required bool vertical,
+    required bool locked,
+  }) async {
     expect(pixels.length, w * h * 4);
-    frames.add((id, vertical, opacity));
+    frames.add((id, vertical, opacity, locked));
     rects = clip;
   }
 
@@ -194,6 +199,38 @@ void main() {
     expect(host.changed, isNull);
     expect(host.hides, 1);
   });
+  test('long press locks once across lines, settings unlock, and late presses are ignored', () async {
+    clock.currentTrack = playbackTrack(1);
+    store.saved = const DesktopLyricSettings(enabled: true);
+    await c.initialize();
+    await until(() => host.frames.length == 1);
+    expect(host.frames.single.$4, isFalse);
+    final requestLock = host.requestLock!;
+    store.fail = true;
+    requestLock();
+    await until(() => !c.busy);
+    expect(c.value.locked, isFalse);
+    expect(host.frames, hasLength(1));
+    store.fail = false;
+    requestLock();
+    await until(() => host.frames.length == 2);
+    expect(store.saved.locked, isTrue);
+    expect(host.frames.last.$4, isTrue);
+    requestLock();
+    expect(c.busy, isFalse);
+    clock.tick(5200);
+    await until(() => host.frames.length == 3);
+    expect(host.frames.last.$4, isTrue);
+    await c.save(c.value.copyWith(locked: false));
+    await until(() => host.frames.length == 4);
+    expect(host.frames.last.$4, isFalse);
+    expect(loads, hasLength(1));
+    await c.save(c.value.copyWith(enabled: false));
+    expect(host.requestLock, isNull);
+    requestLock();
+    expect(c.busy, isFalse);
+    expect(store.saved.locked, isFalse);
+  });
   test('changing/disabling track cancels shared-reader leases and drops late documents', () async {
     final gates = <Completer<TimedLyrics>>[];
     read = (_, _) {
@@ -278,7 +315,7 @@ void main() {
     expect(host.updates, 0);
   });
   testWidgets(
-    'settings offer only enable, direction, size and opacity; a failed save keeps the previous value',
+    'settings allow locking without permission and retain values on save failure',
     (t) async {
       t.view.physicalSize = const Size(320, 600);
       t.view.devicePixelRatio = 1;
@@ -289,6 +326,12 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.text('启用桌面歌词'), findsOneWidget);
+      await t.tap(find.text('锁定桌面歌词'));
+      await t.pumpAndSettle();
+      expect(store.saved.locked, isTrue);
+      await t.tap(find.text('锁定桌面歌词'));
+      await t.pumpAndSettle();
+      expect(store.saved.locked, isFalse);
       expect(find.textContaining('90°'), findsNothing);
       await t.tap(find.text('竖排'));
       await t.pumpAndSettle();
