@@ -11,6 +11,7 @@ import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
 import '../player/track_action_menu.dart';
+import 'catalog_detail_scaffold.dart';
 
 class QqSearchPage extends StatefulWidget {
   const QqSearchPage({
@@ -154,196 +155,217 @@ class _QqSearchPageState extends State<QqSearchPage> {
     ).showSnackBar(SnackBar(content: Text(added == 0 ? '歌曲已在队列中' : '已加入队列')));
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('搜索')),
-    body: SafeArea(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: TextField(
-                  key: const Key('qq-search-input'),
-                  controller: _query,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => unawaited(_search()),
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: '搜索单曲、歌手、专辑或歌单',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    suffixIcon: IconButton(
-                      key: const Key('qq-search-submit'),
-                      tooltip: '搜索',
-                      onPressed: _loading && _query.text.trim() == _activeQuery
-                          ? null
-                          : () => unawaited(_search()),
-                      icon: const Icon(Icons.arrow_forward_rounded),
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
+  Uri? _heroCover() {
+    for (final track in _tracks) {
+      final artwork = track.artwork;
+      if (artwork != null) return artwork;
+    }
+    for (final item in _items) {
+      final artwork = item.artwork;
+      if (artwork != null) return artwork;
+    }
+    return null;
+  }
+
+  QqSearchKind get _heroKind =>
+      _tracks.isEmpty && _items.isNotEmpty ? _items.first.kind : _kind;
+
+  Widget _resultsSliver() {
+    final count = _tracks.length + _items.length + (_hasMore ? 1 : 0);
+    return AnimatedBuilder(
+      animation: widget.playback,
+      builder: (context, _) => SliverPadding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 20),
+        sliver: SliverList.builder(
+          itemCount: count,
+          itemBuilder: (context, index) {
+            final Widget child;
+            if (index == _tracks.length + _items.length) {
+              child = Padding(
+                padding: const EdgeInsets.all(12),
+                child: OutlinedButton.icon(
+                  key: const Key('qq-search-next-page'),
+                  onPressed: _loading
+                      ? null
+                      : () => unawaited(_search(nextPage: true)),
+                  icon: const Icon(Icons.expand_more_rounded),
+                  label: const Text('加载更多'),
                 ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
+              );
+            } else if (_kind != QqSearchKind.song) {
+              final item = _items[index];
+              child = ListTile(
+                key: ValueKey('qq-${item.kind.name}-${item.id}'),
+                leading: CatalogArtwork(item: item),
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: item.subtitle.isEmpty
+                    ? null
+                    : Text(
+                        item.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+                onTap: () => widget.onOpenCollection(item),
+              );
+            } else {
+              final track = _tracks[index];
+              child = ListTile(
+                key: Key('qq-track-${track.mid}'),
+                selected:
+                    widget.playback.currentTrack?.identity == track.identity,
+                leading: SongArtwork(track: track),
+                title: Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    if (track.artists.isNotEmpty) track.artists.join('、'),
+                    if (track.album.isNotEmpty) track.album,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final kind in QqSearchKind.values)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: ChoiceChip(
-                          key: ValueKey('search-kind-${kind.name}'),
-                          label: Text(kind.label),
-                          showCheckmark: false,
-                          selected: _kind == kind,
-                          onSelected: (_) => _changeKind(kind),
+                    if (track.durationMs != null)
+                      Text(
+                        formatPlaybackTime(
+                          Duration(milliseconds: track.durationMs!),
                         ),
                       ),
-                  ],
-                ),
-              ),
-              if (_loading) const LinearProgressIndicator(),
-              if (_error case final error?)
-                MaterialBanner(
-                  content: Text(_searchErrorText(error)),
-                  leading: const Icon(Icons.error_outline_rounded),
-                  actions: [
-                    TextButton(
-                      onPressed: _loading
+                    TrackActionMenu(
+                      actions: [
+                        (
+                          label: '播放',
+                          run: () =>
+                              unawaited(widget.playback.playQueue([track])),
+                        ),
+                        (label: '加入队列', run: () => _addToQueue(track)),
+                      ],
+                      onDownload: widget.onDownload == null
                           ? null
-                          : () => unawaited(
-                              _search(
-                                nextPage: _page > 0 && _hasMore,
-                                retry: true,
-                              ),
-                            ),
-                      child: const Text('重试'),
+                          : () => widget.onDownload?.call(track),
                     ),
                   ],
                 ),
-              Expanded(
-                child: _tracks.isEmpty && _items.isEmpty
-                    ? _emptyState(context)
-                    : AnimatedBuilder(
-                        animation: widget.playback,
-                        builder: (context, _) => ListView.separated(
-                          key: const Key('qq-search-results'),
-                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 20),
-                          itemCount:
-                              _tracks.length +
-                              _items.length +
-                              (_hasMore ? 1 : 0),
-                          separatorBuilder: (_, _) => const Divider(height: 1),
-                          itemBuilder: (context, index) {
-                            if (index == _tracks.length + _items.length) {
-                              return Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: OutlinedButton.icon(
-                                  key: const Key('qq-search-next-page'),
-                                  onPressed: _loading
-                                      ? null
-                                      : () =>
-                                            unawaited(_search(nextPage: true)),
-                                  icon: const Icon(Icons.expand_more_rounded),
-                                  label: const Text('加载更多'),
-                                ),
-                              );
-                            }
-                            if (_kind != QqSearchKind.song) {
-                              final item = _items[index];
-                              return ListTile(
-                                key: ValueKey(
-                                  'qq-${item.kind.name}-${item.id}',
-                                ),
-                                leading: CatalogArtwork(item: item),
-                                title: Text(
-                                  item.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: item.subtitle.isEmpty
-                                    ? null
-                                    : Text(
-                                        item.subtitle,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                trailing: const Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 20,
-                                ),
-                                onTap: () => widget.onOpenCollection(item),
-                              );
-                            }
-                            final track = _tracks[index];
-                            return ListTile(
-                              key: Key('qq-track-${track.mid}'),
-                              selected:
-                                  widget.playback.currentTrack?.identity ==
-                                  track.identity,
-                              leading: SongArtwork(track: track),
-                              title: Text(
-                                track.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              subtitle: Text(
-                                [
-                                  if (track.artists.isNotEmpty)
-                                    track.artists.join('、'),
-                                  if (track.album.isNotEmpty) track.album,
-                                ].join(' · '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (track.durationMs != null)
-                                    Text(
-                                      formatPlaybackTime(
-                                        Duration(
-                                          milliseconds: track.durationMs!,
-                                        ),
-                                      ),
-                                    ),
-                                  TrackActionMenu(
-                                    actions: [
-                                      (
-                                        label: '播放',
-                                        run: () => unawaited(
-                                          widget.playback.playQueue([track]),
-                                        ),
-                                      ),
-                                      (
-                                        label: '加入队列',
-                                        run: () => _addToQueue(track),
-                                      ),
-                                    ],
-                                    onDownload: widget.onDownload == null
-                                        ? null
-                                        : () => widget.onDownload?.call(track),
-                                  ),
-                                ],
-                              ),
-                              onTap: () =>
-                                  unawaited(widget.playback.playQueue([track])),
-                            );
-                          },
-                        ),
-                      ),
-              ),
-            ],
-          ),
+                onTap: () => unawaited(widget.playback.playQueue([track])),
+              );
+            }
+            if (index == count - 1) return child;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [child, const Divider(height: 1)],
+            );
+          },
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasResults = _tracks.isNotEmpty || _items.isNotEmpty;
+    final loaded = _tracks.length + _items.length;
+    final countLabel = _kind == QqSearchKind.song
+        ? '已加载 $loaded 首'
+        : '已加载 $loaded 条结果';
+    return CatalogDetailScaffold(
+      title: _activeQuery == null ? '搜索结果' : '搜索“$_activeQuery”',
+      cover: _heroCover(),
+      coverIcon: switch (_heroKind) {
+        QqSearchKind.song => Icons.music_note_rounded,
+        QqSearchKind.singer => Icons.person_outline_rounded,
+        QqSearchKind.album => Icons.album_outlined,
+        QqSearchKind.playlist => Icons.queue_music_rounded,
+      },
+      metadata: [_kind.label, countLabel],
+      circularCover: _heroKind == QqSearchKind.singer,
+      appBar: AppBar(title: const Text('搜索')),
+      showHero: hasResults,
+      showBackButton: false,
+      scrollKey: const Key('qq-search-results'),
+      top: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: TextField(
+              key: const Key('qq-search-input'),
+              controller: _query,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => unawaited(_search()),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: '搜索单曲、歌手、专辑或歌单',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: IconButton(
+                  key: const Key('qq-search-submit'),
+                  tooltip: '搜索',
+                  onPressed: _loading && _query.text.trim() == _activeQuery
+                      ? null
+                      : () => unawaited(_search()),
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final kind in QqSearchKind.values)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: ChoiceChip(
+                      key: ValueKey('search-kind-${kind.name}'),
+                      label: Text(kind.label),
+                      showCheckmark: false,
+                      selected: _kind == kind,
+                      onSelected: (_) => _changeKind(kind),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_loading) const LinearProgressIndicator(),
+          if (_error case final error?)
+            MaterialBanner(
+              content: Text(_searchErrorText(error)),
+              leading: const Icon(Icons.error_outline_rounded),
+              actions: [
+                TextButton(
+                  onPressed: _loading
+                      ? null
+                      : () => unawaited(
+                          _search(nextPage: _page > 0 && _hasMore, retry: true),
+                        ),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+        ],
+      ),
+      slivers: hasResults
+          ? [_resultsSliver()]
+          : [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _emptyState(context),
+              ),
+            ],
+    );
+  }
 
   Widget _emptyState(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
