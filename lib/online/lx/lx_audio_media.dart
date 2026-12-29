@@ -211,10 +211,15 @@ Future<ControlledAudioInput> openLxAudio(
       dataOffset = probe.offset - 4;
       inspection?.stage = LxMediaProbeStage.mp3FirstFrame;
       final firstFrame = _Mp3Frame.parse(frame);
-      inspection?.stage = LxMediaProbeStage.mp3NextFrame;
+      inspection
+        ?..stage = LxMediaProbeStage.mp3NextFrame
+        ..strongEtag = envelope.tag != null
+        ..sampleRate = firstFrame.rate
+        ..prefixFrames = 1;
       final following = await probe.read(firstFrame.size);
       final next = _Mp3Frame.parse(following.sublist(following.length - 4));
       if (next.version != firstFrame.version || next.rate != firstFrame.rate) {
+        inspection?.timingIssue = Mp3TimingIssue.frameSequence;
         throw _formatError;
       }
       final prefix = Uint8List.fromList([...frame, ...following]);
@@ -526,6 +531,10 @@ Future<Uint8List> _checkMp3(
   String? validator, {
   required bool foreground,
 }) async {
+  final inspection = probe.inspection;
+  inspection
+    ?..timingStep = Mp3TimingStep.header
+    ..prefixFrames = 2;
   final qqPlayback =
       foreground &&
       check.expectedCodec == 'mp3' &&
@@ -538,7 +547,7 @@ Future<Uint8List> _checkMp3(
   int? declaredBytes;
   Mp3TimingHeader? tag;
   Never invalid(Mp3TimingIssue why) {
-    probe.inspection?.timingIssue = why;
+    inspection?.timingIssue = why;
     throw _formatError;
   }
 
@@ -550,7 +559,7 @@ Future<Uint8List> _checkMp3(
       _ => null,
     };
     if (tag == null) continue;
-    probe.inspection?.timingHeader = tag;
+    inspection?.timingHeader = tag;
     final flags = data.getUint32(at + 4);
     var field = at + 8;
     if (flags & 1 != 0) {
@@ -569,11 +578,11 @@ Future<Uint8List> _checkMp3(
   }
   if (tag == null && first.size >= 54 && data.getUint32(36) == 0x56425249) {
     tag = Mp3TimingHeader.vbri;
-    probe.inspection?.timingHeader = tag;
+    inspection?.timingHeader = tag;
     frames = data.getUint32(50);
     declaredBytes = data.getUint32(46);
   }
-  probe.inspection
+  inspection
     ?..declaredFrames = frames
     ..declaredBytes = declaredBytes;
   if (frames == 0) frames = null;
@@ -587,6 +596,7 @@ Future<Uint8List> _checkMp3(
   if (sizeHint != null && sizeHint > audioBytes && !includesId3) {
     invalid(Mp3TimingIssue.byteCount);
   }
+  inspection?.timingStep = Mp3TimingStep.prefix;
   final parts = BytesBuilder()..add(prefix);
   // The Info/Xing carrier can use a different bitrate from the audio frames.
   final audioFrame = tag == null ? first : next;
@@ -606,7 +616,9 @@ Future<Uint8List> _checkMp3(
     constant = constant && next.kbps == audioFrame.kbps;
     parts.add(bytes);
     sampled++;
+    inspection?.prefixFrames = sampled;
   }
+  inspection?.timingStep = Mp3TimingStep.bounds;
   if (sampled < 4 || parts.length + next.size - 4 > audioBytes) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
@@ -640,10 +652,10 @@ Future<Uint8List> _checkMp3(
   }
   final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
   final bps = payload * 8000 / ms;
+  inspection?.observeMp3Timing(Mp3TimingMethod.header, bps);
   if (bps < (first.version == 3 ? 32000 : 8000) * .98) {
     invalid(Mp3TimingIssue.frameDensity);
   }
-  probe.inspection?.timingMethod = Mp3TimingMethod.header;
   check.verify('mp3', ms, bitRate: bps);
   return parts.takeBytes();
 }

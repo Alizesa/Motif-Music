@@ -34,6 +34,21 @@ enum Mp3TimingMethod { header, countedFrames, sampledCbr }
 
 enum Mp3TimingHeader { xing, info, vbri }
 
+/// The operation in progress, including reads which may fail before a
+/// measurement or a more specific [Mp3TimingIssue] is available.
+enum Mp3TimingStep {
+  header,
+  prefix,
+  bounds,
+  readForCount,
+  trailingTags,
+  countFrames,
+  cbrRequirements,
+  middleFrames,
+  endFrames,
+  verify,
+}
+
 enum Mp3TimingIssue {
   headerFields,
   frameCount,
@@ -55,11 +70,20 @@ final class LxMediaInspection {
   int? contentLength, rangeStart, rangeEnd, rangeTotal;
   int probeBytes = 0;
   int? audioOffset, declaredFrames, declaredBytes;
+  int? prefixFrames, sampleRate, audioBitrate;
+  bool? strongEtag;
   Mp3TimingMethod? timingMethod;
   Mp3TimingHeader? timingHeader;
+  Mp3TimingStep? timingStep;
   Mp3TimingIssue? timingIssue;
   DiagnosticMedium? measuredMedium;
   int? measuredMs;
+
+  void observeMp3Timing(Mp3TimingMethod method, double bps) {
+    timingMethod = method;
+    timingStep = Mp3TimingStep.verify;
+    audioBitrate = bps.round();
+  }
 
   void observeMeasurement(String codec, double ms) {
     measuredMedium = switch (codec) {

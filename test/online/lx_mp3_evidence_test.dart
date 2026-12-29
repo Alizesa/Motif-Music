@@ -113,6 +113,9 @@ void main() {
         ) as ControlledEncodedInput;
         expect(info.declaredBytes, 12633860);
         expect(info.contentLength, bytes.length);
+        expect(info.strongEtag, tag != null);
+        expect(info.prefixFrames, 4);
+        expect(info.audioBitrate, 320015);
         expect(info.timingMethod, Mp3TimingMethod.header);
         expect(info.measuredMs, 315820);
         expect(info.audioOffset, id3);
@@ -134,14 +137,21 @@ void main() {
       (await openLxAudio(wire, PcmCancellation(), check: high)).close();
       expect(wire.readers.single.offset, bytes.length);
       bytes[_leading + 20 * 144000 * 320 ~/ 44100] = 0;
+      final info = LxMediaInspection();
       await expectLater(
         openLxAudio(
           EncodedFixtureTransport(bytes),
           PcmCancellation(),
-          check: high,
+          check: LxAudioCheck(
+            12000,
+            expectedCodec: 'mp3',
+            playbackQuality: OnlineQuality.high,
+            inspection: info,
+          ),
         ),
         throwsA(isA<FixtureMediaException>()),
       );
+      expect(info.timingStep, Mp3TimingStep.countFrames);
     },
   );
   for (final vbr in [false, true]) {
@@ -369,14 +379,16 @@ void main() {
     final bytes = _frames(2000, (_) => 320);
     final base = EncodedFixtureTransport(bytes);
     final transport = _Changed(base);
+    final info = LxMediaInspection();
     await expectLater(
       openLxAudio(
         transport,
         PcmCancellation(),
-        check: const LxAudioCheck(52245),
+        check: LxAudioCheck(52245, inspection: info),
       ),
       throwsA(isA<LxAudioCheckFailure>()),
     );
+    expect(info.timingStep, Mp3TimingStep.trailingTags);
     expect(base.readers.every((r) => r.closed), true);
   });
 }

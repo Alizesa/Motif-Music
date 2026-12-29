@@ -108,10 +108,14 @@ void main() {
     budget: LxPreloadBudget(),
   );
 
-  Map mediaFailure(DiagnosticRecorder recorder) {
+  Map mediaEvent(
+    DiagnosticRecorder recorder, {
+    String event = 'qqMediaFailure',
+  }) {
     final text = utf8.decode(recorder.export({}).bytes);
     for (final secret in [
       'secret-path',
+      'secret-validator',
       'audio.fixture.invalid',
       'fixture-key',
       track.mid,
@@ -120,7 +124,7 @@ void main() {
       expect(text, isNot(contains(secret)));
     }
     return (jsonDecode(text)['events'] as List).lastWhere(
-      (e) => e['event'] == 'qqMediaFailure',
+      (e) => e['event'] == event,
     ) as Map;
   }
 
@@ -176,7 +180,7 @@ void main() {
             ),
           ),
         );
-        final event = mediaFailure(recorder);
+        final event = mediaEvent(recorder);
         expect(event['stage'], step);
         expect(event['reason'], reason);
         expect(event['expectedMedium'], 'mp3');
@@ -228,7 +232,7 @@ void main() {
           ),
           throwsA(kind(OnlineErrorKind.unsupportedFormat)),
         );
-        final e = mediaFailure(recorder);
+        final e = mediaEvent(recorder);
         expect(e['stage'], step);
         expect(e['signature'], signature);
         if (step == 'mp3NextFrame') {
@@ -239,6 +243,75 @@ void main() {
       },
     );
   }
+  for (final strong in [true, false]) {
+    test(
+      'signed MP3 reports accepted timing before handoff (strong ETag=$strong)',
+      () async {
+        final recorder = DiagnosticRecorder()..setEnabled(true);
+        addTearDown(recorder.dispose);
+        signed.reply = (req) async =>
+            accountModuleResponse(req, ticket('M800'));
+        final bytes = mp3Fixture(id3: false, kbps: 320, timing: true);
+        ByteData.sublistView(bytes).setUint32(48, bytes.length + 3000);
+        media = EncodedFixtureTransport(bytes)
+          ..tag = strong ? '"secret-validator"' : null;
+        final source = await open(loggedIn: true);
+        final stream = await source.resolveCancellable(
+          track,
+          OnlineQuality.high,
+          PcmCancellation(),
+          trace: recorder.begin(DiagnosticOperation.playback),
+        );
+        if (stream is ControlledOnlineStream) addTearDown(stream.input.close);
+        expect(stream is ControlledOnlineStream, strong);
+        final e = mediaEvent(recorder, event: 'qqMediaChecked');
+        expect(e['signedTicket'], isTrue);
+        expect(e['timingHeader'], 'info');
+        expect(e['timingMethod'], 'header');
+        expect(e['timingStep'], 'verify');
+        expect(e['timingIssue'], isNull);
+        expect(e['reason'], isNull);
+        expect(e['declaredBytes'], bytes.length + 3000);
+        expect(e['contentLength'], bytes.length);
+        expect(e['prefixFrames'], 4);
+        expect(e['probeBytes'], 3 * 1044 + 4);
+        expect(e['sampleRate'], 44100);
+        expect(e['measuredMs'], 12016);
+        expect(e['audioBitrate'], (1044 * 8 * 44100 / 1152).round());
+        expect(e['strongEtag'], strong);
+        expect(e['seekable'], strong);
+        expect(signed.requests, hasLength(1));
+        expect(media.opens, [(0, null)]);
+      },
+    );
+  }
+  test(
+    'QQ identifies a bad fourth frame even with an oversized Info byte count',
+    () async {
+      final recorder = DiagnosticRecorder()..setEnabled(true);
+      addTearDown(recorder.dispose);
+      final bytes = mp3Fixture(id3: false, timing: true)..[3 * 417] = 0;
+      ByteData.sublistView(bytes).setUint32(48, bytes.length + 3000);
+      media = EncodedFixtureTransport(bytes);
+      final source = await open(loggedIn: true);
+      await expectLater(
+        source.resolveCancellable(
+          track,
+          OnlineQuality.standard,
+          PcmCancellation(),
+          trace: recorder.begin(DiagnosticOperation.playback),
+        ),
+        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+      );
+      final e = mediaEvent(recorder);
+      expect(e['stage'], 'mp3Timing');
+      expect(e['timingStep'], 'prefix');
+      expect(e['timingIssue'], 'frameHeader');
+      expect(e['prefixFrames'], 3);
+      expect(e['measuredMs'], isNull);
+      expect(media.opens, [(0, null)]);
+    },
+  );
   test(
     'a ticket cache hit still measures the actual representation again',
     () async {
@@ -258,9 +331,11 @@ void main() {
           ),
           throwsA(isA<LxAudioCheckFailure>()),
         );
-        final event = mediaFailure(recorder);
+        final event = mediaEvent(recorder);
         expect(event['cached'], false);
         expect(event['stage'], 'mp3Timing');
+        expect(event['timingMethod'], 'countedFrames');
+        expect(event['timingStep'], 'verify');
         expect(event['reason'], 'wrongDuration');
         expect(event['signedTicket'], isFalse);
         {
@@ -331,7 +406,7 @@ void main() {
     final response = events.firstWhere((e) => e['event'] == 'lxMediaResponse');
     expect(response['status'], 206);
     expect(response['source'], 'qq');
-    final qq = mediaFailure(recorder);
+    final qq = mediaEvent(recorder);
     expect(
       [qq['stage'], qq['reason'], qq['signedTicket'], qq['quality']],
       ['contentType', 'format', true, 'high'],

@@ -37,7 +37,7 @@ final class _QqMediaCandidate {
   bool get allowAacPlayback => signed && expectedCodec == 'mp3';
 
   Future<ControlledAudioInput> open() async {
-    return await work.until<ControlledAudioInput>(
+    final input = await work.until<ControlledAudioInput>(
       openLxAudio(
         transport,
         work,
@@ -54,9 +54,19 @@ final class _QqMediaCandidate {
       ),
       discard: (late) => late.close(),
     );
+    // Separate probe acceptance from stream binding and decoder startup.
+    if (budget == null &&
+        input is ControlledEncodedInput &&
+        input.format == ControlledAudioFormat.mp3) {
+      _record(DiagnosticEvent.qqMediaChecked, seekable: input.seekable);
+    }
+    return input;
   }
 
-  void report(Object error) {
+  void report(Object error) =>
+      _record(DiagnosticEvent.qqMediaFailure, error: error);
+
+  void _record(DiagnosticEvent event, {Object? error, bool? seekable}) {
     final inspection = this.inspection, trace = this.trace;
     if (trace == null ||
         !trace.active ||
@@ -64,8 +74,9 @@ final class _QqMediaCandidate {
         work.cancelled) {
       return;
     }
-    trace.record(DiagnosticEvent.qqMediaFailure, {
-      DiagnosticField.stage: inspection.stage,
+    trace.record(event, {
+      if (error != null) DiagnosticField.stage: inspection.stage,
+      DiagnosticField.seekable: seekable,
       DiagnosticField.quality: quality,
       DiagnosticField.expectedMedium: expectedCodec == 'mp3'
           ? DiagnosticMedium.mp3
@@ -88,11 +99,16 @@ final class _QqMediaCandidate {
       DiagnosticField.audioOffset: inspection.audioOffset,
       DiagnosticField.timingHeader: inspection.timingHeader,
       DiagnosticField.timingMethod: inspection.timingMethod,
+      DiagnosticField.timingStep: inspection.timingStep,
       DiagnosticField.timingIssue: inspection.timingIssue,
+      DiagnosticField.prefixFrames: inspection.prefixFrames,
+      DiagnosticField.strongEtag: inspection.strongEtag,
+      DiagnosticField.sampleRate: inspection.sampleRate,
+      DiagnosticField.audioBitrate: inspection.audioBitrate,
       DiagnosticField.declaredFrames: inspection.declaredFrames,
       DiagnosticField.declaredBytes: inspection.declaredBytes,
       DiagnosticField.readError: inspection.readIssue,
-      ...diagnosticFailure(error),
+      if (error != null) ...diagnosticFailure(error),
     });
   }
 }

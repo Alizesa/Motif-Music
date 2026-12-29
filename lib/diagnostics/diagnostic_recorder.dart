@@ -28,6 +28,7 @@ enum DiagnosticEvent {
   lxApiFailure,
   lxMediaResponse,
   lxMediaFailure,
+  qqMediaChecked,
   qqMediaFailure,
   qqTicketFailure,
   albumSearchFailure,
@@ -126,7 +127,10 @@ enum DiagnosticField {
   probeBytes,
   audioOffset,
   timingHeader,
+  timingStep,
   timingIssue,
+  prefixFrames,
+  strongEtag,
   declaredFrames,
   declaredBytes,
 }

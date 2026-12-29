@@ -66,11 +66,15 @@ Future<Uint8List> _countMp3(
   _Mp3Frame first,
   int carrier,
 ) async {
+  final inspection = probe.inspection;
+  inspection?.timingStep = Mp3TimingStep.readForCount;
   final all = await probe.readForFrameCount(prefix, size);
+  inspection?.timingStep = Mp3TimingStep.trailingTags;
   final end = await _mpegEnd(
     size,
     (p, n) async => Uint8List.sublistView(all, p, p + n),
   );
+  inspection?.timingStep = Mp3TimingStep.countFrames;
   var count = 0, pos = carrier;
   while (pos + 4 <= end) {
     final f = _Mp3Frame.parse(Uint8List.sublistView(all, pos, pos + 4));
@@ -84,8 +88,9 @@ Future<Uint8List> _countMp3(
   }
   if (count < 3 || pos != end) throw _formatError;
   final ms = count * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
-  probe.inspection?.timingMethod = Mp3TimingMethod.countedFrames;
-  check.verify('mp3', ms, bitRate: (end - carrier) * 8000 / ms);
+  final bps = (end - carrier) * 8000 / ms;
+  inspection?.observeMp3Timing(Mp3TimingMethod.countedFrames, bps);
+  check.verify('mp3', ms, bitRate: bps);
   return all;
 }
 
@@ -115,6 +120,8 @@ Future<Uint8List> _withoutCount(
               probe.offset + remaining <= _preloadFirstResponseLimit))) {
     return _countMp3(check, probe, prefix, size, first, carrier);
   }
+  final inspection = probe.inspection;
+  inspection?.timingStep = Mp3TimingStep.cbrRequirements;
   if (validator == null || !constant) {
     if (budget != null) throw const LxPreloadLimit();
     throw _unknownMp3;
@@ -154,32 +161,38 @@ Future<Uint8List> _withoutCount(
     }
   }
 
+  inspection?.timingStep = Mp3TimingStep.trailingTags;
   final end = await _mpegEnd(size, read);
   if (end < 2 * _mp3SampleBytes || end <= carrier) throw _unknownMp3;
   // Inspect actual frame chains well beyond the prefix, including one ending
   // precisely at the verified audio boundary. Never use a single sync byte.
   final last = end - _mp3SampleBytes;
+  inspection?.timingStep = Mp3TimingStep.middleFrames;
   if (!_hasCbrChain(
-        await read(last ~/ 2, _mp3SampleBytes),
-        reference,
-        terminal: false,
-      ) ||
-      !_hasCbrChain(
-        await read(last, _mp3SampleBytes),
-        reference,
-        terminal: true,
-      )) {
+    await read(last ~/ 2, _mp3SampleBytes),
+    reference,
+    terminal: false,
+  )) {
     throw _unknownMp3;
   }
-  probe.inspection?.timingMethod = Mp3TimingMethod.sampledCbr;
+  inspection?.timingStep = Mp3TimingStep.endFrames;
+  if (!_hasCbrChain(
+    await read(last, _mp3SampleBytes),
+    reference,
+    terminal: true,
+  )) {
+    throw _unknownMp3;
+  }
+  final bps = reference.kbps * 1000.0;
+  inspection?.observeMp3Timing(Mp3TimingMethod.sampledCbr, bps);
   final ms = (end - carrier) * 8 / reference.kbps;
   // An estimate may admit a corroborated CBR stream, but cannot conclusively
   // identify a wrong recording. Don't cache or report it as proof of a preview.
   if (!check.durationMatches(ms)) {
-    probe.inspection?.observeMeasurement('mp3', ms);
+    inspection?.observeMeasurement('mp3', ms);
     throw _unknownMp3;
   }
-  check.verify('mp3', ms, bitRate: reference.kbps * 1000.0);
+  check.verify('mp3', ms, bitRate: bps);
   return prefix;
 }
 
