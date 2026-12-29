@@ -8,6 +8,7 @@ import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/recommendation_queue.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
@@ -115,6 +116,51 @@ void main() {
       expect(playback.error, isNull);
     },
   );
+
+  test('an opted-in fixed catalog plays beyond 200; radio keeps its bounded window', () async {
+    final tracks = List.generate(240, playbackTrack);
+    expect(
+      await playback.playQueue(
+        tracks,
+        startIndex: 220,
+        allowLargeCatalog: true,
+      ),
+      isTrue,
+    );
+    expect(playback.queue.tracks, tracks);
+    expect(playback.currentTrack, tracks[220]);
+    expect(qq.calls, hasLength(1));
+    expect(await playback.next(), isTrue);
+    expect(playback.currentTrack, tracks[221]);
+
+    expect(
+      await playback.playQueue(
+        tracks,
+        allowLargeCatalog: true,
+        nextRecommendationBatch: (_, _) async => [],
+      ),
+      isFalse,
+    );
+    expect(playback.queue.tracks, tracks);
+    expect(qq.calls, hasLength(2));
+    expect(await playback.playQueue([playbackTrack(999)]), isTrue);
+    expect(playback.queue.maxTracks, RecommendationQueue.defaultMaxTracks);
+  });
+
+  test('large catalog capacity stays bounded and append retains visible identities', () async {
+    final tracks = List.generate(1500, playbackTrack);
+    expect(await playback.playQueue(tracks, allowLargeCatalog: true), isTrue);
+    expect(playback.append([playbackTrack(1500)]), 1);
+    expect(playback.append([tracks.first]), 0);
+    final tooMany = List.generate(
+      RecommendationQueue.catalogMaxTracks + 1,
+      playbackTrack,
+    );
+    expect(await playback.playQueue(tooMany, allowLargeCatalog: true), isFalse);
+    expect(playback.queue.tracks, hasLength(1501));
+    expect(playback.currentTrack, tracks.first);
+    expect(qq.calls, hasLength(1));
+  });
 
   test('old engine error while resolving does not poison successful playback or EOF', () async {
     await playback.playQueue([playbackTrack(1)]);

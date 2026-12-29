@@ -75,7 +75,7 @@ void main() {
   Future<LocalAudioFile?> lookup(int id) async => playbackFile(id);
 
   test(
-    'bounded catalog round trip keeps metadata, never resolved addresses',
+    'large fixed catalog round trip keeps metadata, never resolved addresses',
     () async {
       final dir = await Directory.systemTemp.createTemp('motif-playback-');
       addTearDown(() => deleteTestDirectory(dir));
@@ -95,10 +95,11 @@ void main() {
         qualityCatalogKnown: true,
         qualitySizes: {OnlineQuality.high: 4000000},
       );
-      await player.playQueue([
-        ...List.generate(199, playbackTrack),
-        song,
-      ], startIndex: 199);
+      await player.playQueue(
+        [...List.generate(239, playbackTrack), song],
+        startIndex: 239,
+        allowLargeCatalog: true,
+      );
       const point = Duration(milliseconds: 42789);
       engine.ticks.add(point);
       await player.flushSession();
@@ -107,8 +108,8 @@ void main() {
       expect(await file.readAsString(), isNot(contains('audio.example')));
       final restored = create(store: store);
       await restored.restoreSession(lookupLocal: lookup);
-      expect(restored.queue.tracks, hasLength(200));
-      expect(restored.queue.currentIndex, 199);
+      expect(restored.queue.tracks, hasLength(240));
+      expect(restored.queue.currentIndex, 239);
       final current = restored.currentTrack!;
       expect(current.identity, song.identity);
       expect(current.mediaMid, song.mediaMid);

@@ -5,17 +5,22 @@ import '../qq/qq_track.dart';
 /// A bounded catalog queue. Future entries contain identities, never URLs.
 class RecommendationQueue {
   static const defaultMaxTracks = 200;
+  static const catalogMaxTracks = 10000;
   RecommendationQueue({
-    this.maxTracks = defaultMaxTracks,
+    int maxTracks = defaultMaxTracks,
     this.maxSeenIdentities = 1000,
-  }) {
+  }) : _boundedMaxTracks = maxTracks {
     if (maxTracks < 20 || maxSeenIdentities < maxTracks) {
       throw ArgumentError('Invalid queue limits');
     }
   }
 
-  final int maxTracks;
+  final int _boundedMaxTracks;
   final int maxSeenIdentities;
+  bool _largeCatalog = false;
+
+  /// Fixed catalog opt-in never changes the budget of a later radio queue.
+  int get maxTracks => _largeCatalog ? catalogMaxTracks : _boundedMaxTracks;
   // Keep bounded full identities for queue dedup, and their real source MIDs
   // for the radio provider. No URLs or full history tracks are retained.
   final _seen = <String, String>{};
@@ -41,11 +46,16 @@ class RecommendationQueue {
   int get currentIndex => _index;
   int get remaining => _tracks.isEmpty ? 0 : _tracks.length - _index - 1;
 
-  void replace(List<QqTrack> tracks, {int startIndex = 0}) {
+  void replace(
+    List<QqTrack> tracks, {
+    int startIndex = 0,
+    bool allowLargeCatalog = false,
+  }) {
     if (tracks.isEmpty || startIndex < 0 || startIndex >= tracks.length) {
       throw ArgumentError('Invalid queue');
     }
-    if (tracks.length > maxTracks) {
+    final limit = allowLargeCatalog ? catalogMaxTracks : _boundedMaxTracks;
+    if (tracks.length > limit) {
       throw const OnlineException(OnlineErrorKind.queueFull);
     }
     final selected = tracks[startIndex].identity;
@@ -53,6 +63,7 @@ class RecommendationQueue {
     for (final track in tracks) {
       unique.putIfAbsent(track.identity, () => track);
     }
+    _largeCatalog = allowLargeCatalog;
     _tracks = List.unmodifiable(unique.values);
     _index = _tracks.indexWhere((track) => track.identity == selected);
     _seen.clear();
@@ -88,13 +99,17 @@ class RecommendationQueue {
     _tracks = List.unmodifiable([...retained, ...added]);
     _index -= trim;
     _seen.addEntries(added.map((track) => MapEntry(track.identity, track.mid)));
-    while (_seen.length > maxSeenIdentities) {
+    final seenLimit = maxSeenIdentities < maxTracks
+        ? maxTracks
+        : maxSeenIdentities;
+    while (_seen.length > seenLimit) {
       _seen.remove(_seen.keys.first);
     }
     return added.length;
   }
 
   void clear() {
+    _largeCatalog = false;
     _tracks = const [];
     _index = 0;
     _seen.clear();

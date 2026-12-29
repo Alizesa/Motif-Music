@@ -47,7 +47,7 @@ class PlaybackSession {
     final revision = json['localFileRevision'];
     if (json['version'] != 1 ||
         rows is! List ||
-        rows.length > RecommendationQueue.defaultMaxTracks ||
+        rows.length > RecommendationQueue.catalogMaxTracks ||
         (index != null && (index < 0 || index >= rows.length)) ||
         (local != null && (local <= 0 || index != null))) {
       throw const FormatException('Invalid playback queue');
@@ -139,7 +139,7 @@ class FilePlaybackSessionStore implements PlaybackSessionStore {
 
   @override
   Future<PlaybackSession?> load() async {
-    final json = await readSettingsJson(await _file(), 2 * 1024 * 1024);
+    final json = await readSettingsJson(await _file(), 16 * 1024 * 1024);
     return json == null ? null : PlaybackSession.fromJson(json);
   }
 

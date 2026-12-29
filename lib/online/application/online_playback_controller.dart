@@ -267,7 +267,12 @@ class OnlinePlaybackController extends ChangeNotifier {
           missingLocal ||
           (local != null && session.localFileRevision != local.revision);
       if (session.tracks.isNotEmpty) {
-        queue.replace(session.tracks, startIndex: session.currentIndex ?? 0);
+        queue.replace(
+          session.tracks,
+          startIndex: session.currentIndex ?? 0,
+          allowLargeCatalog:
+              session.tracks.length > RecommendationQueue.defaultMaxTracks,
+        );
         if (session.currentIndex != null || missingLocal) {
           _current = queue.tracks[queue.currentIndex];
         }
@@ -511,11 +516,19 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<bool> playQueue(
     List<QqTrack> tracks, {
     int startIndex = 0,
+    bool allowLargeCatalog = false,
     NextRecommendationBatch? nextRecommendationBatch,
   }) async {
+    // A fixed collection can exceed the rolling radio window. An unbounded
+    // recommendation provider always keeps its original queue budget.
+    final largeCatalog = allowLargeCatalog && nextRecommendationBatch == null;
     final draft = RecommendationQueue();
     try {
-      draft.replace(tracks, startIndex: startIndex);
+      draft.replace(
+        tracks,
+        startIndex: startIndex,
+        allowLargeCatalog: largeCatalog,
+      );
     } catch (error) {
       _report(error, stage: DiagnosticStage.resolve);
       return false;
@@ -525,11 +538,16 @@ class OnlinePlaybackController extends ChangeNotifier {
     _retry = () => playQueue(
       draft.tracks,
       startIndex: draft.currentIndex,
+      allowLargeCatalog: largeCatalog,
       nextRecommendationBatch: nextRecommendationBatch,
     );
     return _load(draft.tracks[draft.currentIndex], () {
       _shuffle.reset();
-      queue.replace(draft.tracks, startIndex: draft.currentIndex);
+      queue.replace(
+        draft.tracks,
+        startIndex: draft.currentIndex,
+        allowLargeCatalog: largeCatalog,
+      );
       if (nextRecommendationBatch != null) {
         continuation.begin(nextRecommendationBatch);
       }
