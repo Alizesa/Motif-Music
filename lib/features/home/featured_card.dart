@@ -1,9 +1,8 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../artwork_tint.dart';
+import '../artwork_tint_builder.dart';
 
 class FeaturedCard extends StatelessWidget {
   const FeaturedCard({
@@ -42,7 +41,6 @@ class FeaturedCard extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               _Backdrop(
-                key: ValueKey(cover),
                 cover: cover,
                 artWidth: artWidth,
                 textEnd: textWidth / width,
@@ -118,10 +116,8 @@ class FeaturedCard extends StatelessWidget {
   }
 }
 
-// Keyed by URI so a refresh or sign-out also retires the previous image and tint.
-class _Backdrop extends StatefulWidget {
+class _Backdrop extends StatelessWidget {
   const _Backdrop({
-    super.key,
     required this.cover,
     required this.artWidth,
     required this.textEnd,
@@ -131,105 +127,44 @@ class _Backdrop extends StatefulWidget {
   final double artWidth, textEnd;
 
   @override
-  State<_Backdrop> createState() => _BackdropState();
-}
-
-class _BackdropState extends State<_Backdrop> {
-  ImageStream? _stream;
-  late final ImageStreamListener _listener;
-  ImageInfo? _cover;
-  Color _tint = artworkMint;
-
-  @override
-  void initState() {
-    super.initState();
-    final uri = widget.cover;
-    if (uri == null) return;
-    _stream = ResizeImage(
-      NetworkImage(uri.toString()),
-      width: 300,
-    ).resolve(ImageConfiguration.empty);
-    _listener = ImageStreamListener(
-      (info, _) {
-        _detach();
-        unawaited(_show(info));
-      },
-      onError: (_, _) => _detach(),
-      reportErrors: false,
-    );
-    _stream!.addListener(_listener);
-  }
-
-  void _detach() {
-    _stream?.removeListener(_listener);
-    _stream = null;
-  }
-
-  Future<void> _show(ImageInfo info) async {
-    Color tint;
-    try {
-      tint = await sampleArtworkTint(info.image);
-    } catch (_) {
-      // The cover can still be painted when pixel readback fails.
-      tint = artworkMint;
-    }
-    if (!mounted) {
-      info.dispose();
-      return;
-    }
-    setState(() {
-      _cover = info;
-      _tint = tint;
-    });
-  }
-
-  @override
-  void dispose() {
-    _detach();
-    _cover?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final surface = theme.scaffoldBackgroundColor;
-    final dark = theme.brightness == Brightness.dark;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ColoredBox(color: _tint),
-        Positioned(
-          right: 0,
-          top: 0,
-          bottom: 0,
-          width: widget.artWidth,
-          child: _cover == null
-              ? FittedBox(
-                  child: Icon(
-                    Icons.album_rounded,
-                    color: dark ? surface : theme.colorScheme.primary,
-                  ),
-                )
-              : RawImage(image: _cover!.image, fit: BoxFit.cover),
-        ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Color.lerp(surface, _tint, .2)!,
-                Color.lerp(surface, _tint, dark ? .32 : .38)!,
-                _tint.withAlpha(0),
-              ],
-              stops: [
-                0,
-                widget.textEnd,
-                widget.textEnd + (1 - widget.textEnd) * .48,
-              ],
+  Widget build(BuildContext context) => ArtworkTintBuilder(
+    cover: cover,
+    builder: (context, image, tint) {
+      final theme = Theme.of(context);
+      final surface = theme.scaffoldBackgroundColor;
+      final dark = theme.brightness == Brightness.dark;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(color: tint),
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: artWidth,
+            child: image == null
+                ? FittedBox(
+                    child: Icon(
+                      Icons.album_rounded,
+                      color: dark ? surface : theme.colorScheme.primary,
+                    ),
+                  )
+                : RawImage(image: image, fit: BoxFit.cover),
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Color.lerp(surface, tint, .2)!,
+                  Color.lerp(surface, tint, dark ? .32 : .38)!,
+                  tint.withAlpha(0),
+                ],
+                stops: [0, textEnd, textEnd + (1 - textEnd) * .48],
+              ),
             ),
           ),
-        ),
-      ],
-    );
-  }
+        ],
+      );
+    },
+  );
 }
