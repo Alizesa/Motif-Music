@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 
 import '../artwork_tint_builder.dart';
@@ -89,22 +90,40 @@ class CatalogDetailScaffold extends StatelessWidget {
         body: SafeArea(child: content),
       );
     }
-    return Scaffold(body: SafeArea(top: false, child: content));
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final overlay =
+        (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+            .copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: theme.colorScheme.surface,
+              systemNavigationBarIconBrightness: dark
+                  ? Brightness.light
+                  : Brightness.dark,
+            );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlay,
+      child: Scaffold(body: SafeArea(top: false, child: content)),
+    );
   }
 
   double _heroHeight(BuildContext context, bool collapseToTitleBar) {
-    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
+    final scale = MediaQuery.textScalerOf(context)
+        .scale(1)
+        .clamp(1.0, 2.5)
+        .toDouble();
     final titleSize = Theme.of(context).textTheme.titleLarge?.fontSize ?? 22;
     if (collapseToTitleBar) {
       final titleLines = scale > 1.5 ? 1 : 2;
-      final titleBand = (titleSize * scale * 1.35 * titleLines + 16).clamp(
-        48.0,
-        140.0,
-      );
+      final titleBand = (titleSize * scale * 1.35 * titleLines + 16)
+          .clamp(48.0, 140.0)
+          .toDouble();
       final contentHeight = 164 + (scale - 1) * 80;
       return kToolbarHeight + contentHeight + titleBand;
     }
-    final titleBand = (titleSize * scale * 1.35 + 16).clamp(40.0, 100.0);
+    final titleBand = (titleSize * scale * 1.35 + 16)
+        .clamp(40.0, 100.0)
+        .toDouble();
     final contentHeight = 104 + (scale - 1) * 40;
     return contentHeight + titleBand;
   }
@@ -138,7 +157,8 @@ class _CatalogHeroDelegate extends SliverPersistentHeaderDelegate {
   final double topPadding;
 
   @override
-  double get minExtent => collapseToTitleBar ? topPadding + kToolbarHeight : 0;
+  double get minExtent =>
+      collapseToTitleBar ? topPadding + kToolbarHeight : 0.0;
 
   @override
   double get maxExtent =>
@@ -151,7 +171,7 @@ class _CatalogHeroDelegate extends SliverPersistentHeaderDelegate {
     bool overlapsContent,
   ) {
     final range = math.max(1.0, maxExtent - minExtent);
-    final collapse = (shrinkOffset / range).clamp(0.0, 1.0);
+    final collapse = (shrinkOffset / range).clamp(0.0, 1.0).toDouble();
     final currentExtent = math.max(minExtent, maxExtent - shrinkOffset);
     return _CatalogHeroHeader(
       title: title,
@@ -230,7 +250,10 @@ class _CatalogHeroHeader extends StatelessWidget {
     final colors = theme.colorScheme;
     final surface = theme.scaffoldBackgroundColor;
     final dark = theme.brightness == Brightness.dark;
-    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5);
+    final scale = MediaQuery.textScalerOf(context)
+        .scale(1)
+        .clamp(1.0, 2.5)
+        .toDouble();
     final expandedTitleStyle = (theme.textTheme.titleLarge ?? const TextStyle())
         .copyWith(fontWeight: FontWeight.w700, color: colors.onSurface);
     final collapsedTitleStyle =
@@ -246,12 +269,14 @@ class _CatalogHeroHeader extends StatelessWidget {
     final titleLines = collapseToTitleBar ? (scale > 1.5 ? 1 : 2) : 1;
     final titleSize = expandedTitleStyle.fontSize ?? 22;
     final titleBand = collapseToTitleBar
-        ? (titleSize * scale * 1.35 * titleLines + 16).clamp(48.0, 140.0)
-        : (titleSize * scale * 1.35 + 16).clamp(40.0, 100.0);
+        ? (titleSize * scale * 1.35 * titleLines + 16)
+              .clamp(48.0, 140.0)
+              .toDouble()
+        : (titleSize * scale * 1.35 + 16).clamp(40.0, 100.0).toDouble();
     final toolbarBottom = topPadding + kToolbarHeight;
     final contentTop = collapseToTitleBar ? toolbarBottom : 0.0;
     final contentHeight = math.max(0.0, maxExtent - contentTop - titleBand);
-    final contentOpacity = (1 - collapse * 1.25).clamp(0.0, 1.0);
+    final contentOpacity = (1 - collapse * 1.25).clamp(0.0, 1.0).toDouble();
     final topGradient = Color.lerp(surface, tint, dark ? .34 : .30)!;
     final midGradient = Color.lerp(surface, tint, dark ? .18 : .14)!;
 
@@ -423,7 +448,8 @@ class _CatalogHeroContent extends StatelessWidget {
     builder: (context, constraints) {
       final coverSize = math
           .min(contentHeight * .76, constraints.maxWidth * .30)
-          .clamp(56.0, 132.0);
+          .clamp(56.0, 132.0)
+          .toDouble();
       final meta = metadata.where((value) => value.isNotEmpty).join(' · ');
       final hasSubtitle = subtitle != null && subtitle!.trim().isNotEmpty;
       return Padding(
