@@ -11,6 +11,7 @@ import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_track.dart';
 import '../player/catalog_player_widgets.dart';
 import '../player/track_action_menu.dart';
+import '../search/catalog_detail_scaffold.dart';
 
 enum QqTrackListKind { daily, radio, playlist, heartRadar }
 
@@ -159,56 +160,147 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(widget.title)),
-    body: SafeArea(
-      child: Column(
-        children: [
-          if (_loading) const LinearProgressIndicator(),
-          if (widget.kind != QqTrackListKind.heartRadar || _tracks.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _loading || _tracks.isEmpty
-                        ? null
-                        : () => _play(0),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(
-                      widget.kind == QqTrackListKind.playlist ? '播放本页' : '播放全部',
+  Widget build(BuildContext context) {
+    if (widget.kind == QqTrackListKind.playlist) {
+      return _buildPlaylist(context);
+    }
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (_loading) const LinearProgressIndicator(),
+            if (widget.kind != QqTrackListKind.heartRadar || _tracks.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _loading || _tracks.isEmpty
+                          ? null
+                          : () => _play(0),
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('播放全部'),
                     ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _loading || _tracks.isEmpty
-                        ? null
-                        : () {
-                            final count = widget.playback.append(_tracks);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('已加入 $count 首')),
-                            );
-                          },
-                    icon: const Icon(Icons.queue_music_rounded),
-                    label: const Text('加入队列'),
-                  ),
-                ],
+                    OutlinedButton.icon(
+                      onPressed: _loading || _tracks.isEmpty
+                          ? null
+                          : () {
+                              final count = widget.playback.append(_tracks);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('已加入 $count 首')),
+                              );
+                            },
+                      icon: const Icon(Icons.queue_music_rounded),
+                      label: const Text('加入队列'),
+                    ),
+                  ],
+                ),
               ),
+            if ((widget.kind == QqTrackListKind.radio ||
+                    widget.kind == QqTrackListKind.heartRadar) &&
+                !_loading &&
+                _error == null &&
+                _tracks.isNotEmpty)
+              Text(
+                '已加载 ${_tracks.length} 首',
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            if (_error case final error?)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Text(error),
+                    TextButton(
+                      onPressed: _loading ? null : () => unawaited(_load()),
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: _tracks.isEmpty
+                  ? _emptyState()
+                  : ListView.separated(
+                      itemCount: _tracks.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final track = _tracks[index];
+                        return ListTile(
+                          leading: SongArtwork(track: track),
+                          title: Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            track.artists.join('、'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => _play(index),
+                          trailing: widget.onDownload == null
+                              ? null
+                              : TrackActionMenu(
+                                  onDownload: () {
+                                    if (widget.api.sessions.isCurrent(
+                                      _session,
+                                    )) {
+                                      widget.onDownload?.call(track);
+                                    }
+                                  },
+                                ),
+                        );
+                      },
+                    ),
             ),
-          if ((widget.kind == QqTrackListKind.radio ||
-                  widget.kind == QqTrackListKind.heartRadar) &&
-              !_loading &&
-              _error == null &&
-              _tracks.isNotEmpty)
-            Text(
-              '已加载 ${_tracks.length} 首',
-              style: Theme.of(context).textTheme.labelMedium,
-            ),
-          if (_error case final error?)
-            Padding(
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPlaylist(BuildContext context) {
+    final playlist = widget.playlist;
+    final actions = <Widget>[
+      FilledButton.tonalIcon(
+        onPressed: _loading || _tracks.isEmpty ? null : () => _play(0),
+        icon: const Icon(Icons.play_arrow_rounded),
+        label: const Text('播放本页'),
+      ),
+      TextButton(
+        onPressed: _loading || _tracks.isEmpty
+            ? null
+            : () {
+                final count = widget.playback.append(_tracks);
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text('已加入 $count 首')));
+              },
+        child: const Text('加入队列'),
+      ),
+    ];
+    return CatalogDetailScaffold(
+      title: widget.title,
+      cover: playlist?.artwork,
+      coverIcon: Icons.queue_music_rounded,
+      subtitle: playlist == null || playlist.subtitle.isEmpty
+          ? null
+          : playlist.subtitle,
+      metadata: ['歌单', if (playlist?.count != null) '${playlist!.count} 首'],
+      actions: actions,
+      scrollKey: ValueKey('playlist-track-list-${widget.offset}'),
+      slivers: [
+        if (_loading)
+          const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (_error case final error?)
+          SliverToBoxAdapter(
+            child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(error),
                   TextButton(
@@ -218,69 +310,80 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                 ],
               ),
             ),
-          Expanded(
-            child: _tracks.isEmpty
-                ? _emptyState()
-                : ListView.separated(
-                    itemCount: _tracks.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final track = _tracks[index];
-                      return ListTile(
-                        leading: SongArtwork(track: track),
-                        title: Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          track.artists.join('、'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        onTap: () => _play(index),
-                        trailing: widget.onDownload == null
-                            ? null
-                            : TrackActionMenu(
-                                onDownload: () {
-                                  if (widget.api.sessions.isCurrent(_session)) {
-                                    widget.onDownload?.call(track);
-                                  }
-                                },
-                              ),
-                      );
-                    },
-                  ),
           ),
-          if (widget.kind == QqTrackListKind.playlist)
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Wrap(
-                spacing: 12,
-                children: [
-                  Text('第 ${_offset ~/ 50 + 1} 页 · ${_tracks.length} 首'),
-                  if (_offset > 0)
-                    TextButton(
-                      onPressed: _loading
-                          ? null
-                          : () {
-                              unawaited(_load(requestedOffset: _offset - 50));
-                            },
-                      child: const Text('上一页'),
-                    ),
-                  if (_hasMore)
-                    TextButton(
-                      onPressed: _loading
-                          ? null
-                          : () =>
-                                unawaited(_load(requestedOffset: _offset + 50)),
-                      child: const Text('下一页'),
-                    ),
-                ],
-              ),
+        if (_tracks.isEmpty && _error == null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: _emptyState(),
             ),
-        ],
-      ),
-    ),
-  );
+          ),
+        if (_tracks.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverList.builder(
+              itemCount: _tracks.length,
+              itemBuilder: (context, index) {
+                final track = _tracks[index];
+                final tile = ListTile(
+                  leading: SongArtwork(track: track),
+                  title: Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    track.artists.join('、'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => _play(index),
+                  trailing: widget.onDownload == null
+                      ? null
+                      : TrackActionMenu(
+                          onDownload: () {
+                            if (widget.api.sessions.isCurrent(_session)) {
+                              widget.onDownload?.call(track);
+                            }
+                          },
+                        ),
+                );
+                if (index == _tracks.length - 1) return tile;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [tile, const Divider(height: 1)],
+                );
+              },
+            ),
+          ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 12,
+              runSpacing: 6,
+              children: [
+                Text('第 ${_offset ~/ 50 + 1} 页 · ${_tracks.length} 首'),
+                if (_offset > 0)
+                  TextButton(
+                    onPressed: _loading
+                        ? null
+                        : () => unawaited(_load(requestedOffset: _offset - 50)),
+                    child: const Text('上一页'),
+                  ),
+                if (_hasMore)
+                  TextButton(
+                    onPressed: _loading
+                        ? null
+                        : () => unawaited(_load(requestedOffset: _offset + 50)),
+                    child: const Text('下一页'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
