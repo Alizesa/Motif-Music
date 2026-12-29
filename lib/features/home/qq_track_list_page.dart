@@ -291,7 +291,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           : playlist.subtitle,
       metadata: ['歌单', if (playlist?.count != null) '${playlist!.count} 首'],
       actions: actions,
-      scrollKey: ValueKey('playlist-track-list-${widget.offset}'),
+      scrollKey: ValueKey('playlist-track-list-${_offset}'),
       slivers: [
         if (_loading)
           const SliverToBoxAdapter(child: LinearProgressIndicator()),

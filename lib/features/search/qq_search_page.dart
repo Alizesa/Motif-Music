@@ -41,6 +41,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
   late final _query = TextEditingController(text: widget.initialQuery);
   late QqSearchKind _kind = widget.initialKind;
   List<QqCatalogItem> _items = const [];
+  final _scroll = ScrollController();
   @override
   void initState() {
     super.initState();
@@ -60,7 +61,11 @@ class _QqSearchPageState extends State<QqSearchPage> {
       _tracks = const [];
       _items = const [];
     });
-    if (_query.text.trim().isNotEmpty) unawaited(_search());
+    if (_query.text.trim().isNotEmpty) {
+      unawaited(_search());
+    } else {
+      _resetScroll();
+    }
   }
 
   List<QqTrack> _tracks = const [];
@@ -75,7 +80,14 @@ class _QqSearchPageState extends State<QqSearchPage> {
   void dispose() {
     _generation++;
     _query.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _resetScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    });
   }
 
   Future<void> _search({bool nextPage = false, bool retry = false}) async {
@@ -102,6 +114,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
         _activeQuery = query;
       }
     });
+    if (!nextPage) _resetScroll();
     try {
       final result = await widget.client.search(query, page: page, kind: _kind);
       if (!mounted || generation != _generation) return;
@@ -292,6 +305,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
       showHero: hasResults,
       showBackButton: false,
       scrollKey: const Key('qq-search-results'),
+      scrollController: _scroll,
       top: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
