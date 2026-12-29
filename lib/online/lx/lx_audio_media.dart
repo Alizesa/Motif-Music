@@ -591,7 +591,7 @@ Future<Uint8List> _checkMp3(
   // the HTTP response bounds reads and seeks during foreground playback.
   final sizeHint = qqPlayback ? null : declaredBytes;
   final id3Bytes = probe.offset - prefix.length;
-  final includesId3 = id3Bytes > 0 && sizeHint == audioBytes + id3Bytes;
+  final includesId3 = id3Bytes > 0 && declaredBytes == audioBytes + id3Bytes;
   if (sizeHint != null && sizeHint > audioBytes && !includesId3) {
     invalid(Mp3TimingIssue.byteCount);
   }
@@ -621,7 +621,8 @@ Future<Uint8List> _checkMp3(
   if (sampled < 4 || parts.length + next.size - 4 > audioBytes) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
-  final checkCount = includesId3 || (sizeHint == 0 && frames != null);
+  final checkCount =
+      !qqPlayback && (includesId3 || (sizeHint == 0 && frames != null));
   if (checkCount &&
       (!constant ||
           frames == null ||
@@ -647,6 +648,7 @@ Future<Uint8List> _checkMp3(
       audioFrame,
       tag == null ? 0 : first.size,
       constant,
+      countTaggedXing: qqPlayback && tag == Mp3TimingHeader.xing && includesId3,
     );
   }
   // Info signals CBR. A Xing/VBRI stream can start with equal-rate frames

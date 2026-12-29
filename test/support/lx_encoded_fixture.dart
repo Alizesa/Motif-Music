@@ -28,6 +28,28 @@ Uint8List mp3Fixture({
   return data;
 }
 
+// A Xing carrier after ID3v2, then 920 alternating 128k/320k frames and
+// ID3v1. Only the total file size is known, including both tags.
+Uint8List xingVbrFixture({bool zeroFrames = false}) {
+  final header = mp3Fixture(frames: 1, kbps: 320);
+  final low = mp3Fixture(id3: false, frames: 1);
+  final high = mp3Fixture(id3: false, frames: 1, kbps: 320);
+  final out = BytesBuilder(copy: false)..add(header);
+  for (var i = 0; i < 460; i++) {
+    out
+      ..add(low)
+      ..add(high);
+  }
+  out.add(Uint8List(128)..setAll(0, 'TAG'.codeUnits));
+  final bytes = out.takeBytes();
+  final start = header.length - high.length;
+  bytes.setAll(start + 36, 'Xing'.codeUnits);
+  ByteData.sublistView(bytes, start)
+    ..setUint32(40, zeroFrames ? 3 : 2)
+    ..setUint32(zeroFrames ? 48 : 44, bytes.length);
+  return bytes;
+}
+
 // Self-generated native FLAC, no third-party recordings. Three verbatim
 // frames put the file beyond a small whole-prefix probe without large tests.
 Uint8List flacFixture({

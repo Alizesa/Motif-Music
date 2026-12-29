@@ -250,17 +250,19 @@ void main() {
   }
   for (final (codec, cancel) in [
     ('MP3', false),
+    ('Xing', false),
     ('ADTS', false),
     ('MP3', true),
+    ('Xing', true),
   ]) {
     testWidgets(
       'slow $codec frame count bounds only its CDN (cancel=$cancel)',
       (tester) async {
-        final wire = EncodedFixtureTransport(
-          codec == 'MP3'
-              ? mp3Fixture(kbps: 320)
-              : aacFixture(payloadBytes: 550),
-        );
+        final wire = EncodedFixtureTransport(switch (codec) {
+          'MP3' => mp3Fixture(kbps: 320),
+          'Xing' => xingVbrFixture(),
+          _ => aacFixture(payloadBytes: 550),
+        });
         withBackup((uri, headers, scope) async {
           final response = await wire.open(0, null, scope);
           return FixtureRangeResponse(

@@ -246,6 +246,89 @@ void main() {
       expect(info.timingStep, Mp3TimingStep.countFrames);
     },
   );
+  for (final zeroFrames in [false, true]) {
+    test(
+      'Xing including ID3 gets a full count even with an ETag (zeroFrames=$zeroFrames)',
+      () async {
+        final bytes = xingVbrFixture(zeroFrames: zeroFrames);
+        final wire = EncodedFixtureTransport(bytes);
+        final info = LxMediaInspection();
+        final input = await openLxAudio(
+          wire,
+          PcmCancellation(),
+          keepCountedMp3: true,
+          frameCountTimeout: const Duration(seconds: 3),
+          check: LxAudioCheck(
+            24000,
+            expectedCodec: 'mp3',
+            playbackQuality: OnlineQuality.high,
+            inspection: info,
+          ),
+        ) as ControlledEncodedInput;
+        expect(info.strongEtag, isTrue);
+        expect(info.declaredFrames, zeroFrames ? 0 : null);
+        expect(info.declaredBytes, bytes.length);
+        expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+        expect(info.measuredMs, 24033);
+        expect(info.audioBitrate, 223716);
+        expect(info.probeBytes, bytes.length);
+        expect(wire.readers.single.closed, isTrue);
+        const offset = 1044 + 400 * (417 + 1044);
+        final read = await input.openAt(offset, PcmCancellation());
+        final pos = info.audioOffset! + offset;
+        expect(await read.read(32), bytes.sublist(pos, pos + 32));
+        read.close();
+        input.close();
+        expect(wire.opens, [(0, null)]);
+      },
+    );
+  }
+  test(
+    'a counted Xing stream must match the track through its last frame',
+    () async {
+      final bytes = xingVbrFixture();
+      await expectLater(
+        openLxAudio(
+          EncodedFixtureTransport(bytes),
+          PcmCancellation(),
+          check: high,
+        ),
+        throwsA(
+          isA<LxAudioCheckFailure>().having(
+            (e) => e.issue,
+            'issue',
+            LxAudioCheckIssue.wrongDuration,
+          ),
+        ),
+      );
+      bytes[bytes.length - 128 - 1044] = 0;
+      final wire = EncodedFixtureTransport(bytes);
+      await expectLater(
+        openLxAudio(wire, PcmCancellation(), check: high),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      expect(wire.readers.single.offset, bytes.length);
+      expect(wire.readers.single.closed, isTrue);
+    },
+  );
+  test('the Xing count budget includes the leading ID3 bytes', () async {
+    final bytes = Uint8List(lxMaximumAudioMetadata + 1)
+      ..setAll(0, xingVbrFixture());
+    ByteData.sublistView(bytes).setUint32(74 + 44, bytes.length);
+    final wire = EncodedFixtureTransport(bytes);
+    await expectLater(
+      openLxAudio(wire, PcmCancellation(), check: high),
+      throwsA(
+        isA<LxAudioCheckFailure>().having(
+          (e) => e.issue,
+          'issue',
+          LxAudioCheckIssue.unknownVbrDuration,
+        ),
+      ),
+    );
+    expect(wire.readers.single.offset, lessThan(8192));
+    expect(wire.readers.single.closed, isTrue);
+  });
   for (final vbr in [false, true]) {
     test(
       'foreground replays the measured prefix without counting trailers (VBR=$vbr)',
@@ -305,31 +388,40 @@ void main() {
   test(
     'no recount for preload or download, with no retry or destination write',
     () async {
-      final wire = EncodedFixtureTransport(_timedMp3());
-      await expectLater(
-        openLxAudio(
-          wire,
-          PcmCancellation(),
-          check: high,
-          preload: LxPreloadBudget(),
-        ),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(wire.readers.single.offset, lessThan(2048));
-      expect(wire.readers.single.closed, isTrue);
-      final download = EncodedFixtureTransport(wire.bytes);
-      await expectLater(
-        downloadLxAudio(
-          download,
-          PcmCancellation(),
-          (_) async => fail('unexpected write'),
-          (_) => fail('unexpected total'),
-          check: const LxAudioCheck(12000, downloadQuality: OnlineQuality.high),
-        ),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(download.readers.single.offset, lessThan(2048));
-      expect(download.readers.single.closed, isTrue);
+      for (final (bytes, ms, limit) in [
+        (_timedMp3(), 12000, 2048),
+        (xingVbrFixture(), 24000, 8192),
+      ]) {
+        final wire = EncodedFixtureTransport(bytes);
+        await expectLater(
+          openLxAudio(
+            wire,
+            PcmCancellation(),
+            check: LxAudioCheck(
+              ms,
+              expectedCodec: 'mp3',
+              playbackQuality: OnlineQuality.high,
+            ),
+            preload: LxPreloadBudget(),
+          ),
+          throwsA(isA<FixtureMediaException>()),
+        );
+        expect(wire.readers.single.offset, lessThan(limit));
+        expect(wire.readers.single.closed, isTrue);
+        final download = EncodedFixtureTransport(wire.bytes);
+        await expectLater(
+          downloadLxAudio(
+            download,
+            PcmCancellation(),
+            (_) async => fail('unexpected write'),
+            (_) => fail('unexpected total'),
+            check: LxAudioCheck(ms, downloadQuality: OnlineQuality.high),
+          ),
+          throwsA(isA<FixtureMediaException>()),
+        );
+        expect(download.readers.single.offset, lessThan(limit));
+        expect(download.readers.single.closed, isTrue);
+      }
     },
   );
   test('short VBR after the initial CBR prefix is counted and never accepted as a 30-second song', () async {
