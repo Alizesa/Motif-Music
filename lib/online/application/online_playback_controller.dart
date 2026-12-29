@@ -920,18 +920,15 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
   }
 
-  int append(List<QqTrack> tracks) {
+  int append(List<QqTrack> tracks, {bool allowLargeCatalog = false}) {
     if (_closed || tracks.isEmpty) return 0;
-    final count = tracks.length.clamp(0, queue.maxTracks);
-    final bounded = tracks.take(count).toList();
-    final int added;
-    if (queue.tracks.isEmpty) {
-      queue.replace(bounded);
-      added = queue.tracks.length;
-    } else {
-      added = queue.append(bounded);
+    final added = queue.append(tracks, allowLargeCatalog: allowLargeCatalog);
+    if (added > 0) {
+      // Explicitly adding a fixed collection turns a radio queue into a fixed
+      // queue too; future radio batches must not inherit its larger budget.
+      if (allowLargeCatalog) continuation.stop();
+      _rememberQueue();
     }
-    if (added > 0) _rememberQueue();
     _notify();
     return added;
   }

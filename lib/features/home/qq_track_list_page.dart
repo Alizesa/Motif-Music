@@ -158,7 +158,9 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       widget.playback.playQueue(
         _tracks,
         startIndex: index,
-        allowLargeCatalog: widget.kind == QqTrackListKind.liked,
+        allowLargeCatalog:
+            widget.kind == QqTrackListKind.liked ||
+            widget.kind == QqTrackListKind.playlist,
         nextRecommendationBatch: widget.kind == QqTrackListKind.radio
             ? (seen, owner) => api.radioBatch(
                 session: session,
@@ -307,7 +309,10 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         onPressed: _loading || _tracks.isEmpty
             ? null
             : () {
-                final count = widget.playback.append(_tracks);
+                final count = widget.playback.append(
+                  _tracks,
+                  allowLargeCatalog: true,
+                );
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text('已加入 $count 首')));
               },

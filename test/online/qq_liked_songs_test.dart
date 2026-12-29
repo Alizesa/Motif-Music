@@ -101,7 +101,7 @@ void main() {
     http.reply = (r) async => accountModuleResponse(r, {
       'songlist': [
         for (var i = 0; i < (params(r)['song_begin'] == 0 ? 100 : 1); i++)
-          songJson(mid: 's${params(r)['song_begin']}_$i'),
+          songJson(mid: 's${params(r)['song_begin']}x$i'),
       ],
     });
     expect(await liked(), hasLength(101));

@@ -162,6 +162,88 @@ void main() {
     expect(qq.calls, hasLength(1));
   });
 
+  test(
+    'appending a fixed catalog fills an empty queue without resolving songs',
+    () {
+      final tracks = List.generate(240, playbackTrack);
+      expect(playback.append(tracks, allowLargeCatalog: true), 240);
+      expect(playback.queue.tracks, tracks);
+      expect(playback.queue.maxTracks, RecommendationQueue.catalogMaxTracks);
+      expect(playback.append(tracks, allowLargeCatalog: true), 0);
+      expect(playback.currentTrack, isNull);
+      expect(engine.openCount, 0);
+      expect(qq.calls, isEmpty);
+    },
+  );
+
+  test('fixed catalog append preserves playback and counts unique songs before limiting', () async {
+    final original = List.generate(3, playbackTrack);
+    await playback.playQueue(original, startIndex: 1);
+    final incoming = List.generate(240, (i) => playbackTrack(i + 3));
+    expect(
+      playback.append([
+        ...List.filled(240, original.first),
+        ...incoming,
+      ], allowLargeCatalog: true),
+      240,
+    );
+    expect(playback.queue.tracks, [...original, ...incoming]);
+    expect(playback.queue.currentIndex, 1);
+    expect(playback.currentTrack, original[1]);
+    expect(engine.openCount, 1);
+    expect(qq.calls, hasLength(1));
+  });
+
+  test('fixed catalog append caps the combined queue at 10000', () async {
+    final original = List.generate(20, playbackTrack);
+    await playback.playQueue(original);
+    expect(
+      playback.append(
+        List.generate(10001, (i) => playbackTrack(i + 20)),
+        allowLargeCatalog: true,
+      ),
+      9980,
+    );
+    expect(playback.queue.tracks, hasLength(10000));
+    expect(playback.queue.tracks.first, original.first);
+    expect(playback.queue.tracks.last.mid, 'songMid9999');
+    expect(playback.append([playbackTrack(20000)]), 0);
+    expect(playback.currentTrack, original.first);
+    expect(engine.openCount, 1);
+  });
+
+  test('fixed append cancels radio continuation and a new radio restores its budget', () async {
+    final original = List.generate(20, playbackTrack);
+    final batch = Completer<List<QqTrack>>();
+    await playback.playQueue(
+      original,
+      startIndex: 14,
+      nextRecommendationBatch: (_, _) => batch.future,
+    );
+    final loading = playback.continuation.check();
+    await Future<void>.delayed(Duration.zero);
+    expect(playback.continuation.isLoading, isTrue);
+    expect(
+      playback.append(
+        List.generate(240, (i) => playbackTrack(i + 20)),
+        allowLargeCatalog: true,
+      ),
+      240,
+    );
+    batch.complete([playbackTrack(20000)]);
+    await loading;
+    expect(playback.continuation.isActive, isFalse);
+    expect(playback.queue.tracks, hasLength(260));
+    expect(playback.queue.tracks.first, original.first);
+    expect(playback.currentTrack, original[14]);
+    await playback.playQueue(
+      original,
+      nextRecommendationBatch: (_, _) async => [],
+    );
+    expect(playback.queue.maxTracks, RecommendationQueue.defaultMaxTracks);
+    expect(playback.continuation.isActive, isTrue);
+  });
+
   test('old engine error while resolving does not poison successful playback or EOF', () async {
     await playback.playQueue([playbackTrack(1)]);
     final lookup = Completer<LocalPlaybackResolution>();

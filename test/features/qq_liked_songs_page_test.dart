@@ -31,7 +31,7 @@ void main() {
   late OnlinePlaybackController playback;
   final downloaded = <QqTrack>[];
 
-  setUp(() async {
+  Future<void> initialize() async {
     sessions = await signedSession(MemoryQqVault());
     http = FakeQqAccountTransport();
     api = QqAccountApi(
@@ -61,15 +61,25 @@ void main() {
       confirmLocal: (_, _) async => null,
     );
     downloaded.clear();
-  });
-  tearDown(() async {
-    playback.dispose();
-    sources.close();
-    settings.dispose();
-    api.close();
-    await sessions.close();
-    await engine.dispose();
-  });
+  }
+
+  void testPage(String description, Future<void> Function(WidgetTester) body) {
+    testWidgets(description, (t) async {
+      // Setup, playback/vault futures and cleanup must share the fake clock.
+      await initialize();
+      try {
+        await body(t);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        playback.dispose();
+        sources.close();
+        settings.dispose();
+        api.close();
+        await sessions.close();
+        await engine.dispose();
+      }
+    });
+  }
 
   int offset(QqAccountRequest r) =>
       ((r.jsonBody!['playlist'] as Map)['param'] as Map)['song_begin'] as int;
@@ -100,7 +110,6 @@ void main() {
         ),
       ),
     );
-    addTearDown(() async => t.pumpWidget(const SizedBox.shrink()));
     await t.tap(find.text('打开我喜欢'));
     if (settle) {
       await t.pumpAndSettle();
@@ -110,7 +119,7 @@ void main() {
     }
   }
 
-  testWidgets(
+  testPage(
     'likes reuse the cover detail and song menu, and Play All queues more than 200 songs',
     (t) async {
       http.reply = (r) async {
@@ -165,7 +174,34 @@ void main() {
     },
   );
 
-  testWidgets(
+  for (final playing in [false, true]) {
+    testPage(
+      'adding 205 likes to an ${playing ? 'existing' : 'empty'} queue preserves every song',
+      (t) async {
+        if (playing) await playback.playQueue([playbackTrack(1)]);
+        http.reply = (r) async {
+          final begin = offset(r);
+          return accountModuleResponse(r, {
+            'total_song_num': 205,
+            'songlist': [
+              for (var i = begin; i < (begin + 100).clamp(0, 205); i++)
+                songJson(mid: 'liked$i'),
+            ],
+          });
+        };
+        await open(t);
+        await t.tap(find.text('加入队列'));
+        await t.pumpAndSettle();
+        expect(playback.queue.tracks, hasLength(playing ? 206 : 205));
+        expect(playback.queue.tracks.last.mid, 'liked204');
+        expect(playback.currentTrack?.mid, playing ? 'songMid1' : isNull);
+        expect(engine.openCount, playing ? 1 : 0);
+        expect(find.text('已加入 205 首'), findsOneWidget);
+      },
+    );
+  }
+
+  testPage(
     'an empty likes list explains how to add songs and disables playback',
     (t) async {
       http.reply = (r) async =>
@@ -181,7 +217,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  testPage(
     'page two failure hides the partial collection; only a manual retry starts a new read',
     (t) async {
       http.reply = (r) async => accountModuleResponse(r, {
@@ -201,22 +237,21 @@ void main() {
     },
   );
 
-  testWidgets(
-    'an expired session explains re-login and offers a return to My',
-    (t) async {
-      http.reply = (r) async => accountModuleResponse(r, {}, code: 1000);
-      await open(t);
-      expect(find.text('QQ 音乐登录已失效，请返回「我的」重新登录。'), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-      await t.tap(find.text('返回「我的」'));
-      await t.pumpAndSettle();
-      expect(find.text('打开我喜欢'), findsOneWidget);
-      expect(http.requests, hasLength(1));
-    },
-  );
+  testPage('an expired session explains re-login and offers a return to My', (
+    t,
+  ) async {
+    http.reply = (r) async => accountModuleResponse(r, {}, code: 1000);
+    await open(t);
+    expect(find.text('QQ 音乐登录已失效，请返回「我的」重新登录。'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+    await t.tap(find.text('返回「我的」'));
+    await t.pumpAndSettle();
+    expect(find.text('打开我喜欢'), findsOneWidget);
+    expect(http.requests, hasLength(1));
+  });
 
   for (final logout in [false, true]) {
-    testWidgets(
+    testPage(
       '${logout ? 'logout' : 'leaving the page'} cancels page two and discards late likes',
       (t) async {
         final pending = Completer<QqAccountResponse>();

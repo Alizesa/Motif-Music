@@ -123,13 +123,17 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
         ? const <Widget>[]
         : <Widget>[
             FilledButton.tonalIcon(
-              onPressed: () => widget.playback.playQueue(tracks),
+              onPressed: () =>
+                  widget.playback.playQueue(tracks, allowLargeCatalog: true),
               icon: const Icon(Icons.play_arrow_rounded),
               label: const Text('播放本页'),
             ),
             TextButton(
               onPressed: () {
-                final added = widget.playback.append(tracks);
+                final added = widget.playback.append(
+                  tracks,
+                  allowLargeCatalog: true,
+                );
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text('已加入 $added 首')));
               },
@@ -198,8 +202,11 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  onTap: () =>
-                      widget.playback.playQueue(tracks, startIndex: index),
+                  onTap: () => widget.playback.playQueue(
+                    tracks,
+                    startIndex: index,
+                    allowLargeCatalog: true,
+                  ),
                   trailing: widget.onDownload == null
                       ? null
                       : TrackActionMenu(

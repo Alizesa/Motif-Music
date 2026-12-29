@@ -77,14 +77,17 @@ class RecommendationQueue {
     _index = index;
   }
 
-  int append(List<QqTrack> incoming) {
+  int append(List<QqTrack> incoming, {bool allowLargeCatalog = false}) {
+    final limit = allowLargeCatalog ? catalogMaxTracks : maxTracks;
     final unique = <String, QqTrack>{};
     for (final track in incoming) {
       if (!_seen.containsKey(track.identity)) {
         unique.putIfAbsent(track.identity, () => track);
+        if (unique.length == limit) break;
       }
     }
     if (unique.isEmpty) return 0;
+    if (allowLargeCatalog) _largeCatalog = true;
     final overflow = _tracks.length + unique.length - maxTracks;
     final pin = _pin;
     final pinnedIndex = pin == null
