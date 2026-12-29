@@ -513,9 +513,8 @@ final class _Mp3Frame {
   }
 }
 
-/// Inspect consecutive frames of the same representation. Xing/Info or VBRI
-/// supplies the sample count for VBR. Without it, count bounded whole media
-/// or corroborate CBR with same-representation middle and terminal frames.
+/// Use Xing/Info or VBRI frame counts for timing. Without a count, inspect
+/// bounded whole media or corroborate CBR with middle and terminal frames.
 Future<Uint8List> _checkMp3(
   LxAudioCheck check,
   _Probe probe,
@@ -527,6 +526,11 @@ Future<Uint8List> _checkMp3(
   String? validator, {
   required bool foreground,
 }) async {
+  final qqPlayback =
+      foreground &&
+      check.expectedCodec == 'mp3' &&
+      check.playbackQuality != null &&
+      check.downloadQuality == null;
   final data = ByteData.sublistView(prefix, 0, first.size);
   final mono = prefix[3] >> 6 == 3;
   final side = first.version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
@@ -555,8 +559,11 @@ Future<Uint8List> _checkMp3(
       field += 4;
     }
     if (flags & 2 != 0) {
-      if (field + 4 > data.lengthInBytes) invalid(Mp3TimingIssue.headerFields);
-      declaredBytes = data.getUint32(field);
+      if (field + 4 <= data.lengthInBytes) {
+        declaredBytes = data.getUint32(field);
+      } else if (!qqPlayback) {
+        invalid(Mp3TimingIssue.headerFields);
+      }
     }
     break;
   }
@@ -569,48 +576,22 @@ Future<Uint8List> _checkMp3(
   probe.inspection
     ?..declaredFrames = frames
     ..declaredBytes = declaredBytes;
-  final unsetSize = declaredBytes == 0;
   if (frames == 0) frames = null;
-  if (declaredBytes == 0) declaredBytes = null;
   if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
+  // QQ can retag or trim a stream without updating its optional byte count.
+  // Like LX's MP3 probe, use four matching frame headers and the sample clock
+  // for foreground playback. Only the HTTP response bounds reads and seeks.
+  final sizeHint = qqPlayback ? null : declaredBytes;
   final id3Bytes = probe.offset - prefix.length;
-  final total = audioBytes + id3Bytes;
-  final checkedPlayback =
-      foreground &&
-      check.expectedCodec == 'mp3' &&
-      check.playbackQuality != null &&
-      check.downloadQuality == null;
-  final canCount = checkedPlayback && total <= lxMaximumAudioMetadata;
-  final includesId3 = id3Bytes > 0 && declaredBytes == total;
-  var excess = 0;
-  int? requiredEnd;
-  if (declaredBytes != null && declaredBytes > audioBytes && !includesId3) {
-    if (declaredBytes > total) {
-      // A stale Info size can exceed the entire response. Compare against
-      // actual MPEG bytes (never credit ID3) and corroborate the count below.
-      excess = declaredBytes - audioBytes;
-      if (!checkedPlayback ||
-          tag != Mp3TimingHeader.info ||
-          frames == null ||
-          excess >= next.baseSize) {
-        invalid(Mp3TimingIssue.byteCount);
-      }
-    } else {
-      // A count including ID3 may predate an appended ID3v1/APE tag. Even a
-      // footer-only APE tag needs 32 bytes. Prove the exact end by scanning.
-      if (!canCount ||
-          declaredBytes > total - 32 ||
-          declaredBytes < id3Bytes + prefix.length) {
-        invalid(Mp3TimingIssue.byteCount);
-      }
-      requiredEnd = declaredBytes - id3Bytes;
-    }
+  final includesId3 = id3Bytes > 0 && sizeHint == audioBytes + id3Bytes;
+  if (sizeHint != null && sizeHint > audioBytes && !includesId3) {
+    invalid(Mp3TimingIssue.byteCount);
   }
   final parts = BytesBuilder()..add(prefix);
   // The Info/Xing carrier can use a different bitrate from the audio frames.
   final audioFrame = tag == null ? first : next;
   var constant = audioFrame.kbps == next.kbps;
-  const sampleFrames = 8;
+  final sampleFrames = qqPlayback && frames != null ? 4 : 8;
   var sampled = 2;
   while (sampled < sampleFrames && parts.length + next.size <= audioBytes) {
     final bytes = await probe.read(next.size);
@@ -629,31 +610,16 @@ Future<Uint8List> _checkMp3(
   if (sampled < 4 || parts.length + next.size - 4 > audioBytes) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
-  final checkCount = includesId3 || (unsetSize && frames != null);
-  final fitsCount =
-      constant &&
-      frames != null &&
-      _fitsCbrCount(audioBytes - first.size, frames, audioFrame, excess);
-  if (excess > 0 && (sampled < sampleFrames || !fitsCount)) {
+  final checkCount = includesId3 || (sizeHint == 0 && frames != null);
+  if (checkCount &&
+      (!constant ||
+          frames == null ||
+          !_fitsCbrCount(audioBytes - first.size, frames, audioFrame))) {
     invalid(Mp3TimingIssue.countSizeMismatch);
   }
-  // Without a validated range, only the original response can prove the end.
-  if (requiredEnd != null ||
-      (checkCount && !fitsCount) ||
-      (excess > 0 && validator == null)) {
-    if (!canCount) invalid(Mp3TimingIssue.countSizeMismatch);
-    return _countMp3(
-      check,
-      probe,
-      parts.takeBytes(),
-      audioBytes,
-      first,
-      first.size,
-      declaredFrames: frames,
-      requiredEnd: requiredEnd,
-    );
-  }
-  var payload = math.min(audioBytes, declaredBytes ?? audioBytes);
+  final payload = sizeHint == null || sizeHint == 0 || includesId3
+      ? audioBytes
+      : sizeHint;
   if (payload < parts.length + next.size - 4) {
     invalid(Mp3TimingIssue.payloadBounds);
   }
@@ -672,37 +638,6 @@ Future<Uint8List> _checkMp3(
       constant,
     );
   }
-  if (excess > 0) {
-    // Padding can hide a partial last frame in the byte count. Require a
-    // matching frame chain ending exactly before any recognized trailer.
-    final tail = await _readValidatedTail(
-      transport,
-      total,
-      math.min(_mp3SampleBytes, audioBytes - first.size),
-      validator!,
-      probe.cancellation,
-    );
-    if (tail == null) invalid(Mp3TimingIssue.payloadBounds);
-    final end = await _bufferedMpegEnd(tail);
-    if (!_hasCbrChain(
-      Uint8List.sublistView(tail, 0, end),
-      audioFrame,
-      terminal: true,
-    )) {
-      invalid(Mp3TimingIssue.payloadBounds);
-    }
-    final trailer = tail.length - end;
-    payload -= trailer;
-    if (trailer > 0 &&
-        !_fitsCbrCount(
-          payload - first.size,
-          frames,
-          audioFrame,
-          excess + trailer,
-        )) {
-      invalid(Mp3TimingIssue.countSizeMismatch);
-    }
-  }
   final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
   final bps = payload * 8000 / ms;
   if (bps < (first.version == 3 ? 32000 : 8000) * .98) {
@@ -713,12 +648,10 @@ Future<Uint8List> _checkMp3(
   return parts.takeBytes();
 }
 
-bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame, int excess) {
+bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
   final base = frame.baseSize;
-  // Both sizes must fit the same count with at most one padding byte per
-  // frame. Encoders may include or exclude the timing header in that count.
-  bool fits(int count) =>
-      bytes >= count * base && bytes + excess <= count * (base + 1);
+  // Encoders may include or exclude the timing header in the frame count.
+  bool fits(int count) => bytes >= count * base && bytes <= count * (base + 1);
   return fits(frames) || fits(frames - 1);
 }
 

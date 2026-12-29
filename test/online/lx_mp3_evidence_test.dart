@@ -81,9 +81,72 @@ void main() {
     expectedCodec: 'mp3',
     playbackQuality: OnlineQuality.high,
   );
+  test(
+    'a 365-byte Info overstatement needs neither a tail GET nor a full read',
+    () async {
+      // Simulate clock-based padding, a separate Info frame and a CDN body
+      // ending inside the final frame. An artificially aligned tail hides this.
+      const id3 = 101, carrier = 1044, frames = 12090, length = 12633495;
+      final audio = _frames(frames, (_) => 320);
+      final bytes = Uint8List(length)
+        ..setAll(0, [73, 68, 51, 4, 0, 0, 0, 0, 0, id3 - 10])
+        ..setAll(id3, [255, 251, 224, 0])
+        ..setAll(id3 + 36, 'Info'.codeUnits)
+        ..setRange(id3 + carrier, length, audio);
+      ByteData.sublistView(bytes)
+        ..setUint32(id3 + 40, 3)
+        ..setUint32(id3 + 44, frames)
+        ..setUint32(id3 + 48, carrier + audio.length);
+      for (final tag in ['"same-file"', null]) {
+        final wire = EncodedFixtureTransport(bytes)..tag = tag;
+        final info = LxMediaInspection();
+        final input = await openLxAudio(
+          wire,
+          PcmCancellation(),
+          keepCountedMp3: true,
+          check: LxAudioCheck(
+            315000,
+            expectedCodec: 'mp3',
+            playbackQuality: OnlineQuality.high,
+            inspection: info,
+          ),
+        ) as ControlledEncodedInput;
+        expect(info.declaredBytes, 12633860);
+        expect(info.contentLength, bytes.length);
+        expect(info.timingMethod, Mp3TimingMethod.header);
+        expect(info.measuredMs, 315820);
+        expect(info.audioOffset, id3);
+        expect(info.probeBytes, id3 + carrier + 1044 + 1045 + 4);
+        expect(input.size, bytes.length - id3);
+        expect(input.seekable, tag != null);
+        expect(wire.opens, [(0, null)]);
+        expect(wire.readers.single.offset, info.probeBytes);
+        input.close();
+        expect(wire.readers.single.closed, isTrue);
+      }
+    },
+  );
+  test(
+    'without a frame count a stale size still requires independent timing',
+    () async {
+      final bytes = _timedMp3(frames: 0, delta: 129);
+      final wire = EncodedFixtureTransport(bytes);
+      (await openLxAudio(wire, PcmCancellation(), check: high)).close();
+      expect(wire.readers.single.offset, bytes.length);
+      bytes[_leading + 20 * 144000 * 320 ~/ 44100] = 0;
+      await expectLater(
+        openLxAudio(
+          EncodedFixtureTransport(bytes),
+          PcmCancellation(),
+          check: high,
+        ),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    },
+  );
   for (final vbr in [false, true]) {
     test(
-      'foreground verifies both metadata boundaries and every frame (VBR=$vbr)',
+      'foreground replays the measured prefix without counting trailers (VBR=$vbr)',
       () async {
         final bytes = _timedMp3(vbr: vbr);
         final wire = EncodedFixtureTransport(bytes);
@@ -99,45 +162,31 @@ void main() {
             inspection: info,
           ),
         ) as ControlledEncodedInput;
-        expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+        expect(info.timingMethod, Mp3TimingMethod.header);
         expect(info.measuredMs, (461 * 1152 * 1000 / 44100).round());
-        expect(info.probeBytes, bytes.length);
-        expect(wire.readers.single.closed, isTrue);
-        final reader = await input.openAt(2000, PcmCancellation());
+        expect(info.probeBytes, lessThan(4096));
+        final reader = await input.openAt(0, PcmCancellation());
+        final prefix = await reader.read(4096);
+        expect(prefix, bytes.sublist(_leading, info.probeBytes));
         expect(
           await reader.read(32),
-          bytes.sublist(_leading + 2000, _leading + 2032),
+          bytes.sublist(info.probeBytes, info.probeBytes + 32),
         );
         reader.close();
         input.close();
         expect(wire.opens, [(0, null)]);
+        expect(wire.readers.single.closed, isTrue);
       },
     );
   }
-  test('recount rejects unexplained sizes, missing tags, damaged frames and short audio', () async {
-    final missing = _timedMp3();
-    missing[missing.length - 128] = 0;
-    for (final bad in [
-      missing,
-      _timedMp3(delta: 1),
-      _timedMp3(delta: 129),
-      _timedMp3(frames: 463),
-      _timedMp3()..[_leading + 20 * 144000 * 320 ~/ 44100] = 0,
-    ]) {
-      final wire = EncodedFixtureTransport(bad);
-      await expectLater(
-        openLxAudio(wire, PcmCancellation(), check: high),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(wire.readers.single.closed, isTrue);
-    }
+  test('foreground still checks duration and the actual tier with an oversized Info tag', () async {
     for (final (ms, quality, issue) in [
       (30000, OnlineQuality.high, LxAudioCheckIssue.wrongDuration),
       (12000, OnlineQuality.standard, LxAudioCheckIssue.wrongQuality),
     ]) {
       await expectLater(
         openLxAudio(
-          EncodedFixtureTransport(_timedMp3()),
+          EncodedFixtureTransport(_timedMp3(delta: 129)),
           PcmCancellation(),
           check: LxAudioCheck(
             ms,
@@ -286,7 +335,7 @@ void main() {
     input.close();
     await expectLater(r.read(32), throwsA(isA<PcmCancelled>()));
   });
-  test('a stale Info size needs a matching tail up to the ID3v1 tag', () async {
+  test('stale Info size does not force a tail probe, but seeks still need the same validator', () async {
     final audio = _frames(2000, (_) => 320);
     final bytes = Uint8List(audio.length + 128)
       ..setAll(0, audio)
@@ -301,13 +350,18 @@ void main() {
       expectedCodec: 'mp3',
       playbackQuality: OnlineQuality.high,
     );
-    final good = EncodedFixtureTransport(bytes);
-    (await openLxAudio(good, PcmCancellation(), check: check)).close();
     final changed = EncodedFixtureTransport(bytes);
+    final input = await openLxAudio(
+      _Changed(changed),
+      PcmCancellation(),
+      check: check,
+    ) as ControlledEncodedInput;
+    expect(changed.opens, [(0, null)]);
     await expectLater(
-      openLxAudio(_Changed(changed), PcmCancellation(), check: check),
+      input.openAt(input.size - 8192, PcmCancellation()),
       throwsA(isA<FixtureMediaException>()),
     );
+    input.close();
     expect(changed.opens, hasLength(2));
     expect(changed.readers.every((reader) => reader.closed), isTrue);
   });

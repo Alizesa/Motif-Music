@@ -13,198 +13,144 @@ import 'package:motif/online/lx/lx_preload_budget.dart';
 
 import '../support/lx_encoded_fixture.dart';
 
-// Self-generated silent MPEG-1 Layer III frames. Reproduce the observed size
-// and early probe boundary without using the user's song or any signed URL.
+// Self-generated silent MPEG-1 Layer III frames.
 const _id3 = 91, _bytes = 9042459, _count = 8654;
 Uint8List _taggedCbr({
   String marker = 'Info',
-  int id3 = _id3,
-  int bytes = _bytes,
-  int count = _count,
   int? declaredBytes,
   int? frames,
 }) {
-  final data = Uint8List(bytes), view = ByteData.sublistView(data);
-  data.setAll(0, [73, 68, 51, 4, 0, 0, 0, 0, 0, id3 - 10]);
-  var pos = id3;
-  final padded = bytes - id3 - count * 1044;
-  for (var i = 0; i < count; i++) {
-    final pad = i >= count - padded ? 1 : 0;
+  final data = Uint8List(_bytes), view = ByteData.sublistView(data);
+  data.setAll(0, [73, 68, 51, 4, 0, 0, 0, 0, 0, _id3 - 10]);
+  var pos = _id3;
+  const padded = _bytes - _id3 - _count * 1044;
+  for (var i = 0; i < _count; i++) {
+    final pad = i >= _count - padded ? 1 : 0;
     data.setAll(pos, [255, 251, 224 + 2 * pad, 0]);
     pos += 1044 + pad;
   }
-  expect(pos, bytes);
-  data.setAll(id3 + 36, marker.codeUnits);
+  expect(pos, _bytes);
+  data.setAll(_id3 + 36, marker.codeUnits);
   if (marker == 'VBRI') {
-    view.setUint32(id3 + 46, declaredBytes ?? bytes);
-    view.setUint32(id3 + 50, frames ?? count);
+    view.setUint32(_id3 + 46, declaredBytes ?? _bytes);
+    view.setUint32(_id3 + 50, frames ?? _count);
   } else {
-    view.setUint32(id3 + 40, 3);
-    view.setUint32(id3 + 44, frames ?? count);
-    view.setUint32(id3 + 48, declaredBytes ?? bytes);
+    view.setUint32(_id3 + 40, 3);
+    view.setUint32(_id3 + 44, frames ?? _count);
+    view.setUint32(_id3 + 48, declaredBytes ?? _bytes);
   }
   return data;
 }
 
 void main() {
-  test(
-    'foreground checks the last frames before accepting a 365-byte Info excess',
-    () async {
-      final bytes = _taggedCbr(
-        id3: 101,
-        bytes: 12633495,
-        count: 12090,
-        declaredBytes: 12633860,
-      );
-      final wire = EncodedFixtureTransport(bytes);
-      final info = LxMediaInspection();
-      final input = await openLxAudio(
-        wire,
-        PcmCancellation(),
-        check: LxAudioCheck(
-          315000,
-          expectedCodec: 'mp3',
-          playbackQuality: OnlineQuality.high,
-          inspection: info,
-        ),
-      ) as ControlledEncodedInput;
-      expect(info.timingMethod, Mp3TimingMethod.header);
-      expect(info.timingIssue, isNull);
-      expect(info.measuredMs, 315820);
-      expect(info.audioOffset, 101);
-      expect(info.probeBytes, lessThan(8192));
-      expect(input.size, bytes.length - 101);
-      expect(wire.opens, [(0, null), (bytes.length - 8192, wire.tag)]);
-      expect(wire.readers.first.offset, info.probeBytes);
-      expect(wire.readers.last.closed, isTrue);
-      input.close();
-      expect(wire.readers.first.closed, isTrue);
-
-      for (final (ms, quality, issue) in [
-        (360000, OnlineQuality.high, LxAudioCheckIssue.wrongDuration),
-        (315000, OnlineQuality.standard, LxAudioCheckIssue.wrongQuality),
-      ]) {
-        await expectLater(
-          openLxAudio(
-            EncodedFixtureTransport(bytes),
+  const high = LxAudioCheck(
+    226000,
+    expectedCodec: 'mp3',
+    playbackQuality: OnlineQuality.high,
+  );
+  for (final marker in ['Info', 'Xing', 'VBRI']) {
+    test(
+      'foreground uses $marker frames even with stale byte counts',
+      () async {
+        final bytes = _taggedCbr(marker: marker);
+        for (final count in [1, 0, _bytes + 200, _bytes + 5000]) {
+          ByteData.sublistView(bytes)
+              .setUint32(_id3 + (marker == 'VBRI' ? 46 : 48), count);
+          final wire = EncodedFixtureTransport(bytes);
+          final info = LxMediaInspection();
+          final input = await openLxAudio(
+            wire,
             PcmCancellation(),
             check: LxAudioCheck(
-              ms,
+              226000,
               expectedCodec: 'mp3',
-              playbackQuality: quality,
+              playbackQuality: OnlineQuality.high,
+              inspection: info,
             ),
-          ),
-          throwsA(
-            isA<LxAudioCheckFailure>().having((e) => e.issue, 'issue', issue),
-          ),
-        );
-      }
-    },
-  );
-  test(
-    'a 500-byte cut still fits the CBR count but splits the last frame',
-    () async {
-      final bytes = _taggedCbr();
-      final cut = Uint8List.sublistView(bytes, 0, bytes.length - 500);
-      final wire = EncodedFixtureTransport(cut);
-      final info = LxMediaInspection();
-      await expectLater(
-        openLxAudio(
-          wire,
-          PcmCancellation(),
-          check: LxAudioCheck(
-            226000,
-            expectedCodec: 'mp3',
-            playbackQuality: OnlineQuality.high,
-            inspection: info,
-          ),
-        ),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(info.timingIssue, Mp3TimingIssue.payloadBounds);
-      expect(wire.opens, [(0, null), (cut.length - 8192, wire.tag)]);
-      expect(wire.readers.every((reader) => reader.closed), isTrue);
-    },
-  );
-  test(
-    'an Info excess without a validator requires a full frame scan',
-    () async {
-      const check = LxAudioCheck(
-        226000,
-        expectedCodec: 'mp3',
-        playbackQuality: OnlineQuality.high,
-      );
-      final bytes = _taggedCbr(declaredBytes: _bytes + 200);
-      final wire = EncodedFixtureTransport(bytes)..tag = null;
-      (await openLxAudio(wire, PcmCancellation(), check: check)).close();
-      expect(wire.readers.single.offset, bytes.length);
-      final cut = EncodedFixtureTransport(
-        Uint8List.sublistView(bytes, 0, _bytes - 500),
-      )..tag = null;
-      await expectLater(
-        openLxAudio(cut, PcmCancellation(), check: check),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(cut.readers.single.closed, isTrue);
-    },
-  );
-  test(
-    'Info excess requires a consistent CBR count and foreground playback',
-    () async {
-      const check = LxAudioCheck(
-        226000,
-        expectedCodec: 'mp3',
-        playbackQuality: OnlineQuality.high,
-      );
-      final bytes = _taggedCbr(declaredBytes: _bytes + 200);
-      (await openLxAudio(
-        EncodedFixtureTransport(bytes),
+          ) as ControlledEncodedInput;
+          expect(info.declaredBytes, count);
+          expect(info.timingMethod, Mp3TimingMethod.header);
+          expect(info.timingIssue, isNull);
+          expect(input.size, _bytes - _id3);
+          expect(wire.opens, [(0, null)]);
+          expect(wire.readers.single.offset, _id3 + 3 * 1044 + 4);
+          input.close();
+          expect(wire.readers.single.closed, isTrue);
+        }
+      },
+    );
+  }
+  test('a split final frame can play but remains ineligible for download and preload', () async {
+    final bytes = _taggedCbr();
+    final cut = Uint8List.sublistView(bytes, 0, bytes.length - 500);
+    final wire = EncodedFixtureTransport(cut);
+    final input = await openLxAudio(
+      wire,
+      PcmCancellation(),
+      check: high,
+    ) as ControlledEncodedInput;
+    expect(input.size, cut.length - _id3);
+    expect(wire.opens, [(0, null)]);
+    input.close();
+    final warm = EncodedFixtureTransport(cut);
+    await expectLater(
+      openLxAudio(
+        warm,
         PcmCancellation(),
-        check: check,
-      )).close();
-      final warm = EncodedFixtureTransport(bytes);
-      await expectLater(
-        openLxAudio(
-          warm,
-          PcmCancellation(),
-          check: check,
-          preload: LxPreloadBudget(),
-        ),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(warm.readers.single.offset, 1139);
-      final download = EncodedFixtureTransport(bytes);
-      await expectLater(
-        downloadLxAudio(
-          download,
-          PcmCancellation(),
-          (_) async => fail('unexpected write'),
-          (_) => fail('unexpected total'),
-          check: const LxAudioCheck(
-            226000,
-            expectedCodec: 'mp3',
-            downloadQuality: OnlineQuality.high,
-          ),
-        ),
-        throwsA(isA<FixtureMediaException>()),
-      );
-      expect(download.readers.single.offset, 1139);
+        check: high,
+        preload: LxPreloadBudget(),
+      ),
+      throwsA(isA<FixtureMediaException>()),
+    );
+    expect(warm.readers.single.offset, 1139);
+    expect(warm.readers.single.closed, isTrue);
+    final download = EncodedFixtureTransport(cut);
+    await expectLater(
+      downloadLxAudio(
+        download,
+        PcmCancellation(),
+        (_) async => fail('unexpected write'),
+        (_) => fail('unexpected total'),
+        check: const LxAudioCheck(226000, downloadQuality: OnlineQuality.high),
+      ),
+      throwsA(isA<FixtureMediaException>()),
+    );
+    expect(download.readers.single.offset, 1139);
+    expect(download.readers.single.closed, isTrue);
+  });
+  test(
+    'a stale byte count cannot replace a valid MPEG prefix or duration',
+    () async {
       for (final bad in [
-        _taggedCbr(declaredBytes: _bytes - _id3 + 1044),
-        _taggedCbr(declaredBytes: _bytes + 200, frames: 0),
-        _taggedCbr(declaredBytes: _bytes + 200, frames: _count + 20),
-        _taggedCbr(declaredBytes: _bytes + 200, marker: 'Xing'),
-        _taggedCbr(declaredBytes: _bytes + 200)..[_id3 + 7 * 1044 + 2] = 144,
+        _taggedCbr(declaredBytes: _bytes + 200, frames: 3),
+        _taggedCbr(declaredBytes: _bytes + 200)..[_id3 + 3 * 1044] = 0,
+        _taggedCbr(declaredBytes: _bytes + 200)..[_id3 + 2 * 1044 + 2] = 228,
+        _taggedCbr(declaredBytes: _bytes + 200).sublist(0, _id3 + 4 * 1044),
       ]) {
         await expectLater(
           openLxAudio(
             EncodedFixtureTransport(bad),
             PcmCancellation(),
-            check: check,
+            check: high,
           ),
           throwsA(isA<FixtureMediaException>()),
         );
       }
+      final preview = _taggedCbr(declaredBytes: _bytes + 200, frames: 1000);
+      await expectLater(
+        openLxAudio(
+          EncodedFixtureTransport(preview),
+          PcmCancellation(),
+          check: high,
+        ),
+        throwsA(
+          isA<LxAudioCheckFailure>().having(
+            (e) => e.issue,
+            'issue',
+            LxAudioCheckIssue.wrongDuration,
+          ),
+        ),
+      );
     },
   );
   test('a contradictory byte claim reports the exact timing branch and probe offset without reading more data', () async {

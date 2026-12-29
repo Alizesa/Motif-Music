@@ -215,7 +215,9 @@ void main() {
       'slow $codec frame count bounds only its CDN (cancel=$cancel)',
       (tester) async {
         final wire = EncodedFixtureTransport(
-          codec == 'MP3' ? _taggedMp3() : aacFixture(payloadBytes: 550),
+          codec == 'MP3'
+              ? mp3Fixture(kbps: 320)
+              : aacFixture(payloadBytes: 550),
         );
         withBackup((uri, headers, scope) async {
           final response = await wire.open(0, null, scope);
@@ -483,19 +485,6 @@ void main() {
     expect(prompts, 0);
     expect(opens, isEmpty);
   });
-}
-
-// The Info length includes the leading ID3v2 tag but predates ID3v1.
-Uint8List _taggedMp3() {
-  final audio = mp3Fixture(id3: false, kbps: 320, timing: true);
-  const start = 138;
-  final end = start + audio.length;
-  final bytes = Uint8List(end + 128)
-    ..setAll(0, [73, 68, 51, 3, 0, 0, 0, 0, 1, 0])
-    ..setAll(start, audio)
-    ..setAll(end, 'TAG'.codeUnits);
-  ByteData.sublistView(bytes).setUint32(start + 48, end);
-  return bytes;
 }
 
 final class _SlowRead implements ControlledPcmRead {

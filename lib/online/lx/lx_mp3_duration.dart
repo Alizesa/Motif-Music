@@ -56,11 +56,6 @@ Future<int> _mpegEnd(int size, Future<Uint8List> Function(int, int) at) async {
   throw _unknownMp3;
 }
 
-Future<int> _bufferedMpegEnd(Uint8List bytes) => _mpegEnd(
-  bytes.length,
-  (p, n) async => Uint8List.sublistView(bytes, p, p + n),
-);
-
 /// Verify the entire original response frame by frame. Callers budget the
 /// read before entry. Only recognized trailing tags can follow the last frame.
 Future<Uint8List> _countMp3(
@@ -69,16 +64,13 @@ Future<Uint8List> _countMp3(
   Uint8List prefix,
   int size,
   _Mp3Frame first,
-  int carrier, {
-  int? declaredFrames,
-  int? requiredEnd,
-}) async {
+  int carrier,
+) async {
   final all = await probe.readForFrameCount(prefix, size);
-  final end = await _bufferedMpegEnd(all);
-  if (requiredEnd != null && end != requiredEnd) {
-    probe.inspection?.timingIssue = Mp3TimingIssue.byteCount;
-    throw _formatError;
-  }
+  final end = await _mpegEnd(
+    size,
+    (p, n) async => Uint8List.sublistView(all, p, p + n),
+  );
   var count = 0, pos = carrier;
   while (pos + 4 <= end) {
     final f = _Mp3Frame.parse(Uint8List.sublistView(all, pos, pos + 4));
@@ -91,14 +83,6 @@ Future<Uint8List> _countMp3(
     count++;
   }
   if (count < 3 || pos != end) throw _formatError;
-  // Some encoders count the Info/Xing/VBRI carrier as a frame. Never play a
-  // shorter stream merely because the remaining frames have valid headers.
-  if (declaredFrames != null &&
-      count != declaredFrames &&
-      count + 1 != declaredFrames) {
-    probe.inspection?.timingIssue = Mp3TimingIssue.countSizeMismatch;
-    throw _formatError;
-  }
   final ms = count * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
   probe.inspection?.timingMethod = Mp3TimingMethod.countedFrames;
   check.verify('mp3', ms, bitRate: (end - carrier) * 8000 / ms);
