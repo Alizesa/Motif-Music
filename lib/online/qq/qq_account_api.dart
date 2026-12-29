@@ -782,6 +782,44 @@ class QqAccountApi {
     return List.unmodifiable(tracks.values);
   }
 
+  /// LX's authenticated virtual playlist: dirid 201, never public disstid 201.
+  /// Publish only a complete read so Play All cannot silently queue a prefix.
+  Future<List<QqTrack>> likedSongs({
+    required QqSessionSnapshot session,
+    required PcmCancellation cancellation,
+  }) async {
+    final tracks = <String, QqTrack>{};
+    var offset = 0;
+    while (true) {
+      cancellation.check();
+      _active(session);
+      final page = await _playlistPage(
+        dissId: 0,
+        dirId: 201,
+        offset: offset,
+        size: 100,
+        comm: _Comm.signedApp,
+        session: session,
+        cancellation: cancellation,
+      );
+      cancellation.check();
+      _active(session);
+      final before = tracks.length;
+      for (final track in page.tracks) {
+        tracks.putIfAbsent(track.mid, () => track);
+      }
+      // Reject a stalled/overlapping response instead of looping forever or
+      // presenting a partial list as a successful empty/complete collection.
+      if (page.hasMore &&
+              (page.nextOffset <= offset || tracks.length == before) ||
+          page.nextOffset == offset && (page.total ?? 0) > offset) {
+        throw const OnlineException(OnlineErrorKind.malformedResponse);
+      }
+      if (!page.hasMore) return List.unmodifiable(tracks.values);
+      offset = page.nextOffset;
+    }
+  }
+
   Future<QqHomeFeed> homeFeed({
     QqHomeFeed? previous,
     PcmCancellation? cancellation,
