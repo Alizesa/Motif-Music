@@ -204,8 +204,7 @@ void main() {
   testPage(
     'an empty likes list explains how to add songs and disables playback',
     (t) async {
-      http.reply = (r) async =>
-          accountModuleResponse(r, {'songlist': [], 'total_song_num': 0});
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
       await open(t);
       expect(find.text('还没有喜欢的歌曲，请先在 QQ 音乐中收藏。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);

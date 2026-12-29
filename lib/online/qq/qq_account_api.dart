@@ -782,7 +782,7 @@ class QqAccountApi {
     return List.unmodifiable(tracks.values);
   }
 
-  /// LX's authenticated virtual playlist: dirid 201, never public disstid 201.
+  /// Authenticated virtual playlist: dirid 201, never public disstid 201.
   /// Publish only a complete read so Play All cannot silently queue a prefix.
   Future<List<QqTrack>> likedSongs({
     required QqSessionSnapshot session,
@@ -798,7 +798,9 @@ class QqAccountApi {
         dirId: 201,
         offset: offset,
         size: 100,
-        comm: _Comm.signedApp,
+        // CgiGetDiss needs the same web profile as regular playlists; mobile
+        // comm can return incorrect song types (MusicOne's QqPlaylistPaging).
+        comm: _Comm.playlist,
         session: session,
         cancellation: cancellation,
       );

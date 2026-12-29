@@ -39,20 +39,19 @@ void main() {
       (request.jsonBody!['playlist'] as Map)['param'] as Map;
 
   test(
-    'signed virtual likes use raw row cursors across short and duplicate pages',
+    'web-profile virtual likes keep authentication and raw row cursors',
     () async {
       http.reply = (r) async {
         expect(r.uri.toString(), 'https://u.y.qq.com/cgi-bin/musicu.fcg');
         expect(r.cookie, contains('musickey=fixture-key'));
-        expect(r.userAgent, 'QQMusic 14090008(android 14)');
-        expect(r.origin, 'https://y.qq.com');
+        expect(r.userAgent, 'QQMusic 2005000982(android 14)');
+        expect(r.referer, 'https://y.qq.com/');
+        expect(r.origin, isNull);
         expect(r.jsonBody!['comm'], {
-          'ct': 11,
-          'cv': 14090008,
-          'v': 14090008,
+          'ct': 19,
+          'cv': 0,
           'chid': '10003505',
           'qq': '42',
-          'uin': '42',
           'authst': 'fixture-key',
           'tmeAppID': 'qqmusic',
           'tmeLoginType': 2,
@@ -76,7 +75,13 @@ void main() {
         return accountModuleResponse(r, {
           'total_song_num': 6,
           'songlist': switch (offset) {
-            0 => [songJson(mid: 'a'), {}, songJson(mid: 'a')],
+            0 => [
+              songJson(mid: 'a')
+                ..['type'] = 2
+                ..['album'] = {'name': 'Album', 'pmid': 'album001'},
+              {},
+              songJson(mid: 'a'),
+            ],
             3 => [
               {
                 'Track': {'track_info': songJson(mid: 'b')},
@@ -91,8 +96,12 @@ void main() {
       final tracks = await liked();
       expect(tracks.map((t) => t.mid), ['a', 'b', 'c']);
       expect(tracks.first.artists, ['Artist']);
+      expect(tracks.first.songId, 42);
+      expect(tracks.first.albumMid, 'album001');
       expect(tracks.first.artwork?.scheme, 'https');
       expect(tracks.first.mediaMid, 'media001');
+      expect(tracks.first.songType, 2);
+      expect(tracks.first.durationMs, 180000);
       expect(http.requests.map((r) => params(r)['song_begin']), [0, 3, 5]);
     },
   );
@@ -109,7 +118,7 @@ void main() {
   });
 
   test(
-    'an explicit empty list succeeds; missing or stalled pages fail',
+    'an explicit empty list succeeds; malformed or stalled pages fail',
     () async {
       http.reply = (r) async =>
           accountModuleResponse(r, {'songlist': [], 'total_song_num': 0});
@@ -117,7 +126,9 @@ void main() {
       for (final data in [
         <String, Object?>{},
         {'songlist': 'invalid'},
+        {'songlist': 'invalid', 'total_song_num': 0},
         {'songlist': [], 'total_song_num': 1},
+        {'songlist': [], 'hasmore': 1},
         {
           'songlist': [songJson(mid: 'repeat')],
           'hasmore': true,
@@ -129,6 +140,43 @@ void main() {
         expect(http.requests.length - before, data['hasmore'] == true ? 2 : 1);
       }
       expect(sessions.account?.id, '42');
+    },
+  );
+
+  test('a zero-total first page can omit or null its song list', () async {
+    for (final data in [
+      {'total_song_num': 0},
+      {'songlist': null, 'total_song_num': '0'},
+    ]) {
+      http.reply = (r) async => accountModuleResponse(r, data);
+      final before = http.requests.length;
+      expect(await liked(), isEmpty);
+      expect(http.requests.length - before, 1);
+    }
+  });
+
+  test(
+    'a later missing list cannot masquerade as a zero-total first page',
+    () async {
+      http.reply = (r) async => accountModuleResponse(r, {
+        if (params(r)['song_begin'] == 0) 'songlist': [songJson()],
+        'total_song_num': params(r)['song_begin'] == 0 ? 2 : 0,
+      });
+      await expectLater(liked(), failure(OnlineErrorKind.malformedResponse));
+      expect(http.requests.map((r) => params(r)['song_begin']), [0, 1]);
+    },
+  );
+
+  test(
+    'payload code and subcode failures are rejected before list parsing',
+    () async {
+      for (final field in ['code', 'subcode']) {
+        http.reply = (r) async =>
+            accountModuleResponse(r, {field: -300, 'total_song_num': 0});
+        await expectLater(liked(), failure(OnlineErrorKind.operationRejected));
+        expect(sessions.account?.id, '42');
+      }
+      expect(http.requests, hasLength(2));
     },
   );
 

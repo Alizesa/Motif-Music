@@ -183,30 +183,38 @@ QqPlaylistPage parseQqPlaylistPage(
   required int offset,
   required int size,
 }) {
-  final rows = _array(data['songlist']);
+  final total = qqInt(data['total_song_num']);
+  // QQ can omit songlist after the last like is removed. Only an explicitly
+  // empty first page permits that shape; malformed/later pages still fail.
+  final rows =
+      _array(data['songlist']) ??
+      (offset == 0 && total == 0 && data['songlist'] == null
+          ? const <Object?>[]
+          : null);
   if (rows == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
   final tracks = parseQqTrackList(rows, limit: size);
   final nextOffset = offset + rows.length.clamp(0, size);
-  final total = qqInt(data['total_song_num']);
   final explicit = switch (data['hasmore']) {
     true => 1,
     false => 0,
     final value => qqInt(value),
   };
+  final hasMore = explicit != null
+      ? explicit != 0
+      : total != null
+      ? nextOffset < total
+      : rows.length >= size;
+  if (rows.isEmpty && hasMore) {
+    throw const OnlineException(OnlineErrorKind.malformedResponse);
+  }
   return QqPlaylistPage(
     tracks: tracks,
     offset: offset,
     nextOffset: nextOffset,
     total: total,
-    hasMore:
-        rows.isNotEmpty &&
-        (explicit != null
-            ? explicit != 0
-            : total != null
-            ? nextOffset < total
-            : rows.length >= size),
+    hasMore: hasMore,
   );
 }
 

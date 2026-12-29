@@ -86,7 +86,8 @@ QqTrack parseQqTrack(Object? value, {bool detail = false}) {
   final duration = qqInt(item['interval']);
   final songId = qqInt(item['songid']) ?? qqInt(item['id']);
   final type = qqInt(item['type']) ?? qqInt(item['songtype']) ?? 0;
-  final rawAlbumMid = qqText(item['albummid']) ?? qqText(album['mid']);
+  final rawAlbumMid =
+      qqText(item['albummid']) ?? qqText(album['mid']) ?? qqText(album['pmid']);
   final rawMediaMid = [
     file['media_mid'],
     file['mediaMid'],
