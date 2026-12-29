@@ -767,6 +767,77 @@ void main() {
     },
     _ => throw StateError('Unexpected home module: $module'),
   };
+
+  testWidgets(
+    'My likes entry explains login without sending an anonymous request',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        expect(find.text('登录 QQ 音乐后查看喜欢的歌曲'), findsOneWidget);
+        await t.tap(find.byKey(const Key('my-liked-songs')));
+        await t.pumpAndSettle();
+        expect(find.text('请先登录 QQ 音乐后查看「我喜欢」。'), findsOneWidget);
+        expect(find.widgetWithText(SnackBarAction, '登录'), findsOneWidget);
+        expect(catalog.requests, isEmpty);
+        expect(engine.openCount, 0);
+      });
+    },
+  );
+
+  testWidgets('My likes entry reports an unavailable account service', (
+    t,
+  ) async {
+    setPhoneView(t, const Size(390, 844));
+    await pumpHome(t);
+    await t.tap(find.text('我的').last);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('my-liked-songs')));
+    await t.pumpAndSettle();
+    expect(find.text('QQ 音乐账号服务暂不可用，请稍后重试。'), findsOneWidget);
+    expect(transport.requests, isEmpty);
+  });
+
+  testWidgets(
+    'My opens the signed-in likes collection only when its entry is tapped',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        var likedReads = 0;
+        catalog.reply = (r) async {
+          if (r.jsonBody == null) return accountResponse('', status: 403);
+          if (r.jsonBody!.containsKey('playlist')) {
+            likedReads++;
+            expect(
+              ((r.jsonBody!['playlist'] as Map)['param'] as Map)['dirid'],
+              201,
+            );
+            return accountModuleResponse(r, {
+              'songlist': [songJson(mid: 'liked1')..['name'] = '我的收藏曲'],
+            });
+          }
+          return accountModuleResponse(
+            r,
+            homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
+          );
+        };
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        expect(likedReads, 0);
+        await t.tap(find.byKey(const Key('my-liked-songs')));
+        await t.pumpAndSettle();
+        expect(likedReads, 1);
+        expect(find.text('我喜欢'), findsOneWidget);
+        expect(find.text('我的收藏曲'), findsOneWidget);
+        expect(find.text('播放全部'), findsOneWidget);
+        expect(engine.openCount, 0);
+      }, signedIn: true);
+    },
+  );
+
   testWidgets(
     'a logged-in name-only public album credit distinguishes search and track-list refusals in the UI and the redacted report',
     (t) async {

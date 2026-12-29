@@ -334,8 +334,33 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   Future<void> _openList(QqTrackListKind kind, {QqPlaylist? playlist}) async {
     final api = widget.accountApi ?? widget.qqMusic.accountApi;
-    if (api == null) return;
+    if (api == null) {
+      if (kind == QqTrackListKind.liked) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('QQ 音乐账号服务暂不可用，请稍后重试。')));
+      }
+      return;
+    }
+    if (kind == QqTrackListKind.liked) {
+      await api.sessions.initialize();
+      if (!mounted) return;
+    }
     if (api.sessions.account == null) {
+      if (kind == QqTrackListKind.liked) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('请先登录 QQ 音乐后查看「我喜欢」。'),
+            action: widget.sessions != null && widget.authClient != null
+                ? SnackBarAction(
+                    label: '登录',
+                    onPressed: () => unawaited(_openLogin()),
+                  )
+                : null,
+          ),
+        );
+        return;
+      }
       await _openLogin();
       return;
     }
@@ -345,6 +370,7 @@ class _MotifHomePageState extends State<MotifHomePage>
           QqTrackListKind.daily => '每日推荐',
           QqTrackListKind.radio => '猜你喜欢',
           QqTrackListKind.heartRadar => '红心雷达',
+          QqTrackListKind.liked => '我喜欢',
           QqTrackListKind.playlist => playlist!.title,
         },
         kind: kind,
@@ -651,6 +677,7 @@ class _MotifHomePageState extends State<MotifHomePage>
             ? null
             : () => _handleThemeChange(toggleTheme),
         onOpenDownloads: _openDownloads,
+        onOpenLiked: () => _openList(QqTrackListKind.liked),
         // The IndexedStack also builds My while it is offstage. Defer
         // avatar requests until the user actually opens that tab.
         sessions: _selectedIndex == 1 ? widget.sessions : null,

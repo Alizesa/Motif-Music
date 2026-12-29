@@ -416,6 +416,7 @@ class MotifMyTab extends StatelessWidget {
     required this.onOpenSettings,
     this.onToggleTheme,
     this.onOpenDownloads,
+    this.onOpenLiked,
     this.sessions,
     this.accountApi,
     this.onOpenAccount,
@@ -425,6 +426,7 @@ class MotifMyTab extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback? onToggleTheme;
   final VoidCallback? onOpenDownloads;
+  final VoidCallback? onOpenLiked;
   final QqSessionManager? sessions;
   final QqAccountApi? accountApi;
   final VoidCallback? onOpenAccount;
@@ -487,6 +489,19 @@ class MotifMyTab extends StatelessWidget {
               Card(
                 child: Column(
                   children: [
+                    if (onOpenLiked != null) ...[
+                      ListTile(
+                        key: const Key('my-liked-songs'),
+                        leading: const Icon(Icons.favorite_border_rounded),
+                        title: const Text('我喜欢'),
+                        subtitle: Text(
+                          account == null ? '登录 QQ 音乐后查看喜欢的歌曲' : 'QQ 音乐收藏的歌曲',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: onOpenLiked,
+                      ),
+                      const Divider(height: 1),
+                    ],
                     ListTile(
                       key: const Key('my-local-library'),
                       leading: const Icon(Icons.library_music_outlined),
