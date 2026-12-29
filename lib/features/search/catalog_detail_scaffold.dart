@@ -22,6 +22,7 @@ class CatalogDetailScaffold extends StatelessWidget {
     this.appBar,
     this.top,
     this.scrollKey,
+    this.scrollController,
     this.showHero = true,
     this.showBackButton = true,
   });
@@ -37,6 +38,7 @@ class CatalogDetailScaffold extends StatelessWidget {
   final PreferredSizeWidget? appBar;
   final Widget? top;
   final Key? scrollKey;
+  final ScrollController? scrollController;
   final bool showHero;
   final bool showBackButton;
 
@@ -49,6 +51,7 @@ class CatalogDetailScaffold extends StatelessWidget {
     final heroHeight = _heroHeight(context, collapseToTitleBar);
     final scrollView = CustomScrollView(
       key: scrollKey,
+      controller: scrollController,
       slivers: [
         if (showHero)
           SliverPersistentHeader(
@@ -114,11 +117,11 @@ class CatalogDetailScaffold extends StatelessWidget {
         .toDouble();
     final titleSize = Theme.of(context).textTheme.titleLarge?.fontSize ?? 22;
     if (collapseToTitleBar) {
-      final titleLines = scale > 1.5 ? 1 : 2;
+      final titleLines = _expandedTitleLines(collapseToTitleBar, scale);
       final titleBand = (titleSize * scale * 1.35 * titleLines + 16)
           .clamp(48.0, 140.0)
           .toDouble();
-      final contentHeight = 164 + (scale - 1) * 80;
+      final contentHeight = 204 + (scale - 1) * 100;
       return kToolbarHeight + contentHeight + titleBand;
     }
     final titleBand = (titleSize * scale * 1.35 + 16)
@@ -266,10 +269,14 @@ class _CatalogHeroHeader extends StatelessWidget {
       collapsedTitleStyle,
       collapse,
     )!;
-    final titleLines = collapseToTitleBar ? (scale > 1.5 ? 1 : 2) : 1;
+    final expandedTitleLines = _expandedTitleLines(collapseToTitleBar, scale);
+    final collapsedTitleLines = scale > 1.15 ? 1 : 2;
+    final titleLines = collapseToTitleBar && collapse > .65
+        ? collapsedTitleLines
+        : expandedTitleLines;
     final titleSize = expandedTitleStyle.fontSize ?? 22;
     final titleBand = collapseToTitleBar
-        ? (titleSize * scale * 1.35 * titleLines + 16)
+        ? (titleSize * scale * 1.35 * expandedTitleLines + 16)
               .clamp(48.0, 140.0)
               .toDouble()
         : (titleSize * scale * 1.35 + 16).clamp(40.0, 100.0).toDouble();
@@ -373,22 +380,32 @@ class _CatalogHeroHeader extends StatelessWidget {
                     height: contentHeight,
                     child: Transform.translate(
                       offset: Offset(0, -shrinkOffset),
-                      child: Opacity(
-                        opacity: contentOpacity,
-                        child: _CatalogHeroContent(
-                          cover: coverWidget,
-                          subtitle: subtitle,
-                          metadata: metadata,
-                          actions: actions,
-                          theme: theme,
-                          colors: colors,
-                          contentHeight: contentHeight,
+                      child: IgnorePointer(
+                        ignoring: contentOpacity == 0,
+                        child: ExcludeSemantics(
+                          excluding: contentOpacity == 0,
+                          child: Opacity(
+                            opacity: contentOpacity,
+                            child: _CatalogHeroContent(
+                              cover: coverWidget,
+                              subtitle: subtitle,
+                              metadata: metadata,
+                              actions: actions,
+                              theme: theme,
+                              colors: colors,
+                              contentHeight: contentHeight,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                 Positioned.fill(
-                  child: ColoredBox(color: surface.withValues(alpha: collapse)),
+                  child: IgnorePointer(
+                    child: ColoredBox(
+                      color: surface.withValues(alpha: collapse),
+                    ),
+                  ),
                 ),
                 if (collapseToTitleBar)
                   Positioned(
@@ -444,67 +461,76 @@ class _CatalogHeroContent extends StatelessWidget {
   final double contentHeight;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final coverSize = math
-          .min(contentHeight * .76, constraints.maxWidth * .30)
-          .clamp(56.0, 132.0)
-          .toDouble();
-      final meta = metadata.where((value) => value.isNotEmpty).join(' · ');
-      final hasSubtitle = subtitle != null && subtitle!.trim().isNotEmpty;
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            cover(coverSize),
-            const SizedBox(width: 16),
-            Expanded(
-              child: ClipRect(
-                child: OverflowBox(
-                  alignment: Alignment.centerLeft,
-                  minHeight: 0,
-                  maxHeight: double.infinity,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (meta.isNotEmpty)
-                        Text(
-                          meta,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      if (meta.isNotEmpty && hasSubtitle)
-                        const SizedBox(height: 4),
-                      if (hasSubtitle)
-                        Text(
-                          subtitle!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      if (actions.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Wrap(spacing: 8, runSpacing: 6, children: actions),
-                      ],
-                    ],
-                  ),
+  Widget build(BuildContext context) => ClipRect(
+    child: OverflowBox(
+      alignment: Alignment.center,
+      minHeight: 0,
+      maxHeight: double.infinity,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final coverSize = math
+              .min(contentHeight * .76, constraints.maxWidth * .30)
+              .clamp(56.0, 132.0)
+              .toDouble();
+          final meta = metadata.where((value) => value.isNotEmpty).join(' · ');
+          final hasSubtitle = subtitle != null && subtitle!.trim().isNotEmpty;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    cover(coverSize),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (meta.isNotEmpty)
+                            Text(
+                              meta,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          if (meta.isNotEmpty && hasSubtitle)
+                            const SizedBox(height: 4),
+                          if (hasSubtitle)
+                            Text(
+                              subtitle!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
+                if (actions.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(spacing: 8, runSpacing: 6, children: actions),
+                ],
+              ],
             ),
-          ],
-        ),
-      );
-    },
+          );
+        },
+      ),
+    ),
   );
 }
+
+int _expandedTitleLines(bool collapseToTitleBar, double scale) =>
+    collapseToTitleBar && scale <= 1.5 ? 2 : 1;
 
 class _CollapsingTitleLayout extends SingleChildLayoutDelegate {
   const _CollapsingTitleLayout({
