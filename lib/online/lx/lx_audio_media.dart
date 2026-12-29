@@ -587,9 +587,8 @@ Future<Uint8List> _checkMp3(
     ..declaredBytes = declaredBytes;
   if (frames == 0) frames = null;
   if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
-  // QQ can retag or trim a stream without updating its optional byte count.
-  // Like LX's MP3 probe, use four matching frame headers and the sample clock
-  // for foreground playback. Only the HTTP response bounds reads and seeks.
+  // QQ can retag a stream without updating its optional byte count. Only
+  // the HTTP response bounds reads and seeks during foreground playback.
   final sizeHint = qqPlayback ? null : declaredBytes;
   final id3Bytes = probe.offset - prefix.length;
   final includesId3 = id3Bytes > 0 && sizeHint == audioBytes + id3Bytes;
@@ -650,8 +649,19 @@ Future<Uint8List> _checkMp3(
       constant,
     );
   }
+  // Info signals CBR. A Xing/VBRI stream can start with equal-rate frames
+  // even when the rest of the track uses a different bitrate.
+  final cbrInfo = qqPlayback && tag == Mp3TimingHeader.info && constant;
+  if (cbrInfo) {
+    // A preview can retain the full track's frame count. Allow one slot for
+    // the carrier in that count and one for a partial last frame. Padding is
+    // optional, and the carrier itself may have a different bitrate.
+    final minimum = first.size + (frames - 2) * audioFrame.baseSize;
+    if (audioBytes < minimum) invalid(Mp3TimingIssue.countSizeMismatch);
+  }
   final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
-  final bps = payload * 8000 / ms;
+  // Trailing artwork contributes to the response size, never the CBR tier.
+  final bps = cbrInfo ? audioFrame.kbps * 1000.0 : payload * 8000 / ms;
   inspection?.observeMp3Timing(Mp3TimingMethod.header, bps);
   if (bps < (first.version == 3 ? 32000 : 8000) * .98) {
     invalid(Mp3TimingIssue.frameDensity);

@@ -84,20 +84,25 @@ void main() {
   test(
     'a 365-byte Info overstatement needs neither a tail GET nor a full read',
     () async {
-      // Simulate clock-based padding, a separate Info frame and a CDN body
-      // ending inside the final frame. An artificially aligned tail hides this.
-      const id3 = 101, carrier = 1044, frames = 12090, length = 12633495;
+      // Retain the original clipped response and also check a complete stream
+      // whose Info byte count alone is stale. Both use clock-based padding.
+      const id3 = 101, carrier = 1044, frames = 12090, clipped = 12633495;
       final audio = _frames(frames, (_) => 320);
-      final bytes = Uint8List(length)
+      final full = Uint8List(id3 + carrier + audio.length)
         ..setAll(0, [73, 68, 51, 4, 0, 0, 0, 0, 0, id3 - 10])
         ..setAll(id3, [255, 251, 224, 0])
         ..setAll(id3 + 36, 'Info'.codeUnits)
-        ..setRange(id3 + carrier, length, audio);
-      ByteData.sublistView(bytes)
+        ..setAll(id3 + carrier, audio);
+      ByteData.sublistView(full)
         ..setUint32(id3 + 40, 3)
-        ..setUint32(id3 + 44, frames)
-        ..setUint32(id3 + 48, carrier + audio.length);
-      for (final tag in ['"same-file"', null]) {
+        ..setUint32(id3 + 44, frames);
+      expect(carrier + audio.length, clipped + 365);
+      for (final (length, tag) in [
+        for (final length in [clipped, full.length])
+          for (final tag in ['"same-file"', null]) (length, tag),
+      ]) {
+        final bytes = Uint8List.sublistView(full, 0, length);
+        ByteData.sublistView(bytes).setUint32(id3 + 48, length + 365);
         final wire = EncodedFixtureTransport(bytes)..tag = tag;
         final info = LxMediaInspection();
         final input = await openLxAudio(
@@ -111,11 +116,11 @@ void main() {
             inspection: info,
           ),
         ) as ControlledEncodedInput;
-        expect(info.declaredBytes, 12633860);
+        expect(info.declaredBytes, length + 365);
         expect(info.contentLength, bytes.length);
         expect(info.strongEtag, tag != null);
         expect(info.prefixFrames, 4);
-        expect(info.audioBitrate, 320015);
+        expect(info.audioBitrate, 320000);
         expect(info.timingMethod, Mp3TimingMethod.header);
         expect(info.measuredMs, 315820);
         expect(info.audioOffset, id3);
@@ -125,6 +130,93 @@ void main() {
         expect(wire.opens, [(0, null)]);
         expect(wire.readers.single.offset, info.probeBytes);
         input.close();
+        expect(wire.readers.single.closed, isTrue);
+      }
+    },
+  );
+  test(
+    'Info allows a split final frame but ID3 cannot replace missing audio',
+    () async {
+      final bytes = mp3Fixture(kbps: 320, timing: true);
+      const frame = 1044;
+      for (final missing in [frame - 1, frame + 1]) {
+        final wire = EncodedFixtureTransport(
+          Uint8List.sublistView(bytes, 0, bytes.length - missing),
+        );
+        final info = LxMediaInspection();
+        final result = openLxAudio(
+          wire,
+          PcmCancellation(),
+          check: LxAudioCheck(
+            12000,
+            expectedCodec: 'mp3',
+            playbackQuality: OnlineQuality.high,
+            inspection: info,
+          ),
+        );
+        if (missing < frame) {
+          (await result).close();
+        } else {
+          await expectLater(result, throwsA(isA<FixtureMediaException>()));
+          expect(info.timingIssue, Mp3TimingIssue.countSizeMismatch);
+        }
+        expect(wire.readers.single.offset, 74 + 3 * frame + 4);
+        expect(wire.readers.single.closed, isTrue);
+      }
+    },
+  );
+  test(
+    'Info uses the 128k audio frames despite a 320k carrier and APEv2 cover',
+    () async {
+      const frames = 2297;
+      final carrier = mp3Fixture(
+        id3: false,
+        frames: 1,
+        kbps: 320,
+        timing: true,
+      );
+      final audio = _frames(frames, (_) => 128);
+      ByteData.sublistView(carrier)
+        ..setUint32(44, frames)
+        ..setUint32(48, carrier.length + audio.length);
+      final bytes =
+          (BytesBuilder(copy: false)
+                ..add(carrier)
+                ..add(audio)
+                ..add(_ape(294207)))
+              .takeBytes();
+      expect((bytes.length * 8 * 44100 / (frames * 1152)).round(), 167378);
+      for (final quality in [OnlineQuality.standard, OnlineQuality.high]) {
+        final wire = EncodedFixtureTransport(bytes);
+        final info = LxMediaInspection();
+        final result = openLxAudio(
+          wire,
+          PcmCancellation(),
+          check: LxAudioCheck(
+            60000,
+            expectedCodec: 'mp3',
+            playbackQuality: quality,
+            inspection: info,
+          ),
+        );
+        if (quality == OnlineQuality.standard) {
+          final input = await result as ControlledEncodedInput;
+          expect(input.size, bytes.length);
+          input.close();
+        } else {
+          await expectLater(
+            result,
+            throwsA(
+              isA<LxAudioCheckFailure>().having(
+                (e) => e.issue,
+                'issue',
+                LxAudioCheckIssue.wrongQuality,
+              ),
+            ),
+          );
+        }
+        expect(info.audioBitrate, 128000);
+        expect(wire.readers.single.offset, lessThan(4096));
         expect(wire.readers.single.closed, isTrue);
       }
     },

@@ -118,11 +118,11 @@ void main() {
       await session.close();
     });
   });
-  void withBackup(LxMediaOpen first) {
+  void withBackup(LxMediaOpen first, {String path = file}) {
     firstCdn = first;
     signed.reply = (r) async => accountModuleResponse(
       r,
-      ticket(file, null, [
+      ticket(path, null, [
         'https://first.fixture.invalid/',
         'https://next.fixture.invalid/',
       ]),
@@ -205,6 +205,48 @@ void main() {
         },
       );
     }
+  }
+  for (final warm in [false, true]) {
+    test(
+      'a 30-second clip retains the full 60-second Info header (warm=$warm)',
+      () async {
+        full = mp3Fixture(id3: false, frames: 2297, timing: true);
+        final clip = EncodedFixtureTransport(
+          Uint8List.sublistView(full, 0, 1148 * 417),
+        );
+        withBackup(
+          (uri, headers, scope) => clip.open(0, null, scope),
+          path: 'M500media1.mp3',
+        );
+        final result = play(
+          song(ms: 60000),
+          warm: warm,
+          quality: OnlineQuality.standard,
+        );
+        if (warm) {
+          await expectLater(
+            result,
+            throwsA(
+              isA<OnlineException>().having(
+                (e) => e.kind,
+                'kind',
+                OnlineErrorKind.operationRejected,
+              ),
+            ),
+          );
+        } else {
+          await result;
+        }
+        expect(opens.map((u) => u.host), [
+          'first.fixture.invalid',
+          if (!warm) 'next.fixture.invalid',
+        ]);
+        expect(clip.readers.single.offset, (warm ? 1 : 3) * 417 + 4);
+        expect(clip.readers.single.closed, isTrue);
+        expect(signed.requests, hasLength(1));
+        expect(public.requests, isEmpty);
+      },
+    );
   }
   for (final (codec, cancel) in [
     ('MP3', false),

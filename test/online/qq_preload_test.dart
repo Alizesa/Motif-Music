@@ -277,7 +277,7 @@ void main() {
         expect(e['probeBytes'], 3 * 1044 + 4);
         expect(e['sampleRate'], 44100);
         expect(e['measuredMs'], 12016);
-        expect(e['audioBitrate'], (1044 * 8 * 44100 / 1152).round());
+        expect(e['audioBitrate'], 320000);
         expect(e['strongEtag'], strong);
         expect(e['seekable'], strong);
         expect(signed.requests, hasLength(1));
