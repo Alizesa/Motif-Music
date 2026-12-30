@@ -27,7 +27,7 @@ class _QqLoginPageState extends State<QqLoginPage> {
   final _phone = TextEditingController();
   final _country = TextEditingController(text: '86');
   final _code = TextEditingController();
-  bool _phoneTab = false;
+  bool _phoneLogin = true;
   QqQrMethod _method = QqQrMethod.qq;
   bool _popping = false;
   @override
@@ -40,7 +40,7 @@ class _QqLoginPageState extends State<QqLoginPage> {
           widget.verifier ??
           (challenge) => showQqVerification(context, challenge),
     )..addListener(_listen);
-    unawaited(_login.startQr(_method));
+    unawaited(_login.startPhone());
   }
 
   void _listen() {
@@ -62,66 +62,88 @@ class _QqLoginPageState extends State<QqLoginPage> {
     super.dispose();
   }
 
+  void _toggleLoginMode() {
+    FocusScope.of(context).unfocus();
+    setState(() => _phoneLogin = !_phoneLogin);
+    if (_phoneLogin) {
+      unawaited(_login.startPhone());
+    } else {
+      unawaited(_login.startQr(_method));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('登录 QQ 音乐')),
     body: SafeArea(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: AnimatedBuilder(
-            animation: _login,
-            builder: (context, _) => ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                SegmentedButton<bool>(
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - 32).clamp(0, double.infinity),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: AnimatedBuilder(
+                  animation: _login,
+                  builder: (context, _) => _buildLoginCard(context),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildLoginCard(BuildContext context) => Card(
+    key: const Key('qq-login-card'),
+    margin: EdgeInsets.zero,
+    elevation: 0,
+    color: Theme.of(context).colorScheme.surfaceContainerLow,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(24),
+      side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: Stack(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 56),
+                child: Text(
+                  _phoneLogin ? '手机号登录' : '扫码登录',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+              ),
+              const SizedBox(height: 32),
+              if (!_phoneLogin) ...[
+                SegmentedButton<QqQrMethod>(
                   segments: const [
-                    ButtonSegment(
-                      value: false,
-                      label: Text('扫码'),
-                      icon: Icon(Icons.qr_code_rounded),
-                    ),
-                    ButtonSegment(
-                      value: true,
-                      label: Text('手机号'),
-                      icon: Icon(Icons.phone_android_rounded),
-                    ),
+                    ButtonSegment(value: QqQrMethod.qq, label: Text('手机 QQ')),
+                    ButtonSegment(value: QqQrMethod.wechat, label: Text('微信')),
                   ],
-                  selected: {_phoneTab},
+                  selected: {_method},
                   onSelectionChanged: _login.working
                       ? null
                       : (values) {
-                          setState(() => _phoneTab = values.single);
-                          if (_phoneTab) {
-                            unawaited(_login.startPhone());
-                          } else {
-                            unawaited(_login.startQr(_method));
-                          }
+                          setState(() => _method = values.single);
+                          unawaited(_login.startQr(_method));
                         },
                 ),
                 const SizedBox(height: 24),
-                if (!_phoneTab) ...[
-                  SegmentedButton<QqQrMethod>(
-                    segments: const [
-                      ButtonSegment(value: QqQrMethod.qq, label: Text('手机 QQ')),
-                      ButtonSegment(
-                        value: QqQrMethod.wechat,
-                        label: Text('微信'),
-                      ),
-                    ],
-                    selected: {_method},
-                    onSelectionChanged: _login.working
-                        ? null
-                        : (values) {
-                            setState(() => _method = values.single);
-                            unawaited(_login.startQr(_method));
-                          },
-                  ),
-                  const SizedBox(height: 24),
-                  Center(
-                    child: SizedBox.square(
-                      dimension: 240,
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 240),
+                    child: AspectRatio(
+                      aspectRatio: 1,
                       child: _login.qr == null
                           ? _login.status == QqLoginUiStatus.loading
                                 ? const Center(
@@ -142,102 +164,164 @@ class _QqLoginPageState extends State<QqLoginPage> {
                             ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Text(_login.message, textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    key: const Key('qq-refresh-qr'),
-                    onPressed: _login.working
-                        ? null
-                        : () => unawaited(_login.startQr(_method)),
-                    icon: const Icon(Icons.refresh_rounded),
-                    label: const Text('刷新二维码'),
-                  ),
-                ] else ...[
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 96,
-                        child: TextField(
-                          controller: _country,
-                          keyboardType: TextInputType.phone,
-                          decoration: const InputDecoration(
-                            labelText: '地区码',
-                            prefixText: '+',
-                          ),
+                ),
+                const SizedBox(height: 16),
+                Text(_login.message, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  key: const Key('qq-refresh-qr'),
+                  onPressed: _login.working
+                      ? null
+                      : () => unawaited(_login.startQr(_method)),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('刷新二维码'),
+                ),
+              ] else ...[
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: TextField(
+                        controller: _country,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: '地区码',
+                          prefixText: '+',
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          key: const Key('qq-login-phone'),
-                          controller: _phone,
-                          keyboardType: TextInputType.phone,
-                          autofillHints: const [
-                            AutofillHints.telephoneNumberNational,
-                          ],
-                          decoration: const InputDecoration(labelText: '手机号'),
-                        ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        key: const Key('qq-login-phone'),
+                        controller: _phone,
+                        keyboardType: TextInputType.phone,
+                        autofillHints: const [
+                          AutofillHints.telephoneNumberNational,
+                        ],
+                        decoration: const InputDecoration(labelText: '手机号'),
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                TextField(
+                  key: const Key('qq-login-code'),
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  decoration: const InputDecoration(labelText: '验证码'),
+                ),
+                const SizedBox(height: 16),
+                OutlinedButton(
+                  key: const Key('qq-send-code'),
+                  onPressed: _login.working || _login.sendWaitSeconds > 0
+                      ? null
+                      : () => unawaited(
+                          _login.sendCode(_phone.text, _country.text),
+                        ),
+                  child: Text(
+                    _login.sendWaitSeconds > 0
+                        ? '${_login.sendWaitSeconds} 秒后重试'
+                        : '获取验证码',
                   ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    key: const Key('qq-login-code'),
-                    controller: _code,
-                    keyboardType: TextInputType.number,
-                    obscureText: true,
-                    autofillHints: const [AutofillHints.oneTimeCode],
-                    decoration: const InputDecoration(labelText: '验证码'),
-                  ),
-                  const SizedBox(height: 16),
-                  OutlinedButton(
-                    key: const Key('qq-send-code'),
-                    onPressed: _login.working || _login.sendWaitSeconds > 0
-                        ? null
-                        : () => unawaited(
-                            _login.sendCode(_phone.text, _country.text),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  key: const Key('qq-submit-sms'),
+                  onPressed: _login.working
+                      ? null
+                      : () => unawaited(
+                          _login.loginPhone(
+                            _phone.text,
+                            _country.text,
+                            _code.text,
                           ),
-                    child: Text(
-                      _login.sendWaitSeconds > 0
-                          ? '${_login.sendWaitSeconds} 秒后重试'
-                          : '获取验证码',
-                    ),
+                        ),
+                  child: const Text('登录'),
+                ),
+                if (_login.working)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: LinearProgressIndicator(),
                   ),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    key: const Key('qq-submit-sms'),
-                    onPressed: _login.working
-                        ? null
-                        : () => unawaited(
-                            _login.loginPhone(
-                              _phone.text,
-                              _country.text,
-                              _code.text,
-                            ),
-                          ),
-                    child: const Text('登录'),
-                  ),
-                  if (_login.working)
-                    const Padding(
-                      padding: EdgeInsets.all(16),
-                      child: LinearProgressIndicator(),
-                    ),
-                ],
-                if (_login.error case final error?) ...[
-                  const SizedBox(height: 20),
-                  Text(
-                    error,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
               ],
+              if (_login.error case final error?) ...[
+                const SizedBox(height: 20),
+                Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Positioned(
+          top: 0,
+          right: 0,
+          child: _LoginModeCorner(
+            phoneLogin: _phoneLogin,
+            onPressed: _login.working ? null : _toggleLoginMode,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _LoginModeCorner extends StatelessWidget {
+  const _LoginModeCorner({required this.phoneLogin, required this.onPressed});
+
+  final bool phoneLogin;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: phoneLogin ? '切换到扫码登录' : '切换到手机号登录',
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        child: ClipPath(
+          clipper: const _LoginCornerClipper(),
+          child: Material(
+            color: onPressed == null
+                ? colors.surfaceContainerHighest
+                : colors.primaryContainer,
+            child: InkWell(
+              key: const Key('qq-login-mode-toggle'),
+              onTap: onPressed,
+              child: SizedBox.square(
+                dimension: 80,
+                child: Icon(
+                  phoneLogin
+                      ? Icons.qr_code_rounded
+                      : Icons.phone_android_rounded,
+                  size: 56,
+                  color: onPressed == null
+                      ? colors.onSurface.withValues(alpha: 0.38)
+                      : colors.onPrimaryContainer,
+                ),
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+}
+
+class _LoginCornerClipper extends CustomClipper<Path> {
+  const _LoginCornerClipper();
+
+  @override
+  Path getClip(Size size) => Path()
+    ..lineTo(size.width, 0)
+    ..lineTo(size.width, size.height)
+    ..close();
+
+  @override
+  bool shouldReclip(_LoginCornerClipper oldClipper) => false;
 }
