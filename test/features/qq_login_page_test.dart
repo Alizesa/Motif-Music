@@ -107,6 +107,33 @@ void main() {
     );
   });
 
+  testPage(
+    'switching modes, refreshing QR and cancelling keep the original account',
+    (tester) async {
+      await session.initialize();
+      await session.completeLogin(await session.beginLogin(), testCredential());
+      final old = session.snapshot;
+      final vault = session.vault as MemoryQqVault;
+      final saved = vault.value;
+      await mount(tester);
+      expect(find.text('切换 QQ 音乐账号'), findsOneWidget);
+      expect(find.byKey(const Key('qq-switch-account-notice')), findsOneWidget);
+      expect(session.isCurrent(old), isTrue);
+      await tapCorner(tester);
+      await tester.tap(find.byKey(const Key('qq-refresh-qr')));
+      await tester.pumpAndSettle();
+      expect(session.isCurrent(old), isTrue);
+      await tapCorner(tester);
+      expect(session.isCurrent(old), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(session.isCurrent(old), isTrue);
+      expect(session.status, QqSessionStatus.signedIn);
+      expect(vault.value, saved);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testPage('corner switches both ways, preserves input and stops QR polling', (
     tester,
   ) async {

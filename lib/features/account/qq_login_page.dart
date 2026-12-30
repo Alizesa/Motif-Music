@@ -30,9 +30,11 @@ class _QqLoginPageState extends State<QqLoginPage> {
   bool _phoneLogin = true;
   QqQrMethod _method = QqQrMethod.qq;
   bool _popping = false;
+  late final String? _previousAccountName;
   @override
   void initState() {
     super.initState();
+    _previousAccountName = widget.sessions.account?.name;
     _login = QqLoginController(
       sessions: widget.sessions,
       client: widget.client,
@@ -74,7 +76,9 @@ class _QqLoginPageState extends State<QqLoginPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('登录 QQ 音乐')),
+    appBar: AppBar(
+      title: Text(_previousAccountName == null ? '登录 QQ 音乐' : '切换 QQ 音乐账号'),
+    ),
     body: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) => SingleChildScrollView(
@@ -123,6 +127,14 @@ class _QqLoginPageState extends State<QqLoginPage> {
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
               ),
+              if (_previousAccountName case final name?) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '当前账号：$name\n新账号登录成功后才替换，取消或失败保留原账号。',
+                  key: const Key('qq-switch-account-notice'),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ],
               const SizedBox(height: 32),
               if (!_phoneLogin) ...[
                 SegmentedButton<QqQrMethod>(

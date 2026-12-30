@@ -8,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/features/account/qq_account_avatar.dart';
+import 'package:motif/features/account/qq_login_page.dart';
 import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
+import 'package:motif/features/home/qq_track_list_page.dart';
 import 'package:motif/features/player/catalog_playback_button.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
@@ -299,6 +301,44 @@ void main() {
     );
     addTearDown(() => cache.evict(key));
   }
+
+  testWidgets(
+    'cancelling account switching keeps My and liked songs signed in',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        final old = sessions.snapshot;
+        await t.tap(find.byKey(const Key('my-qq-account')));
+        await t.pumpAndSettle();
+        expect(sessions.isCurrent(old), isTrue);
+        await t.tap(find.text('切换账号'));
+        await t.pumpAndSettle();
+        expect(find.byType(QqLoginPage), findsOneWidget);
+        expect(
+          find.byKey(const Key('qq-switch-account-notice')),
+          findsOneWidget,
+        );
+        expect(sessions.isCurrent(old), isTrue);
+        expect(sessions.status, QqSessionStatus.signedIn);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.text('退出登录'), findsOneWidget);
+        expect(find.text('Account 42'), findsOneWidget);
+        await t.pageBack();
+        await t.pumpAndSettle();
+        expect(find.text('Account 42'), findsOneWidget);
+        expect(find.text('未登录'), findsNothing);
+        await t.tap(find.text('我喜欢'));
+        await t.pumpAndSettle();
+        expect(find.byType(QqTrackListPage), findsOneWidget);
+        expect(find.text('请先登录 QQ 音乐后查看「我喜欢」。'), findsNothing);
+        expect(sessions.isCurrent(old), isTrue);
+        expect(t.takeException(), isNull);
+      }, signedIn: true);
+    },
+  );
 
   testWidgets('My and account pages share the QQ avatar and update on logout', (
     t,

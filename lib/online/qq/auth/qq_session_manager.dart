@@ -31,6 +31,8 @@ class QqSessionManager {
   QqCredential? _credential;
   String? _deviceId;
   int _epoch = 0;
+  int _nextLoginAttempt = 0;
+  int? _loginAttempt;
   bool _closed = false;
   QqSessionStatus _status = QqSessionStatus.loading;
   String? _error;
@@ -51,8 +53,7 @@ class QqSessionManager {
       !_closed &&
       value.epoch == _epoch &&
       identical(value.credential, _credential);
-  bool ownsAttempt(int epoch) =>
-      !_closed && epoch == _epoch && _status == QqSessionStatus.authenticating;
+  bool ownsAttempt(int attempt) => !_closed && attempt == _loginAttempt;
 
   Future<void> initialize() {
     if (_closed || isReady) return Future.value();
@@ -106,25 +107,15 @@ class QqSessionManager {
     if (_closed || !isReady) {
       throw const QqAuthException(QqAuthErrorKind.storage);
     }
-    final epoch = ++_epoch;
-    _credential = null;
-    _status = QqSessionStatus.authenticating;
+    // An attempted login owns no account data. Keep the live account, its
+    // request epoch and its durable credential until a replacement is saved.
+    final attempt = _loginAttempt = ++_nextLoginAttempt;
     _error = null;
-    _notify();
-    try {
-      await _serialWrite(encodeQqSession(deviceId, null));
-    } catch (_) {
-      if (epoch == _epoch) {
-        _status = QqSessionStatus.storageError;
-        _error = '无法清除旧登录记录，请重试。';
-        _notify();
-      }
-      throw const QqAuthException(QqAuthErrorKind.storage);
+    if (_credential == null) {
+      _status = QqSessionStatus.authenticating;
+      _notify();
     }
-    if (!ownsAttempt(epoch)) {
-      throw const QqAuthException(QqAuthErrorKind.cancelled);
-    }
-    return epoch;
+    return attempt;
   }
 
   Future<bool> completeLogin(int attempt, QqCredential value) async {
@@ -133,8 +124,15 @@ class QqSessionManager {
       return await _serial(() async {
         if (!ownsAttempt(attempt)) return false;
         await vault.write(encodeQqSession(deviceId, value));
-        if (!ownsAttempt(attempt)) return false;
+        if (!ownsAttempt(attempt)) {
+          // Cancellation, a newer attempt or close can win while the vault
+          // write is pending. Restore the current account before releasing
+          // the serialized writer, including any renewal or explicit logout.
+          await vault.write(encodeQqSession(deviceId, _credential));
+          return false;
+        }
         _credential = value;
+        _loginAttempt = null;
         _epoch++;
         _status = QqSessionStatus.signedIn;
         _error = null;
@@ -164,17 +162,29 @@ class QqSessionManager {
     });
   }
 
-  Future<void> logout({bool expired = false}) async {
+  Future<void> logout({bool expired = false}) =>
+      _clearSession(expired: expired, cancelAttempt: true);
+
+  Future<void> _clearSession({
+    required bool expired,
+    required bool cancelAttempt,
+    QqSessionSnapshot? rejected,
+  }) async {
     if (_closed) return;
+    if (cancelAttempt) _loginAttempt = null;
     await initialize();
     if (_closed) return;
+    if (rejected != null && !isCurrent(rejected)) return;
+    if (cancelAttempt) _loginAttempt = null;
     final epoch = ++_epoch;
     _credential = null;
     _status = expired ? QqSessionStatus.expired : QqSessionStatus.anonymous;
     _error = expired ? '登录已失效，请重新登录。' : null;
     _notify();
     try {
-      await _serialWrite(encodeQqSession(deviceId, null));
+      // A real expiry may happen during a replacement login. Persist the
+      // account current when this writer runs, so it cannot erase that login.
+      await _serial(() => vault.write(encodeQqSession(deviceId, _credential)));
     } catch (_) {
       if (_epoch == epoch) {
         _status = QqSessionStatus.storageError;
@@ -187,12 +197,21 @@ class QqSessionManager {
 
   Future<void> reject(QqSessionSnapshot value) async {
     if (isCurrent(value) && value.credential != null) {
-      await logout(expired: true);
+      await _clearSession(expired: true, cancelAttempt: false, rejected: value);
     }
   }
 
   Future<void> cancelLogin(int attempt) async {
-    if (ownsAttempt(attempt)) await logout();
+    if (!ownsAttempt(attempt)) return;
+    _loginAttempt = null;
+    if (_status != QqSessionStatus.expired) _error = null;
+    if (_status == QqSessionStatus.authenticating) {
+      _status = QqSessionStatus.anonymous;
+      _notify();
+    }
+    // A pending save must finish restoring the current credential before
+    // cancellation is considered durable. No write is needed otherwise.
+    await _vaultTail;
   }
 
   Future<T> _serial<T>(Future<T> Function() work) {
@@ -212,6 +231,7 @@ class QqSessionManager {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _loginAttempt = null;
     _epoch++;
     await _vaultTail;
     await _changes.close();

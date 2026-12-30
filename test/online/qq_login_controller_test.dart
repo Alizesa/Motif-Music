@@ -89,6 +89,35 @@ void main() {
   });
 
   test(
+    'a failed switch keeps the original account and a retry can replace it',
+    () async {
+      await session.completeLogin(await session.beginLogin(), testCredential());
+      final old = session.snapshot;
+      var rejectLogin = true;
+      transport.reply = (request) async {
+        final login =
+            (request.jsonBody!['phoneLogin'] as Map)['method'] == 'Login';
+        return accountModuleResponse(
+          request,
+          login ? loginData(id: '84') : {},
+          code: login && rejectLogin ? 100001 : 0,
+        );
+      };
+      await controller.startPhone();
+      await controller.sendCode('13800000000', '86');
+      await controller.loginPhone('13800000000', '86', '123456');
+      expect(controller.status, QqLoginUiStatus.failed);
+      expect(session.isCurrent(old), isTrue);
+      expect(session.status, QqSessionStatus.signedIn);
+      rejectLogin = false;
+      await controller.loginPhone('13800000000', '86', '123456');
+      expect(controller.status, QqLoginUiStatus.success);
+      expect(session.account?.id, '84');
+      expect(session.isCurrent(old), isFalse);
+    },
+  );
+
+  test(
     'cancelling human verification never sends the SMS request again',
     () async {
       transport.reply = (request) async => accountModuleResponse(request, {
