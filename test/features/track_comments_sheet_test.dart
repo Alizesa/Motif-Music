@@ -29,6 +29,279 @@ QqTrackCommentPage page(
 );
 
 void main() {
+  test(
+    'feeds paginate and retry independently without replacing the latest badge',
+    () async {
+      final calls = <(QqTrackCommentSort, int)>[];
+      var rejectHot = true;
+      final controller = TrackCommentsController(
+        track: track('song'),
+        loadPage:
+            (
+              song, {
+              int page = 1,
+              QqTrackCommentSort sort = QqTrackCommentSort.latest,
+              required cancellation,
+            }) async {
+              calls.add((sort, page));
+              if (sort == QqTrackCommentSort.hot && page == 2 && rejectHot)
+                throw const OnlineException(OnlineErrorKind.transport);
+              return QqTrackCommentPage(
+                comments: [
+                  const QqTrackComment(
+                    id: 'shared',
+                    author: 'A',
+                    text: 'shared ID across feeds',
+                  ),
+                  if (page == 2)
+                    QqTrackComment(
+                      id: '${sort.name}2',
+                      author: 'B',
+                      text: 'second page',
+                    ),
+                ],
+                total: sort == QqTrackCommentSort.hot ? 25 : 50,
+                page: page,
+                hasMore: page == 1,
+              );
+            },
+      );
+      addTearDown(controller.dispose);
+      await Future.wait([
+        controller.load(),
+        controller.load(sort: QqTrackCommentSort.hot),
+      ]);
+      expect(controller.total, 50);
+      final hot = controller.feed(QqTrackCommentSort.hot);
+      expect(hot.total, 25);
+      await controller.load(sort: QqTrackCommentSort.hot);
+      expect(hot.error, isNotNull);
+      expect(hot.comments.single.id, 'shared');
+      await controller.load();
+      expect(controller.comments.map((c) => c.id), ['shared', 'latest2']);
+      expect(controller.error, isNull);
+      expect(hot.error, isNotNull);
+      rejectHot = false;
+      await controller.retry(sort: QqTrackCommentSort.hot);
+      expect(hot.comments.map((c) => c.id), ['shared', 'hot2']);
+      expect(hot.error, isNull);
+      expect(controller.total, 50);
+      expect(calls, [
+        (QqTrackCommentSort.latest, 1),
+        (QqTrackCommentSort.hot, 1),
+        (QqTrackCommentSort.hot, 2),
+        (QqTrackCommentSort.latest, 2),
+        (QqTrackCommentSort.hot, 2),
+      ]);
+    },
+  );
+
+  test(
+    'song changes and panel close cancel both feeds and isolate late replies',
+    () async {
+      final pending =
+          <(String, QqTrackCommentSort), Completer<QqTrackCommentPage>>{};
+      final tokens = <(String, QqTrackCommentSort), PcmCancellation>{};
+      Future<QqTrackCommentPage> loader(
+        QqTrack song, {
+        int page = 1,
+        QqTrackCommentSort sort = QqTrackCommentSort.latest,
+        required PcmCancellation cancellation,
+      }) {
+        tokens[(song.mid, sort)] = cancellation;
+        return (pending[(song.mid, sort)] = Completer<QqTrackCommentPage>())
+            .future;
+      }
+
+      final controller = TrackCommentsController(
+        track: track('old'),
+        loadPage: loader,
+      );
+      addTearDown(controller.dispose);
+      final old = Future.wait([
+        controller.load(),
+        controller.load(sort: QqTrackCommentSort.hot),
+      ]);
+      controller.setTrack(track('new'), loader);
+      final newHot = controller.load(sort: QqTrackCommentSort.hot);
+      for (final sort in QqTrackCommentSort.values) {
+        expect(tokens[('old', sort)]!.cancelled, isTrue);
+        expect(controller.feed(sort).total, isNull);
+        pending[('old', sort)]!.complete(page('old', total: 99));
+      }
+      await old;
+      expect(controller.total, isNull);
+      controller.cancelPending();
+      for (final sort in QqTrackCommentSort.values) {
+        expect(tokens[('new', sort)]!.cancelled, isTrue);
+        pending[('new', sort)]!.complete(page('cancelled', total: 80));
+      }
+      await newHot;
+      await Future<void>.delayed(Duration.zero);
+      for (final sort in QqTrackCommentSort.values) {
+        expect(controller.feed(sort).comments, isEmpty);
+        expect(controller.feed(sort).error, isNull);
+      }
+      final restarted = controller.load(sort: QqTrackCommentSort.hot);
+      pending[('new', QqTrackCommentSort.hot)]!.complete(page('hot', total: 3));
+      await restarted;
+      expect(controller.feed(QqTrackCommentSort.hot).total, 3);
+      expect(controller.total, isNull);
+    },
+  );
+
+  testWidgets('tabs and swipes preserve independent pages and totals', (
+    tester,
+  ) async {
+    final calls = <(QqTrackCommentSort, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TrackCommentsSheet(
+            track: track('song'),
+            loadPage:
+                (
+                  song, {
+                  int page = 1,
+                  QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                  required cancellation,
+                }) async {
+                  calls.add((sort, page));
+                  return QqTrackCommentPage(
+                    comments: [
+                      QqTrackComment(
+                        id: '$page',
+                        author: 'Listener',
+                        text: '${sort.name} page $page',
+                      ),
+                    ],
+                    total: sort == QqTrackCommentSort.hot ? 30 : 50,
+                    page: page,
+                    hasMore: page == 1,
+                  );
+                },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('hot page 1'), findsOneWidget);
+    expect(find.text('latest page 1'), findsNothing);
+    expect(find.text('热门 · 30'), findsOneWidget);
+    expect(find.text('最新 · 50'), findsOneWidget);
+    expect(find.text('评论 · 50'), findsOneWidget);
+    await tester.tap(find.text('加载更多评论'));
+    await tester.pumpAndSettle();
+    expect(find.text('hot page 2'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('comments-tab-latest')));
+    await tester.pumpAndSettle();
+    expect(find.text('latest page 1'), findsOneWidget);
+    expect(find.text('hot page 1'), findsNothing);
+    await tester.tap(find.text('加载更多评论'));
+    await tester.pumpAndSettle();
+    expect(find.text('latest page 2'), findsOneWidget);
+    await tester.drag(find.byType(TabBarView), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('hot page 2'), findsOneWidget);
+    expect(find.text('latest page 2'), findsNothing);
+    expect(
+      calls
+          .where((call) => call.$1 == QqTrackCommentSort.hot)
+          .map((call) => call.$2),
+      [1, 2],
+    );
+    expect(
+      calls
+          .where((call) => call.$1 == QqTrackCommentSort.latest)
+          .map((call) => call.$2),
+      [1, 2],
+    );
+  });
+
+  testWidgets(
+    'each tab restores its scroll position and song changes reset both',
+    (tester) async {
+      late StateSetter update;
+      var current = track('old');
+      Future<QqTrackCommentPage> loader(
+        QqTrack song, {
+        int page = 1,
+        QqTrackCommentSort sort = QqTrackCommentSort.latest,
+        required PcmCancellation cancellation,
+      }) async => QqTrackCommentPage(
+        comments: List.generate(
+          20,
+          (index) => QqTrackComment(
+            id: '$index',
+            author: 'Listener',
+            text: '${song.mid} ${sort.name} $index',
+          ),
+        ),
+        total: 20,
+        page: page,
+        hasMore: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return Scaffold(
+                body: TrackCommentsSheet(track: current, loadPage: loader),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -450));
+      await tester.pumpAndSettle();
+      final hotOffset = tester
+          .widget<ListView>(find.byType(ListView))
+          .controller!
+          .offset;
+      expect(hotOffset, greaterThan(0));
+      await tester.tap(find.byKey(const ValueKey('comments-tab-latest')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+        0,
+      );
+      await tester.drag(find.byType(ListView), const Offset(0, -250));
+      await tester.pumpAndSettle();
+      final latestOffset = tester
+          .widget<ListView>(find.byType(ListView))
+          .controller!
+          .offset;
+      await tester.tap(find.byKey(const ValueKey('comments-tab-hot')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+        hotOffset,
+      );
+      await tester.tap(find.byKey(const ValueKey('comments-tab-latest')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+        latestOffset,
+      );
+      update(() => current = track('new'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+        0,
+      );
+      expect(find.text('new latest 0'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('comments-tab-hot')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(find.byType(ListView)).controller!.offset,
+        0,
+      );
+      expect(find.text('new hot 0'), findsOneWidget);
+    },
+  );
+
   test('song changes cancel and isolate both count and comments', () async {
     final pending = <String, Completer<QqTrackCommentPage>>{};
     final tokens = <String, PcmCancellation>{};
@@ -162,7 +435,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('评论 · 17'), findsOneWidget);
       expect(find.text('A visible comment'), findsOneWidget);
-      expect(calls, 1);
+      expect(calls, 2);
+      await tester.tap(find.byKey(const ValueKey('comments-tab-latest')));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
       await tester.tap(find.text('查看 1 条回复'));
       await tester.pumpAndSettle();
       expect(find.text('A visible reply'), findsOneWidget);
@@ -198,10 +474,10 @@ void main() {
       expect(find.text('评论接口暂不可用，来源拒绝了请求。'), findsOneWidget);
       expect(find.text('还没有评论'), findsNothing);
       await tester.pump(const Duration(seconds: 30));
-      expect(calls, 1);
+      expect(calls, 2);
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
-      expect(calls, 2);
+      expect(calls, 3);
     },
   );
 
