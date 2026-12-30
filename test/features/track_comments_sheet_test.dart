@@ -303,6 +303,94 @@ void main() {
     },
   );
 
+  for (final sort in QqTrackCommentSort.values) {
+    testWidgets(
+      'reply expansion stays with each comment after scrolling in ${sort.name}',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: TrackCommentsSheet(
+                track: track('song'),
+                loadPage:
+                    (
+                      song, {
+                      int page = 1,
+                      QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                      required cancellation,
+                    }) async => QqTrackCommentPage(
+                      comments: List.generate(
+                        20,
+                        (index) => QqTrackComment(
+                          id: '$index',
+                          author: 'Listener',
+                          text: '${sort.name} comment $index',
+                          replies: [
+                            QqTrackComment(
+                              id: 'reply-$index',
+                              author: 'Reply author',
+                              text: '${sort.name} reply $index',
+                            ),
+                          ],
+                        ),
+                      ),
+                      total: 20,
+                      page: page,
+                      hasMore: false,
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (sort != QqTrackCommentSort.hot) {
+          await tester.tap(find.byKey(ValueKey('comments-tab-${sort.name}')));
+          await tester.pumpAndSettle();
+        }
+
+        Finder repliesToggle(int index) => find.descendant(
+          of: find.byKey(ValueKey('$index')),
+          matching: find.text('查看 1 条回复'),
+        );
+        Future<void> scrollTo(int index, double delta) async {
+          await tester.scrollUntilVisible(
+            find.text('${sort.name} comment $index'),
+            delta,
+            scrollable: find.descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('${sort.name} reply 0'), findsNothing);
+        await tester.tap(repliesToggle(0));
+        await tester.pumpAndSettle();
+        expect(find.text('${sort.name} reply 0'), findsOneWidget);
+
+        await scrollTo(15, 400);
+        expect(find.text('${sort.name} comment 0'), findsNothing);
+        expect(find.text('${sort.name} reply 15'), findsNothing);
+        await tester.tap(repliesToggle(15));
+        await tester.pumpAndSettle();
+        expect(find.text('${sort.name} reply 15'), findsOneWidget);
+
+        await scrollTo(0, -400);
+        expect(find.text('${sort.name} comment 15'), findsNothing);
+        expect(find.text('${sort.name} reply 0'), findsOneWidget);
+        await tester.tap(repliesToggle(0));
+        await tester.pumpAndSettle();
+        expect(find.text('${sort.name} reply 0'), findsNothing);
+
+        await scrollTo(15, 400);
+        expect(find.text('${sort.name} reply 15'), findsOneWidget);
+        await scrollTo(0, -400);
+        expect(find.text('${sort.name} reply 0'), findsNothing);
+      },
+    );
+  }
+
   test('song changes cancel and isolate both count and comments', () async {
     final pending = <String, Completer<QqTrackCommentPage>>{};
     final tokens = <String, PcmCancellation>{};

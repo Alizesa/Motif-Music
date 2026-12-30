@@ -600,6 +600,7 @@ class _CommentRow extends StatelessWidget {
           ),
         if (comment.replies.isNotEmpty)
           ExpansionTile(
+            key: PageStorageKey(comment.id),
             tilePadding: EdgeInsets.zero,
             childrenPadding: const EdgeInsets.only(left: 16),
             title: Text('查看 ${comment.replies.length} 条回复'),
