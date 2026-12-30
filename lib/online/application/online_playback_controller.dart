@@ -1016,7 +1016,10 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading) return false;
     _action(DiagnosticAction.next);
     final generation = _generation;
-    bool stoppedBySleep() => automatic && _sleepPausedGeneration == generation;
+    // A fresh manual command may resume playback, but a sleep deadline must
+    // still stop it if it fires while the command awaits more tracks.
+    if (!automatic) _sleepPausedGeneration = null;
+    bool stoppedBySleep() => _sleepPausedGeneration == generation;
     if (stoppedBySleep()) return false;
     if (_current == null && queue.tracks.isNotEmpty) return _navigateTo(0);
     if (_current != null) {

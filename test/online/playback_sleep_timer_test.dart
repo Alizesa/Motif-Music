@@ -191,6 +191,63 @@ void main() {
     },
   );
 
+  testWidgets(
+    'deadline while manual next awaits a recommendation batch blocks advance',
+    (t) async {
+      await initialize();
+      final batch = Completer<List<QqTrack>>();
+      await playback.playQueue([
+        tracks.first,
+      ], nextRecommendationBatch: (_, _) => batch.future);
+      await t.pump();
+      expect(playback.continuation.isLoading, isTrue);
+      playback.sleepTimer.start(const Duration(seconds: 1));
+      final moving = playback.next();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(engine.pauseCount, 1);
+      expect(playback.isPlaying, isFalse);
+
+      batch.complete([tracks[1]]);
+      await t.pump();
+      expect(await moving, isFalse);
+      expect(engine.openCount, 1);
+      expect(source.calls, hasLength(1));
+      expect(playback.currentTrack, tracks.first);
+      expect(playback.isPlaying, isFalse);
+      expect(playback.queue.tracks, [tracks.first, tracks[1]]);
+
+      expect(await playback.next(), isTrue);
+      await t.pump();
+      expect(engine.openCount, 2);
+      expect(playback.currentTrack, tracks[1]);
+      expect(playback.isPlaying, isTrue);
+    },
+  );
+
+  testWidgets('manual next after a deadline can await a recommendation batch', (
+    t,
+  ) async {
+    await initialize();
+    final batch = Completer<List<QqTrack>>();
+    await playback.playQueue([
+      tracks.first,
+    ], nextRecommendationBatch: (_, _) => batch.future);
+    playback.sleepTimer.start(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    expect(engine.pauseCount, 1);
+    expect(playback.isPlaying, isFalse);
+    expect(playback.continuation.isLoading, isTrue);
+
+    final moving = playback.next();
+    batch.complete([tracks[1]]);
+    await t.pump();
+    expect(await moving, isTrue);
+    expect(engine.openCount, 2);
+    expect(playback.currentTrack, tracks[1]);
+    expect(playback.isPlaying, isTrue);
+  });
+
   testWidgets('disposing the playback session cancels its timer', (t) async {
     await initialize();
     await playback.playQueue(tracks);
