@@ -56,6 +56,7 @@ void main() {
     bool local = false,
     bool empty = false,
     bool rejectComments = false,
+    bool use24HourFormat = false,
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
@@ -120,8 +121,10 @@ void main() {
           ),
         ),
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(scale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(scale),
+            alwaysUse24HourFormat: use24HourFormat,
+          ),
           child: child!,
         ),
         home: CatalogPlayerPage(
@@ -152,6 +155,18 @@ void main() {
     'player-comments',
     'player-track-actions',
   ];
+
+  Future<void> openTimer(WidgetTester t) async {
+    await t.tap(find.byKey(const Key('player-sleep-timer')));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> selectTimerOption(WidgetTester t, String label) async {
+    await t.ensureVisible(find.text(label));
+    await t.pumpAndSettle();
+    await t.tap(find.text(label));
+    await t.pumpAndSettle();
+  }
 
   const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
   List<MethodCall> captureShares(
@@ -358,6 +373,121 @@ void main() {
       expect(find.text('off'), findsNWidgets(2));
     },
   );
+
+  testWidgets('custom minutes validate, cancel and replace an existing timer', (
+    t,
+  ) async {
+    await mount(t);
+    playback.sleepTimer.start(const Duration(minutes: 10));
+    final original = playback.sleepTimer.deadline;
+    await openTimer(t);
+    await selectTimerOption(t, '自定义时长');
+    for (final invalid in ['', '0', '-1', '1.5', 'abc', '0x10', '1441']) {
+      await t.enterText(find.byKey(const Key('sleep-timer-minutes')), invalid);
+      await t.tap(find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(playback.sleepTimer.deadline, original);
+    }
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(playback.sleepTimer.deadline, original);
+    await selectTimerOption(t, '自定义时长');
+    await t.enterText(find.byKey(const Key('sleep-timer-minutes')), '37');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byKey(const Key('sleep-timer-status')), findsNothing);
+    expect(find.text('on'), findsOneWidget);
+    await t.pump(const Duration(minutes: 10));
+    expect(engine.pauseCount, 0);
+    await t.pump(const Duration(minutes: 27));
+    await t.pumpAndSettle();
+    expect(engine.pauseCount, 1);
+    expect(playback.isPlaying, isFalse);
+    expect(find.text('off'), findsNWidgets(2));
+  });
+
+  for (final minutes in [1, 1440]) {
+    testWidgets('custom duration accepts boundary $minutes minutes', (t) async {
+      await mount(t);
+      await openTimer(t);
+      await selectTimerOption(t, '自定义时长');
+      await t.enterText(
+        find.byKey(const Key('sleep-timer-minutes')),
+        '$minutes',
+      );
+      await t.tap(find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      expect(playback.sleepTimer.isActive, isTrue);
+      await t.pump(Duration(minutes: minutes));
+      await t.pumpAndSettle();
+      expect(engine.pauseCount, 1);
+      expect(playback.sleepTimer.isActive, isFalse);
+    });
+  }
+
+  testWidgets('clock picker selects next midnight and keeps badge in sync', (
+    t,
+  ) async {
+    await mount(t, use24HourFormat: true);
+    playback.sleepTimer.start(const Duration(minutes: 37));
+    final original = playback.sleepTimer.deadline!;
+    await openTimer(t);
+    await selectTimerOption(t, '时钟时间');
+    expect(
+      t.widget<TimePickerDialog>(find.byType(TimePickerDialog)).initialTime,
+      TimeOfDay.fromDateTime(original),
+    );
+    await t.tap(find.byIcon(Icons.keyboard_outlined));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField).at(0), '00');
+    await t.enterText(find.byType(TextFormField).at(1), '00');
+    await t.tap(find.text('确定'));
+    await t.pumpAndSettle();
+    final now = DateTime.now();
+    final midnight = DateTime(now.year, now.month, now.day + 1);
+    expect(playback.sleepTimer.deadline, midnight);
+    expect(find.text('on'), findsOneWidget);
+    await openTimer(t);
+    expect(
+      t.widget<Text>(find.byKey(const Key('sleep-timer-status'))).data,
+      contains('明天 00:00'),
+    );
+    await selectTimerOption(t, '时钟时间');
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(playback.sleepTimer.deadline, midnight);
+    Navigator.of(t.element(find.text('定时停止播放'))).pop();
+    await t.pumpAndSettle();
+    final remaining = midnight.difference(DateTime.now());
+    await t.pump(remaining + const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(engine.pauseCount, 1);
+    expect(playback.isPlaying, isFalse);
+    expect(find.text('off'), findsNWidgets(2));
+  });
+
+  for (final size in [const Size(320, 568), const Size(720, 320)]) {
+    testWidgets('custom timer remains usable and can be cancelled at $size', (
+      t,
+    ) async {
+      await mount(t, size: size, scale: size.width == 320 ? 2 : 1);
+      await openTimer(t);
+      await selectTimerOption(t, '自定义时长');
+      await t.enterText(find.byKey(const Key('sleep-timer-minutes')), '25');
+      await t.tap(find.widgetWithText(FilledButton, '确定'));
+      await t.pumpAndSettle();
+      expect(find.text('on'), findsOneWidget);
+      await openTimer(t);
+      await selectTimerOption(t, '关闭定时');
+      expect(playback.sleepTimer.isActive, isFalse);
+      expect(find.text('off'), findsNWidgets(2));
+      await t.pump(const Duration(minutes: 25));
+      expect(engine.pauseCount, 0);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('effects preset and bypass remain synchronized after reopening', (
     t,
