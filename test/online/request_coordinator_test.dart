@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/network/request_coordinator.dart';
 
 import 'online_fakes.dart';
 
@@ -375,4 +376,298 @@ void main() {
       expect(calls, 1);
     },
   );
+
+  test(
+    'hung optional work preserves foreground capacity and shared pacing',
+    () async {
+      final clock = TestClock();
+      final gate = clock.coordinator(maxPendingRequests: 1);
+      addTearDown(gate.close);
+      final owner = PcmCancellation();
+      final started = Completer<void>();
+      final reply = Completer<int>();
+      final starts = <DateTime>[];
+      final optional = expectLater(
+        gate.runOptional(
+          cancellation: owner,
+          request: () {
+            starts.add(clock.now());
+            started.complete();
+            return reply.future;
+          },
+        ),
+        throwsA(isA<PcmCancelled>()),
+      );
+      await started.future;
+      await expectLater(
+        gate.runOptional(
+          cancellation: PcmCancellation(),
+          request: () async => fail('optional work must remain bounded'),
+        ),
+        throwsA(kind(OnlineErrorKind.queueFull)),
+      );
+      expect(
+        await gate.runTransient(
+          cancellation: PcmCancellation(),
+          request: () async {
+            starts.add(clock.now());
+            return 7;
+          },
+        ),
+        7,
+      );
+      expect(starts[1].difference(starts[0]), gate.minimumInterval);
+      expect(reply.isCompleted, isFalse);
+      owner.cancel();
+      await optional;
+      reply.complete(9);
+    },
+  );
+
+  test('foreground work takes precedence over queued optional reads', () async {
+    final clock = TestClock();
+    final gate = clock.coordinator();
+    addTearDown(gate.close);
+    final starts = <String>[];
+    Future<int> send(String name) async {
+      starts.add(name);
+      return 1;
+    }
+
+    await Future.wait([
+      gate.runOptional(
+        cancellation: PcmCancellation(),
+        request: () => send('first prose'),
+      ),
+      gate.runOptional(
+        cancellation: PcmCancellation(),
+        request: () => send('second prose'),
+      ),
+      gate.run('album', ttl: Duration.zero, request: () => send('album')),
+    ]);
+    expect(starts, ['album', 'first prose', 'second prose']);
+    expect(clock.waits, [gate.minimumInterval, gate.minimumInterval]);
+  });
+
+  test(
+    'an optional rate limit stops foreground work waiting for its paced start',
+    () async {
+      final clock = TestClock();
+      final waiting = Completer<void>();
+      final release = Completer<void>();
+      final gate = RequestCoordinator(
+        now: clock.now,
+        wait: (delay) async {
+          waiting.complete();
+          await release.future;
+          clock.advance(delay);
+        },
+      );
+      addTearDown(gate.close);
+      final started = Completer<void>();
+      final response = Completer<int>();
+      final optional = expectLater(
+        gate.runOptional(
+          cancellation: PcmCancellation(),
+          request: () {
+            started.complete();
+            return response.future;
+          },
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+      await started.future;
+      final foreground = expectLater(
+        gate.runTransient(
+          cancellation: PcmCancellation(),
+          request: () async =>
+              fail('a paced start must recheck the global limit'),
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+      await waiting.future;
+      response.completeError(
+        const OnlineException(OnlineErrorKind.rateLimited),
+      );
+      await optional;
+      release.complete();
+      await foreground;
+    },
+  );
+
+  test(
+    'a foreground rate limit blocks optional work without sending',
+    () async {
+      final gate = TestClock().coordinator();
+      addTearDown(gate.close);
+      await expectLater(
+        gate.run<int>(
+          'limited',
+          ttl: Duration.zero,
+          request: () async =>
+              throw const OnlineException(OnlineErrorKind.rateLimited),
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+      await expectLater(
+        gate.runOptional(
+          cancellation: PcmCancellation(),
+          request: () async =>
+              fail('optional work must share the global limit'),
+        ),
+        throwsA(kind(OnlineErrorKind.rateLimited)),
+      );
+    },
+  );
+
+  test(
+    'a concurrent optional limit honors a longer Retry-After deadline',
+    () async {
+      final clock = TestClock();
+      final gate = clock.coordinator();
+      addTearDown(gate.close);
+      final started = Completer<void>();
+      final reply = Completer<int>();
+      final result = gate.runOptional(
+        cancellation: PcmCancellation(),
+        request: () {
+          started.complete();
+          return reply.future;
+        },
+      );
+      final until = clock.now().add(const Duration(minutes: 5));
+      final limited = isA<OnlineException>()
+          .having((e) => e.kind, 'kind', OnlineErrorKind.rateLimited)
+          .having((e) => e.retryAt, 'Retry-After deadline', until);
+      final optional = expectLater(result, throwsA(limited));
+      await started.future;
+      await expectLater(
+        gate.run<int>(
+          'album',
+          ttl: Duration.zero,
+          request: () async =>
+              throw const OnlineException(OnlineErrorKind.rejected),
+        ),
+        throwsA(kind(OnlineErrorKind.rejected)),
+      );
+      reply.completeError(
+        OnlineException(OnlineErrorKind.rateLimited, retryAt: until),
+      );
+      await optional;
+      await expectLater(
+        gate.runTransient(
+          cancellation: PcmCancellation(),
+          request: () async => fail('must honor the longer server deadline'),
+        ),
+        throwsA(limited),
+      );
+    },
+  );
+
+  for (final succeeds in [true, false]) {
+    test(
+      'late optional response preserves active cooldown and backoff, success=$succeeds',
+      () async {
+        final clock = TestClock();
+        final gate = clock.coordinator();
+        addTearDown(gate.close);
+        final started = Completer<void>();
+        final reply = Completer<int>();
+        final result = gate.runOptional(
+          cancellation: PcmCancellation(),
+          request: () {
+            started.complete();
+            return reply.future;
+          },
+        );
+        final optional = expectLater(
+          result,
+          succeeds ? completion(7) : throwsA(kind(OnlineErrorKind.rejected)),
+        );
+        await started.future;
+        Future<int> limit() => gate.run<int>(
+          'album',
+          ttl: Duration.zero,
+          request: () async =>
+              throw const OnlineException(OnlineErrorKind.rateLimited),
+        );
+        await expectLater(limit(), throwsA(kind(OnlineErrorKind.rateLimited)));
+        if (succeeds) {
+          reply.complete(7);
+        } else {
+          reply.completeError(const OnlineException(OnlineErrorKind.rejected));
+        }
+        await optional;
+        await expectLater(
+          gate.runTransient(
+            cancellation: PcmCancellation(),
+            request: () async => fail('a late response must not clear a limit'),
+          ),
+          throwsA(kind(OnlineErrorKind.rateLimited)),
+        );
+        clock.advance(const Duration(seconds: 61));
+        final secondAt = clock.now();
+        await expectLater(
+          limit(),
+          throwsA(
+            isA<OnlineException>().having(
+              (e) => e.retryAt,
+              'second cooldown',
+              secondAt.add(const Duration(seconds: 120)),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  for (final action in ['cancel', 'close', 'invalidate']) {
+    test(
+      '$action ends detached optional work and ignores late responses',
+      () async {
+        final gate = TestClock().coordinator();
+        addTearDown(gate.close);
+        final owner = PcmCancellation();
+        final started = Completer<void>();
+        final reply = Completer<int>();
+        final optional = expectLater(
+          gate.runOptional(
+            cancellation: owner,
+            request: () {
+              started.complete();
+              return reply.future;
+            },
+          ),
+          throwsA(
+            action == 'cancel'
+                ? isA<PcmCancelled>()
+                : kind(
+                    action == 'close'
+                        ? OnlineErrorKind.closed
+                        : OnlineErrorKind.sessionChanged,
+                  ),
+          ),
+        );
+        await started.future;
+        switch (action) {
+          case 'cancel':
+            owner.cancel();
+          case 'close':
+            gate.close();
+          case 'invalidate':
+            gate.invalidate();
+        }
+        await optional;
+        expect(owner.cancelled, isTrue);
+        reply.completeError(const OnlineException(OnlineErrorKind.rateLimited));
+        await Future<void>.delayed(Duration.zero);
+        if (action != 'close') {
+          expect(
+            await gate.run('album', ttl: Duration.zero, request: () async => 1),
+            1,
+          );
+        }
+      },
+    );
+  }
 }

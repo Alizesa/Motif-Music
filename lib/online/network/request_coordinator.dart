@@ -27,6 +27,7 @@ class RequestCoordinator {
   final Duration minimumInterval;
   final Duration negativeTtl;
   final int maxCacheEntries;
+  // Optional reads have their own bound so hung prose cannot fill this queue.
   final int maxPendingRequests;
   final DateTime Function() _now;
   final Future<void> Function(Duration) _wait;
@@ -87,6 +88,23 @@ class RequestCoordinator {
   Future<T> runTransient<T extends Object>({
     required PcmCancellation cancellation,
     required Future<T> Function() request,
+  }) => _runTransient(cancellation: cancellation, request: request);
+
+  /// Optional prose shares source-wide start pacing and rate-limit cooldowns,
+  /// but releases the serial slot after sending. Ordinary refusals stay local.
+  Future<T> runOptional<T extends Object>({
+    required PcmCancellation cancellation,
+    required Future<T> Function() request,
+  }) => _runTransient(
+    cancellation: cancellation,
+    request: request,
+    optional: true,
+  );
+
+  Future<T> _runTransient<T extends Object>({
+    required PcmCancellation cancellation,
+    required Future<T> Function() request,
+    bool optional = false,
   }) {
     if (_closed) {
       return Future.error(const OnlineException(OnlineErrorKind.closed));
@@ -94,7 +112,13 @@ class RequestCoordinator {
     if (cancellation.cancelled) return Future.error(const PcmCancelled());
     if (_isBlocked) return Future.error(_blockedError);
     _preemptSpeculation();
-    return _enqueue(Object(), Duration.zero, request, owner: cancellation);
+    return _enqueue(
+      Object(),
+      Duration.zero,
+      request,
+      owner: cancellation,
+      optional: optional,
+    );
   }
 
   Future<T> _enqueue<T extends Object>(
@@ -103,12 +127,22 @@ class RequestCoordinator {
     Future<T> Function() request, {
     PcmCancellation? speculative,
     PcmCancellation? owner,
+    bool optional = false,
   }) {
     if (_isBlocked) return Future.error(_blockedError);
-    if (_pending.length >= maxPendingRequests) {
+    if (_pending.values.where((job) => job.optional == optional).length >=
+        maxPendingRequests) {
       return Future.error(const OnlineException(OnlineErrorKind.queueFull));
     }
-    final job = _Request(key, ttl, request, _generation, speculative, owner);
+    final job = _Request(
+      key,
+      ttl,
+      request,
+      _generation,
+      speculative,
+      owner,
+      optional,
+    );
     _pending[key] = job;
     _queue.add(job);
     final detach = owner?.listen(() {
@@ -143,85 +177,105 @@ class RequestCoordinator {
   Future<void> _drain() async {
     try {
       while (_queue.isNotEmpty && !_closed) {
-        final job = _queue.removeFirst();
+        final job = _queue.firstWhere(
+          (job) => !job.optional,
+          orElse: () => _queue.first,
+        );
+        _queue.remove(job);
         if (job.generation != _generation) continue;
-        try {
-          final scope = job.speculative ?? job.owner;
-          scope?.check();
-          if (_isBlocked) throw _blockedError;
-          if (_lastStarted != null) {
-            final delay = _lastStarted!.add(minimumInterval).difference(_now());
-            if (delay > Duration.zero) {
-              final waiting = _wait(delay);
-              await (scope?.until(waiting) ?? waiting);
-            }
-          }
-          if (_closed) break;
-          if (job.generation != _generation) continue;
-          if (_isBlocked) throw _blockedError;
-          scope?.check();
-          _lastStarted = _now();
-          final pending = job.request();
-          final value = await (scope?.until(pending) ?? pending);
-          scope?.check();
-          if (_closed) break;
-          if (job.generation != _generation) continue;
-          _rejections = 0;
-          if (job.owner == null) {
-            _remember(job.key, _Cached.value(value, _now().add(job.ttl)));
-          }
-          job.done.complete(value);
-        } on PcmCancelled catch (error) {
-          if (!job.done.isCompleted) job.done.completeError(error);
-        } on OnlineException catch (error) {
-          if (_closed) break;
-          final stale = job.generation != _generation;
-          var reported = error;
-          if (error.kind == OnlineErrorKind.rateLimited ||
-              (!stale && error.kind == OnlineErrorKind.rejected)) {
-            // A failed queued request does not extend the same cooldown.
-            if (!_isBlocked) {
-              final seconds = (60 * (1 << _rejections.clamp(0, 4))).clamp(
-                60,
-                900,
-              );
-              _rejections++;
-              var until = _now().add(Duration(seconds: seconds));
-              if (error.retryAt != null && error.retryAt!.isAfter(until)) {
-                until = error.retryAt!;
-              }
-              _blockedUntil = until;
-              _blockKind = error.kind;
-            }
-            reported = error.withRetryAt(_blockedUntil!);
-          }
-          if (stale) continue;
-          var until = _now().add(negativeTtl);
-          if (reported.retryAt != null && reported.retryAt!.isAfter(until)) {
-            until = reported.retryAt!;
-          }
-          if (job.speculative == null &&
-              job.owner == null &&
-              reported.cacheFailure) {
-            _remember(job.key, _Cached.error(reported, until));
-          }
-          if (!job.done.isCompleted) job.done.completeError(reported);
-        } catch (_) {
-          if (_closed) break;
-          if (job.generation != _generation) continue;
-          const error = OnlineException(OnlineErrorKind.transport);
-          if (job.speculative == null && job.owner == null) {
-            _remember(job.key, _Cached.error(error, _now().add(negativeTtl)));
-          }
-          if (!job.done.isCompleted) job.done.completeError(error);
-        } finally {
-          if (job.done.isCompleted && identical(_pending[job.key], job)) {
-            _pending.remove(job.key);
-          }
+        final started = job.optional ? Completer<void>() : null;
+        final running = _run(job, started);
+        if (started == null) {
+          await running;
+        } else {
+          unawaited(running);
+          await started.future;
         }
       }
     } finally {
       _draining = false;
+    }
+  }
+
+  Future<void> _run(_Request job, Completer<void>? started) async {
+    try {
+      final scope = job.speculative ?? job.owner;
+      scope?.check();
+      if (_isBlocked) throw _blockedError;
+      if (_lastStarted != null) {
+        final delay = _lastStarted!.add(minimumInterval).difference(_now());
+        if (delay > Duration.zero) {
+          final waiting = _wait(delay);
+          await (scope?.until(waiting) ?? waiting);
+        }
+      }
+      if (_closed || job.generation != _generation) return;
+      if (_isBlocked) throw _blockedError;
+      scope?.check();
+      _lastStarted = _now();
+      final pending = job.request();
+      started?.complete();
+      final value = await (scope?.until(pending) ?? pending);
+      scope?.check();
+      if (_closed || job.generation != _generation) return;
+      // A response sent before a concurrent limit must not reset its backoff.
+      if (!_isBlocked) _rejections = 0;
+      if (job.owner == null) {
+        _remember(job.key, _Cached.value(value, _now().add(job.ttl)));
+      }
+      job.done.complete(value);
+    } on PcmCancelled catch (error) {
+      if (!job.done.isCompleted) job.done.completeError(error);
+    } on OnlineException catch (error) {
+      if (_closed) return;
+      final stale = job.generation != _generation;
+      var reported = error;
+      if (error.kind == OnlineErrorKind.rateLimited ||
+          (!stale && !job.optional && error.kind == OnlineErrorKind.rejected)) {
+        // A failed queued request does not extend the same cooldown.
+        if (!_isBlocked) {
+          final seconds = (60 * (1 << _rejections.clamp(0, 4))).clamp(60, 900);
+          _rejections++;
+          var until = _now().add(Duration(seconds: seconds));
+          if (error.retryAt != null && error.retryAt!.isAfter(until)) {
+            until = error.retryAt!;
+          }
+          _blockedUntil = until;
+          _blockKind = error.kind;
+        } else if (error.kind == OnlineErrorKind.rateLimited) {
+          // Concurrent responses may carry a longer server deadline. A queued
+          // blocked error only repeats the current deadline, so never extends it.
+          final retryAt = error.retryAt;
+          if (retryAt != null && retryAt.isAfter(_blockedUntil!)) {
+            _blockedUntil = retryAt;
+          }
+          _blockKind = OnlineErrorKind.rateLimited;
+        }
+        reported = error.withRetryAt(_blockedUntil!);
+      }
+      if (stale) return;
+      var until = _now().add(negativeTtl);
+      if (reported.retryAt != null && reported.retryAt!.isAfter(until)) {
+        until = reported.retryAt!;
+      }
+      if (job.speculative == null &&
+          job.owner == null &&
+          reported.cacheFailure) {
+        _remember(job.key, _Cached.error(reported, until));
+      }
+      if (!job.done.isCompleted) job.done.completeError(reported);
+    } catch (_) {
+      if (_closed || job.generation != _generation) return;
+      const error = OnlineException(OnlineErrorKind.transport);
+      if (job.speculative == null && job.owner == null) {
+        _remember(job.key, _Cached.error(error, _now().add(negativeTtl)));
+      }
+      if (!job.done.isCompleted) job.done.completeError(error);
+    } finally {
+      if (started != null && !started.isCompleted) started.complete();
+      if (job.done.isCompleted && identical(_pending[job.key], job)) {
+        _pending.remove(job.key);
+      }
     }
   }
 
@@ -273,12 +327,14 @@ class _Request {
     this.generation,
     this.speculative,
     this.owner,
+    this.optional,
   );
   final Object key;
   final Duration ttl;
   final Future<Object> Function() request;
   final int generation;
   final PcmCancellation? speculative, owner;
+  final bool optional;
   final done = Completer<Object>();
 }
 

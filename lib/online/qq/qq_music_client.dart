@@ -257,7 +257,7 @@ class QqMusicClient
     cancellation.check();
     if (_closed) throw const OnlineException(OnlineErrorKind.closed);
     if (item.kind == QqSearchKind.singer) {
-      final biography = await _coordinator.runTransient(
+      final biography = await _coordinator.runOptional(
         cancellation: cancellation,
         request: () async {
           final response = await _transport.send(
@@ -295,7 +295,7 @@ class QqMusicClient
     }
     // The wiki is a second source only after a successful empty biography.
     // Refusals, cooldowns and transport failures never trigger another read.
-    return _coordinator.runTransient(
+    return _coordinator.runOptional(
       cancellation: cancellation,
       request: () async {
         final root = await _json(

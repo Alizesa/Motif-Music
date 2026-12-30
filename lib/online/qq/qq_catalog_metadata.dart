@@ -3,6 +3,7 @@ import 'package:xml/xml.dart';
 import '../domain/online_error.dart';
 import 'qq_catalog_collection.dart';
 import 'qq_catalog_item.dart';
+import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 
 class QqCatalogMetadata {
@@ -83,7 +84,11 @@ String parseQqArtistBiography(String source) {
   }
   final code = document.findAllElements('code').firstOrNull?.innerText.trim();
   if (code != '0') {
-    throw const OnlineException(OnlineErrorKind.rejected);
+    throw OnlineException(
+      qqBusinessRateLimitCodes.contains(qqInt(code))
+          ? OnlineErrorKind.rateLimited
+          : OnlineErrorKind.rejected,
+    );
   }
   final info = document.findAllElements('info').firstOrNull;
   if (info == null) return '';
