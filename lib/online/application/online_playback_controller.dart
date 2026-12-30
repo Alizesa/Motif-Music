@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../audio/audio_engine.dart';
+import '../../audio/playback_sleep_timer.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../audio/controlled_encoded.dart';
 import '../../diagnostics/diagnostic_failure.dart';
@@ -61,7 +62,11 @@ class OnlinePlaybackController extends ChangeNotifier {
       engine.playWhenReady.listen((value) {
         if (_awaitingPlay && (!_opening || _openingEnded)) return;
         if (_playing && !value && !_opening) _saveProgress();
-        _playing = value;
+        // A pending open may report auto-play after the sleep deadline. Its
+        // engine transaction pauses again before committing the new media.
+        final sleeping = _sleepPausedGeneration == _generation;
+        if (value && sleeping && !_loading) _sleepPausedGeneration = null;
+        _playing = value && !(sleeping && _loading);
         _clearPreloadPause();
         if (!value && !_loading) _pausePreloadAfterCompletionSignal();
         _notify();
@@ -108,6 +113,10 @@ class OnlinePlaybackController extends ChangeNotifier {
         _completed = value;
         if (value && !_loading && !_engineFailed) {
           _saveProgress();
+          if (sleepTimer.completeCurrentTrack() ||
+              _sleepPausedGeneration == _generation) {
+            return;
+          }
           if (_current != null) {
             unawaited(_advance(automatic: true));
           } else if (_localFile != null) {
@@ -144,6 +153,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   final AudioEngine engine;
+  late final sleepTimer = PlaybackSleepTimer(onElapsed: _pauseForSleep);
+  int? _sleepPausedGeneration;
   final TrackPlaybackResolver resolver;
   final OnlinePlaybackSettingsController settings;
   final ConfirmLocalPlayback confirmLocal;
@@ -227,6 +238,8 @@ class OnlinePlaybackController extends ChangeNotifier {
       _confirmation == (generation: _generation, navigating: true);
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
+  bool get canSleepAfterCurrentTrack =>
+      _currentUri != null && !_loading && !_completed;
   String? get error =>
       _error ?? (!_loading && _engineFailed ? '播放失败，请重试。' : null);
   bool get canRetry => !_closed && !_loading && _retry != null && error != null;
@@ -590,6 +603,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _clearPreloadPause();
     _preloader.keepFor(track);
     _preloadCheckPosition = _preloadLastPosition = null;
+    sleepTimer.trackChanged();
     final generation = ++_generation;
     _intent?.cancel();
     final intent = _intent = PcmCancellation();
@@ -746,6 +760,8 @@ class OnlinePlaybackController extends ChangeNotifier {
           ]);
         }
         if (!isCurrent()) return;
+        if (_sleepPausedGeneration == generation) await engine.pause();
+        if (!isCurrent()) return;
         _stopWatchingControlled();
         commitQueue();
         _error = null;
@@ -854,6 +870,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) throw const PlaybackCancelled();
     final resume = reopen && isRestored;
     _resetPreload();
+    sleepTimer.trackChanged();
     final generation = ++_generation;
     final trace = diagnostics?.begin(DiagnosticOperation.playback);
     trace?.record(DiagnosticEvent.playbackRequested, {
@@ -880,6 +897,10 @@ class OnlinePlaybackController extends ChangeNotifier {
         });
         _beginOpening(generation);
         await engine.openQueue([track]);
+        if (_closed || generation != _generation) {
+          throw const PlaybackCancelled();
+        }
+        if (_sleepPausedGeneration == generation) await engine.pause();
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();
         }
@@ -936,6 +957,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   void releaseCatalogQueue() {
     if (_closed) return;
     _resetPreload();
+    sleepTimer.trackChanged();
     _generation++;
     _intent?.cancel();
     _stopWatchingControlled();
@@ -1048,6 +1070,7 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<void> togglePlay() async {
     if (_closed || _loading || !hasMedia) return;
+    _sleepPausedGeneration = null;
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
     if (_playing) _resetPreload();
     _action(action);
@@ -1075,6 +1098,26 @@ class OnlinePlaybackController extends ChangeNotifier {
     } catch (error) {
       if (_closed || generation != _generation) return;
       _action(action, error: error);
+      _report(error);
+    }
+  }
+
+  Future<void> _pauseForSleep() async {
+    if (_closed) return;
+    final generation = _generation;
+    _sleepPausedGeneration = generation;
+    _resetPreload();
+    _playing = false;
+    _notify();
+    try {
+      await _serializeEngine(() async {
+        if (_closed || generation != _generation) return;
+        await engine.pause();
+        _saveProgress();
+      });
+    } catch (error) {
+      if (_closed || generation != _generation) return;
+      _action(DiagnosticAction.pause, error: error);
       _report(error);
     }
   }
@@ -1137,6 +1180,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_hasSelection && snapshot.currentTrack == null) return;
     if (!_loading && snapshot.currentTrack?.uri != _currentUri) {
       _resetPreload();
+      sleepTimer.trackChanged();
       _startingAtPosition = false;
       _generation++;
       _intent?.cancel();
@@ -1192,6 +1236,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) return;
     _saveProgress();
     _closed = true;
+    sleepTimer.dispose();
     _resetPreload();
     settings.removeListener(_settingsChanged);
     resolver.sources.changes.removeListener(_resetPreload);
