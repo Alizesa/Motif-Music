@@ -516,7 +516,9 @@ void main() {
       reply = (_, _) => pending.future;
       await mount(t);
       await tab(t, '歌词');
-      await t.tap(find.byTooltip('设置'));
+      await t.tap(find.byKey(const Key('player-track-actions')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('播放设置'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 400));
       expect(find.text('SettingsFixture'), findsOneWidget);

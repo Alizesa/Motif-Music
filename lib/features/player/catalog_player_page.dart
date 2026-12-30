@@ -12,6 +12,7 @@ import '../../settings/online_playback_preferences.dart';
 import 'catalog_player_widgets.dart';
 import 'track_lyrics_pane.dart';
 import 'player_utility_bar.dart';
+import 'song_share.dart';
 
 class CatalogPlayerPage extends StatefulWidget {
   const CatalogPlayerPage({
@@ -36,7 +37,7 @@ class CatalogPlayerPage extends StatefulWidget {
   State<CatalogPlayerPage> createState() => _CatalogPlayerPageState();
 }
 
-enum _PlayerAction { settings }
+enum _PlayerAction { share }
 
 typedef _Details = ({
   QqTrack? track,
@@ -52,6 +53,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
     with SingleTickerProviderStateMixin {
   late final _tabs = TabController(length: 3, initialIndex: 1, vsync: this);
   var _index = 1;
+  var _sharing = false;
   late _Details _details;
   _Details get _snapshot {
     final p = widget.playback;
@@ -91,6 +93,22 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
 
   void _tabChanged() {
     if (_tabs.index != _index) setState(() => _index = _tabs.index);
+  }
+
+  Future<void> _share() async {
+    final info = _details;
+    if (_sharing || info.title == null) return;
+    setState(() => _sharing = true);
+    try {
+      await sharePlayerSong(
+        context,
+        title: info.title!,
+        artist: info.artist,
+        qqMid: info.track?.mid,
+      );
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
   }
 
   @override
@@ -149,19 +167,22 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
           if (narrowToolbar)
             PopupMenuButton<_PlayerAction>(
               tooltip: '更多操作',
+              enabled: !_sharing && info.title != null,
               itemBuilder: (_) => [
                 const PopupMenuItem(
-                  value: _PlayerAction.settings,
-                  child: Text('设置'),
+                  value: _PlayerAction.share,
+                  child: Text('分享歌曲'),
                 ),
               ],
-              onSelected: (_) => widget.onOpenSettings(),
+              onSelected: (_) => unawaited(_share()),
             )
           else ...[
             IconButton(
-              tooltip: '设置',
-              onPressed: widget.onOpenSettings,
-              icon: const Icon(Icons.settings_outlined),
+              tooltip: '分享歌曲',
+              onPressed: _sharing || info.title == null
+                  ? null
+                  : () => unawaited(_share()),
+              icon: const Icon(Icons.share_outlined),
             ),
           ],
         ],
