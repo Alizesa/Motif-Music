@@ -10,6 +10,7 @@ import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/features/account/qq_account_avatar.dart';
 import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
+import 'package:motif/features/player/catalog_playback_button.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
 import 'package:motif/library/data/library_database.dart';
@@ -549,6 +550,10 @@ void main() {
       expect(find.text('歌单里的歌'), findsOneWidget);
       expect(find.text('搜索打开的歌单\n真实介绍'), findsOneWidget);
       await checkDownloadMenu(t, '歌单里的歌');
+      expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
+      await t.tap(find.text('加入队列'));
+      await t.pumpAndSettle();
+      expect(find.text('已加入 1 首'), findsOneWidget);
       expect(engine.openCount, 0);
       await t.pageBack();
       await t.pumpAndSettle();
@@ -614,6 +619,8 @@ void main() {
         await t.tap(find.byKey(ValueKey('credit-$credit')));
         await t.pumpAndSettle();
         expect(find.text(song), findsOneWidget);
+        expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
+        expect(find.text('播放本页'), findsOneWidget);
         expect(
           find.text(credit.startsWith('singer-') ? '歌手的真实简介' : '专辑的真实简介'),
           findsOneWidget,
@@ -1234,6 +1241,11 @@ void main() {
         expect(find.text('清单里的歌'), findsOneWidget);
         expect(find.text('首页真实歌单简介\n第二段'), findsOneWidget);
         await checkDownloadMenu(t, '清单里的歌');
+        expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
+        await t.tap(find.text('加入队列'));
+        await t.pumpAndSettle();
+        expect(find.text('已加入 1 首'), findsOneWidget);
+        expect(engine.openCount, 0);
       }, signedIn: true);
     },
   );
@@ -1443,6 +1455,7 @@ void main() {
         ]);
         expect(find.text('雷达推荐曲'), findsOneWidget);
         expect(find.text('已加载 1 首'), findsOneWidget);
+        expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
         await t.tap(find.text('加入队列'));
         await t.pumpAndSettle();
         expect(find.text('已加入 1 首'), findsOneWidget);

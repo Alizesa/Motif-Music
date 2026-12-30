@@ -14,6 +14,7 @@ import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
 import '../player/catalog_player_widgets.dart';
+import '../player/catalog_playback_button.dart';
 import '../player/track_action_menu.dart';
 import 'catalog_detail_scaffold.dart';
 
@@ -151,13 +152,12 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
     final actions = tracks.isEmpty
         ? const <Widget>[]
         : <Widget>[
-            FilledButton.tonalIcon(
+            CatalogPlaybackButton.play(
               onPressed: () =>
                   widget.playback.playQueue(tracks, allowLargeCatalog: true),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('播放本页'),
+              label: '播放本页',
             ),
-            TextButton(
+            CatalogPlaybackButton.queue(
               onPressed: () {
                 final added = widget.playback.append(
                   tracks,
@@ -166,7 +166,6 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text('已加入 $added 首')));
               },
-              child: const Text('加入队列'),
             ),
           ];
     return CatalogDetailScaffold(

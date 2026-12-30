@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/features/home/qq_track_list_page.dart';
 import 'package:motif/features/player/catalog_player_widgets.dart';
+import 'package:motif/features/player/catalog_playback_button.dart';
 import 'package:motif/features/search/catalog_detail_scaffold.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
@@ -208,10 +209,14 @@ void main() {
       await open(t);
       expect(find.text('还没有喜欢的歌曲，请先在 QQ 音乐中收藏。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
-      final detail = t.widget<CatalogDetailScaffold>(
-        find.byType(CatalogDetailScaffold),
+      final buttons = find.byType(CatalogPlaybackButton);
+      expect(buttons, findsNWidgets(2));
+      expect(
+        t
+            .widgetList<CatalogPlaybackButton>(buttons)
+            .map((button) => button.onPressed),
+        everyElement(isNull),
       );
-      expect((detail.actions.first as FilledButton).onPressed, isNull);
       expect(engine.openCount, 0);
     },
   );

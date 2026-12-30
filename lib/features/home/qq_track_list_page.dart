@@ -10,6 +10,7 @@ import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_track.dart';
 import '../player/catalog_player_widgets.dart';
+import '../player/catalog_playback_button.dart';
 import '../player/track_action_menu.dart';
 import '../search/catalog_detail_scaffold.dart';
 
@@ -212,14 +213,12 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                   spacing: 12,
                   runSpacing: 10,
                   children: [
-                    FilledButton.icon(
+                    CatalogPlaybackButton.play(
                       onPressed: _loading || _tracks.isEmpty
                           ? null
                           : () => _play(0),
-                      icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('播放全部'),
                     ),
-                    OutlinedButton.icon(
+                    CatalogPlaybackButton.queue(
                       onPressed: _loading || _tracks.isEmpty
                           ? null
                           : () {
@@ -228,8 +227,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                                 SnackBar(content: Text('已加入 $count 首')),
                               );
                             },
-                      icon: const Icon(Icons.queue_music_rounded),
-                      label: const Text('加入队列'),
                     ),
                   ],
                 ),
@@ -305,12 +302,11 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         !liked ||
         widget.api.sessions.isCurrent(_session) && _session.credential != null;
     final actions = <Widget>[
-      FilledButton.tonalIcon(
+      CatalogPlaybackButton.play(
         onPressed: _loading || _tracks.isEmpty ? null : () => _play(0),
-        icon: const Icon(Icons.play_arrow_rounded),
-        label: Text(liked ? '播放全部' : '播放本页'),
+        label: liked ? '播放全部' : '播放本页',
       ),
-      TextButton(
+      CatalogPlaybackButton.queue(
         onPressed: _loading || _tracks.isEmpty
             ? null
             : () {
@@ -321,7 +317,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text('已加入 $count 首')));
               },
-        child: const Text('加入队列'),
       ),
     ];
     return CatalogDetailScaffold(
