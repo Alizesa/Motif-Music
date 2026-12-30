@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/online/qq/qq_track_comments.dart';
 
 import 'online_fakes.dart';
+import 'qq_auth_fakes.dart';
 
 QqTrack track({int? songId = 42, String mid = 'songMid001'}) => QqTrack(
   mid: mid,
@@ -51,6 +53,10 @@ void main() {
       'https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg',
     );
     expect(request.cancellation, same(cancellation));
+    expect(
+      request.userAgent,
+      'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
+    );
     expect(request.jsonBody, isNull);
     expect(request.formBody, {
       'uin': '0',
@@ -216,6 +222,74 @@ void main() {
       expect(transport.requests.last.formBody?['topid'], '42');
     },
   );
+
+  for (final songId in <int?>[42, null]) {
+    for (final refused in [false, true]) {
+      test(
+        'signed-in comments stay anonymous with songId=$songId, refused=$refused',
+        () async {
+          final sessions = await signedSession(
+            MemoryQqVault(),
+            id: '987654321',
+          );
+          final accountHttp = FakeQqAccountTransport();
+          accountHttp.reply = (_) async =>
+              fail('Comments used account transport');
+          final account = QqAccountApi(
+            sessions: sessions,
+            transport: accountHttp,
+          );
+          final transport = FakeQqTransport();
+          final client = QqMusicClient(
+            transport: transport,
+            accountApi: account,
+            coordinator: TestClock().coordinator(),
+          );
+          addTearDown(() async {
+            client.close();
+            account.close();
+            await sessions.close();
+          });
+          transport.reply = (request) async {
+            if (request.formBody case final form?) {
+              expect(form['uin'], '0');
+              expect(form['topid'], '42');
+              return jsonResponse(refused ? {'code': 403} : response());
+            }
+            final body = request.jsonBody!;
+            expect((body['comm'] as Map)['uin'], '0');
+            expect(
+              (body['req_1'] as Map)['module'],
+              'music.pf_song_detail_svr',
+            );
+            return moduleResponse({'track_info': songJson()});
+          };
+          expect(sessions.snapshot.credential, isNotNull);
+          final pending = client.trackComments(
+            track(songId: songId),
+            cancellation: PcmCancellation(),
+          );
+          if (refused) {
+            await expectLater(
+              pending,
+              throwsA(
+                isA<OnlineException>().having(
+                  (error) => error.kind,
+                  'kind',
+                  OnlineErrorKind.rejected,
+                ),
+              ),
+            );
+          } else {
+            expect((await pending).total, 1);
+          }
+          expect(transport.requests, hasLength(songId == null ? 2 : 1));
+          expect(accountHttp.requests, isEmpty);
+          expect(sessions.snapshot.credential, isNotNull);
+        },
+      );
+    }
+  }
 
   test('cancelled metadata reply never starts a comment request', () async {
     final transport = FakeQqTransport();

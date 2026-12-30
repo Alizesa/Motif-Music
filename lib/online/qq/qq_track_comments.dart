@@ -41,8 +41,9 @@ class QqTrackCommentPage {
   final bool hasMore;
 }
 
-/// Grounding: LX mobile c7ea485, src/utils/musicSdk/tx/comment.js,
-/// getComment/filterNewComment. `topid` is a numeric song ID, never a MID.
+/// Grounding: LX Music X 074b0b53, src/utils/musicSdk/tx/comment.js,
+/// getComment/filterNewComment. Anonymous POST form (`uin=0`), with the same
+/// endpoint over HTTPS. `topid` is a numeric song ID, never a MID.
 /// See doc/qq_track_comments_comparison.md for the source and limitations.
 QqHttpRequest qqTrackCommentsRequest(
   int songId, {

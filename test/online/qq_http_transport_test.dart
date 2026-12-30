@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/qq_track_comments.dart';
 
 import 'request_coordinator_test.dart' show kind;
 
@@ -102,18 +104,20 @@ void main() {
       final http = IoQqHttpTransport(client: client);
       addTearDown(http.close);
       await http.send(
-        QqHttpRequest(
-          uri: Uri.https(
-            'c.y.qq.com',
-            '/base/fcgi-bin/fcg_global_comment_h5.fcg',
-          ),
-          formBody: {'topid': '42', 'text': 'a & b=中文'},
-        ),
+        qqTrackCommentsRequest(42, cancellation: PcmCancellation()),
       );
       expect(client.method, 'POST');
       expect(Uri.splitQueryString(request.body! as String), {
+        'uin': '0',
+        'format': 'json',
+        'cid': '205360772',
+        'reqtype': '2',
+        'biztype': '1',
         'topid': '42',
-        'text': 'a & b=中文',
+        'cmd': '8',
+        'needmusiccrit': '1',
+        'pagenum': '0',
+        'pagesize': '20',
       });
       final headers = (request.headers as FakeHeaders).values;
       expect(
@@ -121,7 +125,21 @@ void main() {
         'application/x-www-form-urlencoded',
       );
       expect(headers.keys, isNot(contains('cookie')));
+      expect(headers.keys, isNot(contains('authorization')));
+      expect(headers.keys, isNot(contains('proxy-authorization')));
       expect(request.followRedirects, isFalse);
+
+      // Preserve coverage for form escaping beyond the numeric comment fields.
+      await http.send(
+        QqHttpRequest(
+          uri: endpoint,
+          formBody: {'topid': '42', 'text': 'a & b=中文'},
+        ),
+      );
+      expect(Uri.splitQueryString(request.body! as String), {
+        'topid': '42',
+        'text': 'a & b=中文',
+      });
     },
   );
 
