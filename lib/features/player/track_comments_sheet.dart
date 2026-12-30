@@ -495,7 +495,8 @@ class _CommentFeedPageState extends State<_CommentFeedPage>
         ),
       );
     }
-    if (feed.loading && feed.comments.isEmpty) {
+    if (feed.comments.isEmpty &&
+        (feed.loading || feed.total == null && feed.error == null)) {
       return const Center(child: CircularProgressIndicator());
     }
     if (feed.comments.isEmpty && feed.error == null) {
@@ -590,7 +591,13 @@ class _CommentRow extends StatelessWidget {
             child: Text(date, style: Theme.of(context).textTheme.bodySmall),
           ),
         const SizedBox(height: 8),
-        Text(comment.text, style: const TextStyle(height: 1.5)),
+        if (comment.text.isNotEmpty)
+          Text(comment.text, style: const TextStyle(height: 1.5)),
+        if (comment.images.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: TrackCommentImages(images: comment.images),
+          ),
         if (comment.replies.isNotEmpty)
           ExpansionTile(
             tilePadding: EdgeInsets.zero,

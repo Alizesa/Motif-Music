@@ -44,8 +44,9 @@ void main() {
               required cancellation,
             }) async {
               calls.add((sort, page));
-              if (sort == QqTrackCommentSort.hot && page == 2 && rejectHot)
+              if (sort == QqTrackCommentSort.hot && page == 2 && rejectHot) {
                 throw const OnlineException(OnlineErrorKind.transport);
+              }
               return QqTrackCommentPage(
                 comments: [
                   const QqTrackComment(
@@ -589,8 +590,10 @@ void main() {
     expect(find.byTooltip('本地歌曲没有在线歌曲 ID，暂不支持评论'), findsOneWidget);
   });
 
-  testWidgets('closing a standalone panel cancels its request', (tester) async {
-    PcmCancellation? token;
+  testWidgets('unresolved feeds show loading and close cancels both requests', (
+    tester,
+  ) async {
+    final tokens = <QqTrackCommentSort, PcmCancellation>{};
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -603,14 +606,17 @@ void main() {
                   QqTrackCommentSort sort = QqTrackCommentSort.latest,
                   required cancellation,
                 }) {
-                  token = cancellation;
+                  tokens[sort] = cancellation;
                   return Completer<QqTrackCommentPage>().future;
                 },
           ),
         ),
       ),
     );
+    expect(find.text('还没有评论'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
-    expect(token?.cancelled, isTrue);
+    expect(tokens, hasLength(2));
+    expect(tokens.values.map((token) => token.cancelled), everyElement(isTrue));
   });
 }

@@ -7,7 +7,7 @@
 | 定时 | 播放会话持有 `PlaybackSleepTimer`，离开页面仍生效。可选 10/20/30/60/90/120 分钟，或播完当前歌曲；到时暂停并将角标切回 off。播完当前歌曲拦截三种播放模式的自动切歌，手动切歌会取消这一模式；时长模式跨切歌保留。处理解析、原生打开、EOF 等待推荐续批期间到期的竞态。 |
 | 音效 | 复用已存在的 `AudioEngine.setEqualizer/setPreamp`，10 段 EQ、±12 dB 前级、平直/低音/人声/明亮预设及旁路开关。播放页与音频测试页共享状态；失败恢复前值，恢复也失败则显示未知状态和错误。角标为 on/off，状态无法确认时为 ?。设置仅保留到本次应用进程结束。 |
 | 下载 | 调用原有 `MotifHomePage._download → showTrackDownloadSheet → DownloadController`，不新增取址或写文件流程。 |
-| 评论 | 已对照 LX Music X 固定 SHA 核实匿名 POST 协议一致。数字 songId、最新评论及回复、总数角标、分页、手动重试、切歌取消和旧回包隔离。详情与字段证据见 `qq_track_comments_comparison.md`。未知总数显示 —，错误不伪装为 0，纯本地歌曲明确禁用并说明原因。 |
+| 评论 | 已对照 LX Music X 固定 SHA 核实匿名 POST 协议一致。数字 songId、热门/最新双页（页签与横滑、各自分页）、头像、评论图片与缩放预览、总数角标、手动重试、切歌取消和旧回包隔离。角标仍取最新总数。详情与字段证据见 `qq_track_comments_comparison.md`。未知总数显示 —，错误不伪装为 0，纯本地歌曲明确禁用并说明原因。 |
 | 更多 | 复用 `TrackActionMenu`，增加可配置图标/禁用态；播放页使用横向三点，包含歌曲下载、可用的歌手/专辑浏览和播放设置。已打开菜单保留打开时的歌曲快照。原列表菜单默认外观不变。 |
 
 工具栏使用五个 `Expanded`，48px 图标点击区与主题色角标。窄屏调整边距，矮横屏保留紧凑的进度/播放控制行；标签随系统字体缩放，角标限制放大并由 tooltip 提供完整状态/计数。移除标题栏重复下载入口，保留设置入口。
@@ -22,6 +22,8 @@
 
 验证使用仓库 `tool/test-dart-only.ps1` 同样的临时 `hooks.user_defines.motif_taglib.test-only-injected-reader: true`，跳过 TagLib 原生编译；所有测试带 `--no-pub --exclude-tags taglib-native --reporter expanded`。临时配置在结束前精确移除，不进入提交。首次直接运行 test 意外触发 TagLib 依赖原生编译，发现后立即终止；未执行应用构建或产出 APK/Windows 包。
 
+以下为首次功能栏交付的验证记录；本轮评论升级的 62 项测试范围和结果另见 `qq_track_comments_comparison.md`。
+
 | 范围 | 文件/结果 |
 | --- | --- |
 | 定时/播放 | `playback_sleep_timer_test`、`online_playback_controller_test`，42 项；包含推荐续批竞态先红后绿。 |
@@ -34,4 +36,4 @@
 
 下载严格校验和预加载失败不重试的实现未修改。回归覆盖截断/超长/错误格式拒绝、取消、写入失败，以及预加载错误隔离和不重复请求。
 
-遗留边界：真实评论服务未验证成功，本次匿名详情和评论请求均超时，详见 `qq_track_comments_comparison.md`；只读最新评论及随附回复，不含发布/点赞/热评切换。未打包或实机验证 Android/Windows 的 EQ、系统媒体事件顺序和后台挂起后 Timer 的唤醒时机。定时不跨进程恢复；进程被系统结束后无法保证到时回调。
+遗留边界：真实评论服务仍未验证成功，前次匿名详情和评论请求均超时，详见 `qq_track_comments_comparison.md`；评论已升级为只读热门/最新双页及随附回复，头像和热门 Pic 图片/大图预览见上述对照文档；不含发布/点赞。未打包或实机验证 Android/Windows 的 EQ、系统媒体事件顺序和后台挂起后 Timer 的唤醒时机。定时不跨进程恢复；进程被系统结束后无法保证到时回调。
