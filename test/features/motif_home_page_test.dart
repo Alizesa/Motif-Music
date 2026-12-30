@@ -588,6 +588,21 @@ void main() {
             'songlist': [songJson()..['name'] = '歌手热门曲目'],
           });
         }
+        if (method == 'GetAlbumList') {
+          expect((rpc['param'] as Map)['singerMid'], 'artist001');
+          return jsonResponse({
+            'code': 0,
+            'artist': {
+              'code': 0,
+              'data': {
+                'albumList': [
+                  {'albumMid': 'album001', 'albumName': '歌手名下的专辑'},
+                ],
+                'total': 1,
+              },
+            },
+          });
+        }
         expect((rpc['param'] as Map)['albumMid'], 'album001');
         if (method == 'GetAlbumDetail') {
           return moduleResponse({
@@ -625,6 +640,20 @@ void main() {
           find.text(credit.startsWith('singer-') ? '歌手的真实简介' : '专辑的真实简介'),
           findsOneWidget,
         );
+        if (credit.startsWith('singer-')) {
+          await t.tap(find.widgetWithText(Tab, '专辑'));
+          await t.pumpAndSettle();
+          await t.tap(find.text('歌手名下的专辑'));
+          await t.pumpAndSettle();
+          expect(find.text('专辑曲目'), findsOneWidget);
+          expect(find.byKey(const Key('mini-open-player')), findsOneWidget);
+          expect(engine.openCount, 1);
+          await t.pageBack();
+          await t.pumpAndSettle();
+          expect(find.text('歌手名下的专辑'), findsOneWidget);
+          expect(t.widget<TabBar>(find.byType(TabBar)).controller!.index, 1);
+          expect(calls.where((call) => call == 'GetAlbumList'), hasLength(1));
+        }
         await t.pageBack();
         await t.pumpAndSettle();
         expect(find.text('本曲歌手'), findsOneWidget);
@@ -633,6 +662,9 @@ void main() {
       expect(calls, [
         'get_singer_detail_info',
         'biography',
+        'GetAlbumList',
+        'GetAlbumSongList',
+        'GetAlbumDetail',
         'GetAlbumSongList',
         'GetAlbumDetail',
       ]);

@@ -33,6 +33,7 @@ import 'qq_public_search.dart';
 import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 import 'qq_rpc_error.dart';
+import 'qq_singer_albums.dart';
 import 'qq_track.dart';
 
 part 'qq_media_candidate.dart';
@@ -188,6 +189,63 @@ class QqMusicClient
     );
     check();
     return result;
+  }
+
+  Future<QqSingerAlbumPage> singerAlbums(
+    QqCatalogItem singer, {
+    required int offset,
+    required PcmCancellation cancellation,
+  }) async {
+    final rpc = qqSingerAlbumsRpc(singer, offset);
+    final account = accountApi, sessions = account?.sessions;
+    if (sessions?.status == QqSessionStatus.loading) {
+      await sessions!.initialize();
+    }
+    final owner = sessions?.snapshot;
+    void check() {
+      cancellation.check();
+      if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+      if (owner != null && !sessions!.isCurrent(owner)) {
+        throw const OnlineException(OnlineErrorKind.sessionChanged);
+      }
+    }
+
+    check();
+    if (owner?.credential != null) {
+      return account!.singerAlbums(
+        singer,
+        offset: offset,
+        cancellation: cancellation,
+        session: owner,
+      );
+    }
+    final page = await _coordinator.runTransient(
+      cancellation: cancellation,
+      request: () async {
+        check();
+        final data = await _publicCatalogData(
+          QqHttpRequest(
+            uri: _musicUri,
+            userAgent: qqWebUserAgent,
+            origin: 'https://y.qq.com',
+            cancellation: cancellation,
+            jsonBody: {
+              'comm': {...qqWebComm(), 'ct': 19, 'cv': 0},
+              'artist': {
+                'module': rpc.module,
+                'method': rpc.method,
+                'param': rpc.params,
+              },
+            },
+          ),
+          'artist',
+        );
+        check();
+        return parseQqSingerAlbumPage(data, offset);
+      },
+    );
+    check();
+    return page;
   }
 
   /// Optional public prose has its own owner and never blocks song pages.

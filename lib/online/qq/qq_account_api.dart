@@ -20,6 +20,7 @@ import 'qq_home_parser.dart';
 import 'qq_request_protocol.dart';
 import 'qq_response_parser.dart';
 import 'qq_rpc_error.dart';
+import 'qq_singer_albums.dart';
 import 'qq_track.dart';
 
 enum _Comm { playback, personalized, playlist, web, signedApp }
@@ -911,6 +912,26 @@ class QqAccountApi {
       cancellation: cancellation,
     );
     return parseQqPlaylistPage(data, offset: offset, size: size);
+  }
+
+  Future<QqSingerAlbumPage> singerAlbums(
+    QqCatalogItem singer, {
+    required int offset,
+    required PcmCancellation cancellation,
+    QqSessionSnapshot? session,
+  }) async {
+    final rpc = qqSingerAlbumsRpc(singer, offset);
+    final data = await _call(
+      'singer-albums:${singer.id}:$offset',
+      rpc.module,
+      rpc.method,
+      rpc.params,
+      requestKey: 'artist',
+      comm: _Comm.personalized,
+      cancellation: cancellation,
+      captured: session,
+    );
+    return parseQqSingerAlbumPage(data, offset);
   }
 
   Future<QqPlaylistPage> collectionTracks(

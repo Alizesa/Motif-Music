@@ -427,6 +427,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       playback: _playback,
       item: item,
       onDownload: _download,
+      onOpenCollection: _openCollection,
     ),
   );
 

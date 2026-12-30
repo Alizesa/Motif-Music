@@ -26,6 +26,8 @@ class CatalogDetailScaffold extends StatelessWidget {
     this.scrollController,
     this.showHero = true,
     this.showBackButton = true,
+    this.tabController,
+    this.tabs = const [],
   });
 
   final String title;
@@ -43,6 +45,8 @@ class CatalogDetailScaffold extends StatelessWidget {
   final ScrollController? scrollController;
   final bool showHero;
   final bool showBackButton;
+  final TabController? tabController;
+  final List<CatalogDetailTab> tabs;
 
   @override
   Widget build(BuildContext context) {
@@ -51,37 +55,49 @@ class CatalogDetailScaffold extends StatelessWidget {
     final topPadding = hasAppBar ? 0.0 : MediaQuery.paddingOf(context).top;
     final canPop = Navigator.of(context).canPop();
     final heroHeight = _heroHeight(context, collapseToTitleBar);
-    final scrollView = CustomScrollView(
-      key: scrollKey,
-      controller: scrollController,
-      slivers: [
-        if (showHero)
-          SliverPersistentHeader(
-            pinned: collapseToTitleBar,
-            delegate: _CatalogHeroDelegate(
-              title: title,
-              cover: cover,
-              coverIcon: coverIcon,
-              subtitle: subtitle,
-              metadata: metadata,
-              actions: actions,
-              circularCover: circularCover,
-              collapseToTitleBar: collapseToTitleBar,
-              showBackButton: showBackButton && canPop,
-              heroHeight: heroHeight,
-              topPadding: topPadding,
-            ),
+    final headerSlivers = <Widget>[
+      if (showHero)
+        SliverPersistentHeader(
+          pinned: collapseToTitleBar,
+          delegate: _CatalogHeroDelegate(
+            title: title,
+            cover: cover,
+            coverIcon: coverIcon,
+            subtitle: subtitle,
+            metadata: metadata,
+            actions: actions,
+            circularCover: circularCover,
+            collapseToTitleBar: collapseToTitleBar,
+            showBackButton: showBackButton && canPop,
+            heroHeight: heroHeight,
+            topPadding: topPadding,
           ),
-        if (showHero && description?.trim().isNotEmpty == true)
-          SliverToBoxAdapter(
-            child: _CatalogIntroduction(
-              key: ValueKey(description!.trim()),
-              description: description!.trim(),
-            ),
+        ),
+      if (showHero && description?.trim().isNotEmpty == true)
+        SliverToBoxAdapter(
+          child: _CatalogIntroduction(
+            key: ValueKey(description!.trim()),
+            description: description!.trim(),
           ),
-        ...slivers,
-      ],
-    );
+        ),
+    ];
+    final Widget scrollView;
+    if (tabs.isNotEmpty) {
+      assert(showHero && tabController?.length == tabs.length);
+      scrollView = _CatalogTabbedScrollView(
+        key: scrollKey,
+        headerSlivers: headerSlivers,
+        controller: tabController!,
+        tabs: tabs,
+        scrollController: scrollController,
+      );
+    } else {
+      scrollView = CustomScrollView(
+        key: scrollKey,
+        controller: scrollController,
+        slivers: [...headerSlivers, ...slivers],
+      );
+    }
     final content = Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -139,6 +155,131 @@ class CatalogDetailScaffold extends StatelessWidget {
     final contentHeight = 104 + (scale - 1) * 40;
     return contentHeight + titleBand;
   }
+}
+
+/// Each tab retains its own inner scroll position beneath one shared header.
+class CatalogDetailTab {
+  const CatalogDetailTab({
+    required this.label,
+    required this.scrollKey,
+    required this.slivers,
+  });
+  final String label;
+  final Key scrollKey;
+  final List<Widget> slivers;
+}
+
+class _CatalogTabbedScrollView extends StatefulWidget {
+  const _CatalogTabbedScrollView({
+    super.key,
+    required this.headerSlivers,
+    required this.controller,
+    required this.tabs,
+    this.scrollController,
+  });
+  final List<Widget> headerSlivers;
+  final TabController controller;
+  final List<CatalogDetailTab> tabs;
+  final ScrollController? scrollController;
+
+  @override
+  State<_CatalogTabbedScrollView> createState() =>
+      _CatalogTabbedScrollViewState();
+}
+
+class _CatalogTabbedScrollViewState extends State<_CatalogTabbedScrollView> {
+  // The hero and tab strip are separately pinned slivers. Each obstruction
+  // needs its own injector so neither can cover the first inner list row.
+  final _heroOverlap = SliverOverlapAbsorberHandle();
+  final _tabsOverlap = SliverOverlapAbsorberHandle();
+
+  @override
+  void dispose() {
+    _heroOverlap.dispose();
+    _tabsOverlap.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tabBar = TabBar(
+      controller: widget.controller,
+      tabs: [for (final tab in widget.tabs) Tab(text: tab.label)],
+    );
+    return NestedScrollView(
+      controller: widget.scrollController,
+      headerSliverBuilder: (context, innerBoxIsScrolled) => [
+        SliverOverlapAbsorber(
+          handle: _heroOverlap,
+          sliver: widget.headerSlivers.first,
+        ),
+        ...widget.headerSlivers.skip(1),
+        SliverOverlapAbsorber(
+          handle: _tabsOverlap,
+          sliver: SliverPersistentHeader(
+            pinned: true,
+            delegate: _CatalogTabBarDelegate(tabBar),
+          ),
+        ),
+      ],
+      body: TabBarView(
+        controller: widget.controller,
+        children: [
+          for (final tab in widget.tabs)
+            _CatalogTabPage(
+              key: ValueKey(tab.label),
+              tab: tab,
+              heroOverlap: _heroOverlap,
+              tabsOverlap: _tabsOverlap,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CatalogTabPage extends StatelessWidget {
+  const _CatalogTabPage({
+    super.key,
+    required this.tab,
+    required this.heroOverlap,
+    required this.tabsOverlap,
+  });
+  final CatalogDetailTab tab;
+  final SliverOverlapAbsorberHandle heroOverlap, tabsOverlap;
+
+  @override
+  Widget build(BuildContext context) {
+    // PageStorage restores the selected page. Keeping hidden inner scrollables
+    // alive would attach them to the same NestedScrollView coordinator, which
+    // also scrolls hidden lists whenever the visible list moves.
+    return CustomScrollView(
+      key: tab.scrollKey,
+      slivers: [
+        SliverOverlapInjector(handle: heroOverlap),
+        SliverOverlapInjector(handle: tabsOverlap),
+        ...tab.slivers,
+      ],
+    );
+  }
+}
+
+class _CatalogTabBarDelegate extends SliverPersistentHeaderDelegate {
+  const _CatalogTabBarDelegate(this.tabBar);
+  final TabBar tabBar;
+  @override
+  double get minExtent => tabBar.preferredSize.height;
+  @override
+  double get maxExtent => minExtent;
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => Material(color: Theme.of(context).colorScheme.surface, child: tabBar);
+  @override
+  bool shouldRebuild(covariant _CatalogTabBarDelegate oldDelegate) =>
+      tabBar != oldDelegate.tabBar;
 }
 
 /// Expands in normal scroll flow so prose cannot change the pinned hero's
