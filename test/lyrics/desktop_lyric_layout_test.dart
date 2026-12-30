@@ -81,6 +81,46 @@ void main() {
       },
     );
   }
+  for (final manualBreak in [false, true]) {
+    test(
+      'horizontal ${manualBreak ? "explicit" : "automatic"} wraps center both glyphs and highlight boxes',
+      () async {
+        final text = manualBreak ? 'AAAAAA\nAA' : 'AAAAAAAAAAA';
+        final layout = DesktopLyricLayout.build(
+          LyricLine(0, text, words: [LyricWord(0, 1000, text)]),
+          const DesktopLyricSettings(),
+          (width: manualBreak ? 800 : 160, height: 600, scale: 1.0),
+        );
+        addTearDown(layout.dispose);
+        expect(layout.pages, hasLength(1));
+        final width = layout.width(0);
+        final pixels = await layout.raster(0);
+        final boxes = layout.highlights(0, 1000);
+        expect(boxes.length, greaterThanOrEqualTo(8));
+        expect(
+          boxes[boxes.length - 2] - boxes[boxes.length - 4],
+          lessThan(boxes[2] - boxes[0]),
+        );
+        for (var i = 0; i < boxes.length; i += 4) {
+          expect((boxes[i] + boxes[i + 2]) / 2, closeTo(width / 2, 1));
+          // Verify the actual white glyph mask uses the same centered origin
+          // as the per-word clipping boxes; ignore the dark shadow pixels.
+          var left = width, right = -1;
+          for (var y = boxes[i + 1]; y < boxes[i + 3]; y++) {
+            for (var x = 0; x < width; x++) {
+              final at = (y * width + x) * 4;
+              if (pixels[at] > 190 && pixels[at + 3] > 190) {
+                if (x < left) left = x;
+                if (x > right) right = x;
+              }
+            }
+          }
+          expect(right, greaterThanOrEqualTo(left));
+          expect((left + right + 1) / 2, closeTo(width / 2, 2));
+        }
+      },
+    );
+  }
   for (final vertical in [false, true]) {
     test(
       'long mixed lyrics page within the display and word clock ($vertical)',

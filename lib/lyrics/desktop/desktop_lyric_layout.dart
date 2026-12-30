@@ -109,6 +109,7 @@ final class DesktopLyricLayout {
       () => TextPainter(
         text: TextSpan(text: value, style: style),
         textDirection: TextDirection.ltr,
+        textAlign: vertical ? TextAlign.start : TextAlign.center,
         textWidthBasis: TextWidthBasis.longestLine,
       )..layout(maxWidth: vertical ? double.infinity : width.toDouble()),
     );

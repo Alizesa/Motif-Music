@@ -39,7 +39,9 @@ class DesktopLyricWindow {
   BYTE alpha_ = 255;
   bool vertical_ = false, moved_ = false;
   bool locked_ = false, pressing_ = false;
-  POINT saved_{}, down_{};
+  // A dragged horizontal mask keeps its center; a vertical mask keeps its left.
+  // Both orientations keep their top edge when the next mask changes size.
+  POINT saved_anchor_{}, down_{};
   std::function<void()> display_changed_, lock_requested_;
   std::function<BOOL(POINT*)> cursor_pos_;
   std::function<SHORT(int)> key_state_;

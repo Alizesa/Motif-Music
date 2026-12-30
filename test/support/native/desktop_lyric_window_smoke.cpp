@@ -41,6 +41,11 @@ int main() {
       return 4;
     const HWND hwnd = FindWindowW(L"MotifDesktopLyricOverlay", nullptr);
     if (!hwnd || GetWindow(hwnd, GW_OWNER) || !IsWindowVisible(hwnd)) return 5;
+    const RECT area = lyrics.WorkArea();
+    RECT initial{};
+    GetWindowRect(hwnd, &initial);
+    if (initial.left != area.left + (area.right - area.left - 32) / 2)
+      return 20;
     const LONG_PTR required =
         WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
     if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & required) != required) return 6;
@@ -49,6 +54,17 @@ int main() {
     if (!IsIconic(main) || !IsWindowVisible(hwnd) ||
         !lyrics.Highlight(2, {0, 0, 16, 16}))
       return 8;
+    RECT dragged{initial.left, area.top + (area.bottom - area.top) / 2,
+                 initial.right, area.top + (area.bottom - area.top) / 2 + 16};
+    SendMessageW(hwnd, WM_MOVING, 0, reinterpret_cast<LPARAM>(&dragged));
+    const std::vector<uint8_t> narrow(17 * 16 * 4, 255);
+    if (!lyrics.Present(20, 17, 16, narrow, {}, 80, false, false)) return 21;
+    RECT resized{};
+    GetWindowRect(hwnd, &resized);
+    if (resized.left + 17 / 2 != dragged.left + 32 / 2 ||
+        resized.top != dragged.top)
+      return 22;
+    if (!lyrics.Present(2, 32, 16, pixels, {}, 80, false, false)) return 23;
     SendMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, 0);
     SendMessageW(hwnd, WM_LBUTTONUP, 0, 0);
     SendMessageW(hwnd, WM_TIMER, 1, 0);
@@ -80,6 +96,14 @@ int main() {
     if (r.right - r.left != 16 || r.bottom - r.top != 32 ||
         !lyrics.Highlight(2, {}))
       return 10;
+    if (!lyrics.Present(30, 16, 32, pixels, {}, 100, true, false)) return 24;
+    RECT vertical_drag{initial.left, dragged.top, initial.left + 16,
+                       dragged.top + 32};
+    SendMessageW(hwnd, WM_MOVING, 0, reinterpret_cast<LPARAM>(&vertical_drag));
+    if (!lyrics.Present(31, 32, 16, pixels, {}, 100, true, true)) return 25;
+    GetWindowRect(hwnd, &resized);
+    if (resized.left != vertical_drag.left || resized.top != vertical_drag.top)
+      return 26;
     lyrics.Hide();
     if (IsWindowVisible(hwnd)) return 11;
     if (!lyrics.Present(4, 32, 16, pixels, {}, 30, false, false)) return 12;

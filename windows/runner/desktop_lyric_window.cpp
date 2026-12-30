@@ -139,10 +139,10 @@ bool DesktopLyricWindow::Present(int id, int w, int h,
   vertical_ = vertical;
   const RECT a = WorkArea();
   const LONG margin = static_cast<LONG>(24 * Scale());
-  POINT where{moved_     ? saved_.x
+  POINT where{moved_     ? saved_anchor_.x - (vertical ? 0 : w / 2)
               : vertical ? a.right - w - margin
                          : a.left + (a.right - a.left - w) / 2,
-              moved_     ? saved_.y
+              moved_     ? saved_anchor_.y
               : vertical ? a.top + (a.bottom - a.top - h) / 2
                          : a.bottom - h - 2 * margin};
   where.x = Limit(where.x, a.left, a.right - w);
@@ -247,7 +247,8 @@ LRESULT CALLBACK DesktopLyricWindow::Procedure(HWND hwnd, UINT message,
       const LONG x = Limit(r->left, a.left, a.right - (r->right - r->left));
       const LONG y = Limit(r->top, a.top, a.bottom - (r->bottom - r->top));
       OffsetRect(r, x - r->left, y - r->top);
-      self->saved_ = {r->left, r->top};
+      self->saved_anchor_ = {
+          r->left + (self->vertical_ ? 0 : (r->right - r->left) / 2), r->top};
       self->moved_ = true;
       return TRUE;
     }

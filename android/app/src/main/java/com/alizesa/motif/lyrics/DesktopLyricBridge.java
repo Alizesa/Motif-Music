@@ -38,7 +38,9 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
   private MethodChannel.Result permissionResult;
   private MaskView overlay;
   private WindowManager.LayoutParams params;
-  private int frame = -1, savedX, savedY;
+  // Horizontal lyrics retain their center as the mask width changes after a drag.
+  // Vertical lyrics retain their left edge, as before. Both retain their top edge.
+  private int frame = -1, savedAnchorX, savedY;
   private boolean moved, vertical;
 
   public DesktopLyricBridge(Activity activity, BinaryMessenger messenger) {
@@ -187,7 +189,7 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
     }
     Rect a = available();
     int margin = Math.round(24 * activity.getResources().getDisplayMetrics().density);
-    position(moved ? savedX
+    position(moved ? savedAnchorX - (side ? 0 : w / 2)
             : side ? a.width() - w - margin
                    : (a.width() - w) / 2,
         moved      ? savedY
@@ -278,7 +280,7 @@ public final class DesktopLyricBridge implements MethodChannel.MethodCallHandler
             dragging = true;
           }
           position(originX + Math.round(dx), originY + Math.round(dy));
-          savedX = params.x;
+          savedAnchorX = params.x + (vertical ? 0 : params.width / 2);
           savedY = params.y;
           moved = true;
           try {
