@@ -1,0 +1,37 @@
+# 播放页功能栏交付记录（2026-12-30）
+
+五个入口按“定时、音效、下载、评论、更多”均分一排，位于进度条上方。实现以现有播放控制器、音频引擎、下载入口和歌曲菜单为依据；本轮消息未附可读取的截图，布局按文字要求落实，未作像素级截图对照。
+
+| 功能 | 方案与行为 |
+| --- | --- |
+| 定时 | 播放会话持有 `PlaybackSleepTimer`，离开页面仍生效。可选 10/20/30/60/90/120 分钟，或播完当前歌曲；到时暂停并将角标切回 off。播完当前歌曲拦截三种播放模式的自动切歌，手动切歌会取消这一模式；时长模式跨切歌保留。处理解析、原生打开、EOF 等待推荐续批期间到期的竞态。 |
+| 音效 | 复用已存在的 `AudioEngine.setEqualizer/setPreamp`，10 段 EQ、±12 dB 前级、平直/低音/人声/明亮预设及旁路开关。播放页与音频测试页共享状态；失败恢复前值，恢复也失败则显示未知状态和错误。角标为 on/off，状态无法确认时为 ?。设置仅保留到本次应用进程结束。 |
+| 下载 | 调用原有 `MotifHomePage._download → showTrackDownloadSheet → DownloadController`，不新增取址或写文件流程。 |
+| 评论 | 优先核查 MusicOne，QQ 源没有评论实现，因此依据 LX mobile 固定 SHA 的协议独立实现。匿名 POST、数字 songId、最新评论及回复、总数角标、分页、手动重试、切歌取消和旧回包隔离。详情与字段证据见 `qq_track_comments_comparison.md`。未知总数显示 —，错误不伪装为 0，纯本地歌曲明确禁用并说明原因。 |
+| 更多 | 复用 `TrackActionMenu`，增加可配置图标/禁用态；播放页使用横向三点，包含歌曲下载、可用的歌手/专辑浏览和播放设置。已打开菜单保留打开时的歌曲快照。原列表菜单默认外观不变。 |
+
+工具栏使用五个 `Expanded`，48px 图标点击区与主题色角标。窄屏调整边距，矮横屏保留紧凑的进度/播放控制行；标签随系统字体缩放，角标限制放大并由 tooltip 提供完整状态/计数。移除标题栏重复下载入口，保留设置入口。
+
+本地提交：
+
+- `83b7b91`：定时控制器、选择面板及加载/完成保护。
+- `7999448`：共享音效控制器、EQ/前级设置面板及音频测试页同步。
+- `efaabc9`：评论协议、取消/分页面板、角标和接口证据。
+- `9c91073`：定时到期后，等待中的推荐续批不能继续自动切歌。
+- 五按钮集成、下载/更多复用和本报告同一提交，具体 SHA 见本次交付消息及本地 git log。未 push。
+
+验证使用仓库 `tool/test-dart-only.ps1` 同样的临时 `hooks.user_defines.motif_taglib.test-only-injected-reader: true`，跳过 TagLib 原生编译；所有测试带 `--no-pub --exclude-tags taglib-native --reporter expanded`。临时配置在结束前精确移除，不进入提交。首次直接运行 test 意外触发 TagLib 依赖原生编译，发现后立即终止；未执行应用构建或产出 APK/Windows 包。
+
+| 范围 | 文件/结果 |
+| --- | --- |
+| 定时/播放 | `playback_sleep_timer_test`、`online_playback_controller_test`，42 项；包含推荐续批竞态先红后绿。 |
+| 音效 | `audio_effects_controller_test`、`mpv_audio_engine_test`，16 项。 |
+| 评论/传输 | `qq_track_comments_test`、`track_comments_sheet_test`、`qq_http_transport_test`，26 项。 |
+| 播放页/导航 | `player_utility_bar_test`、`catalog_lyrics_page_test`、`motif_home_page_test`，83 项。深浅主题、320×568 的 2 倍字体、720×320 横屏、1280×720 桌面，五等分/位于进度条上方/播放控件可点击，以及切歌和菜单快照。 |
+| 下载/预加载 | `download_controller_test`、`lx_download_test`、`download_page_test`、`next_track_preload_test`、`qq_preload_test`，104 项通过，另 1 项带 `taglib-native` 标记的原生测试按约定跳过。 |
+
+共 271 项测试通过，1 项原生测试按约定跳过。恢复原始 pubspec 后运行 `flutter analyze --no-pub`，无问题；`git diff --check` 通过。
+
+下载严格校验和预加载失败不重试的实现未修改。回归覆盖截断/超长/错误格式拒绝、取消、写入失败，以及预加载错误隔离和不重复请求。
+
+遗留边界：真实评论服务未验证成功，单次 ID 核验超时后即停止；只读最新评论及随附回复，不含发布/点赞/热评切换。未打包或实机验证 Android/Windows 的 EQ、系统媒体事件顺序和后台挂起后 Timer 的唤醒时机。定时不跨进程恢复；进程被系统结束后无法保证到时回调。

@@ -161,24 +161,50 @@ void main() {
   }
 
   Future<void> selectSearchSong(WidgetTester tester) async {
-    transport.reply = (request) async =>
-        request.jsonBody!.containsKey(qqPublicSearchModule)
-        ? searchResponse()
-        : moduleResponse({
-            'midurlinfo': [
+    transport.reply = (request) async {
+      if (request.formBody != null) {
+        return jsonResponse({
+          'code': 0,
+          'comment': {
+            'commenttotal': 12,
+            'commentlist': [
               {
-                'result': 0,
-                'songmid': 'songMid001',
-                'purl': 'M500media001.mp3',
+                'rootcommentid': '1',
+                'commentid': '1',
+                'rootcommentnick': '@Listener',
+                'rootcommentcontent': 'Comment fixture',
               },
             ],
-            'sip': ['https://audio.example/'],
-          });
+          },
+        });
+      }
+      return request.jsonBody!.containsKey(qqPublicSearchModule)
+          ? searchResponse()
+          : moduleResponse({
+              'midurlinfo': [
+                {
+                  'result': 0,
+                  'songmid': 'songMid001',
+                  'purl': 'M500media001.mp3',
+                },
+              ],
+              'sip': ['https://audio.example/'],
+            });
+    };
     await openSearch(tester);
     await submitQuery(tester);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('qq-track-songMid001')));
     await tester.pumpAndSettle();
+  }
+
+  void checkPlayerCommentRequest({int totalRequests = 3}) {
+    // Opening the full player fetches the comment count, without reopening
+    // audio or requesting lyrics before the lyric tab is selected.
+    expect(transport.requests, hasLength(totalRequests));
+    final request = transport.requests.where((r) => r.formBody != null).single;
+    expect(request.uri.path, '/base/fcgi-bin/fcg_global_comment_h5.fcg');
+    expect(request.formBody?['topid'], '42');
   }
 
   void setPhoneView(WidgetTester tester, Size size) {
@@ -1817,7 +1843,7 @@ void main() {
         expect(find.byKey(const Key('catalog-seek')), findsOneWidget);
         expect(mini, findsNothing);
         expect(engine.openCount, 1);
-        expect(transport.requests, hasLength(2));
+        checkPlayerCommentRequest();
       });
     },
   );
@@ -1979,7 +2005,7 @@ void main() {
           findsOneWidget,
         );
         expect(engine.openCount, 1);
-        expect(transport.requests, hasLength(2));
+        checkPlayerCommentRequest();
       });
     },
   );
@@ -2231,7 +2257,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('mini-open-player')));
       await tester.pumpAndSettle();
-      expect(transport.requests, hasLength(2));
+      checkPlayerCommentRequest();
       transport.reply = (r) async {
         final part = r.jsonBody!['lyric'] as Map;
         expect((part['param'] as Map)['songMID'], 'songMid001');
@@ -2246,7 +2272,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('player-pane-2')));
       await tester.pumpAndSettle();
       expect(find.text('测试的第一句'), findsOneWidget);
-      expect(transport.requests, hasLength(3));
+      checkPlayerCommentRequest(totalRequests: 4);
       expect(engine.openCount, 1);
       await tester.pageBack();
       await tester.pumpAndSettle();

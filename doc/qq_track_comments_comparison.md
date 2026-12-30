@@ -1,6 +1,6 @@
 # 当前歌曲评论接口依据
 
-2026-12-30，仅核对本地上游源码和 Git 对象；未在上游目录运行构建、测试或下载音频。
+2026-12-30，实现依据为本地上游源码和 Git 对象；另作一次有界元数据实网核验，结果见下。未在上游目录运行构建、测试或下载音频。
 
 - 优先检查 MusicOne：仓库 https://github.com/HGODLK/MusicOne ，本地 `/home/hatch/workspace/projects/MusicOne`，SHA `aaac6059fa8ba79783254f6f4959a0df2c173ec8`。检索 `source-packs/qq/src` 的 `comment`、`Comment`、`评论`，只有首页标签过滤等内容，没有歌曲评论查询实现；未虚构 MusicOne 评论 API。
 - 采用 LX mobile：仓库 https://github.com/lyswhut/lx-music-mobile ，本地 `/home/hatch/workspace/projects/lx-music-mobile`，SHA `c7ea485b7c4009fb708c043b4003269ddbe1b54f`，文件 `src/utils/musicSdk/tx/comment.js`。固定版本：https://github.com/lyswhut/lx-music-mobile/blob/c7ea485b7c4009fb708c043b4003269ddbe1b54f/src/utils/musicSdk/tx/comment.js 。本次是协议和字段的独立 Dart 实现，未复用上游全局请求对象或表情映射表。
@@ -25,7 +25,7 @@
 
 ## 边界与验证
 
-- 未对真实歌曲做联网验证；HTTPS 评论服务在不同地区的可用性以实际运行为准。HTTP 错误、挑战页面、错误码、无效响应均明确报错，不自动改协议或反复请求。
+- 单次实网 smoke 在精确 MID → 数字歌曲 ID 核验阶段 12 秒超时，没有 HTTP/业务响应；未继续猜 ID 请求评论，未重试。没有取得真实评论响应，总数未知，不能据此判断评论端点服务状态。HTTPS 评论服务在不同地区的可用性以实际运行为准。HTTP 错误、挑战页面、错误码、无效响应均明确报错，不自动改协议或反复请求。
 - 只读最新评论及随附回复，不发送评论、不点赞、不拉独立楼中楼，不展示头像/图片/IP 属地，不提供热评切换。
 - 每页最多 20 条、最多 500 页，跨页按复合 ID 去重。最新评论分页时可能因新评论产生重复或遗漏；无新增却仍报告后续时明确失败。总数是服务端报告，不等于已加载数。
 - 每条随附回复最多保留 100 项，日期只接受合理秒级时间。无效行跳过；整页非空却无有效行时失败。达到本地页数边界时不声称已展示服务端全部条目。

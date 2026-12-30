@@ -6,10 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../lyrics/lyric_display_controller.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/qq/qq_track.dart';
+import '../../online/qq/qq_track_comments.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../settings/online_playback_preferences.dart';
 import 'catalog_player_widgets.dart';
 import 'track_lyrics_pane.dart';
+import 'player_utility_bar.dart';
 
 class CatalogPlayerPage extends StatefulWidget {
   const CatalogPlayerPage({
@@ -20,6 +22,7 @@ class CatalogPlayerPage extends StatefulWidget {
     required this.onOpenSettings,
     this.onDownload,
     this.onBrowseCredit,
+    this.loadComments,
   });
   final OnlinePlaybackController playback;
   final LoadTrackLyrics loadLyrics;
@@ -28,11 +31,12 @@ class CatalogPlayerPage extends StatefulWidget {
   final void Function(QqSearchKind kind, String name, String? mid)?
   onBrowseCredit;
   final void Function(QqTrack)? onDownload;
+  final QqTrackCommentsLoader? loadComments;
   @override
   State<CatalogPlayerPage> createState() => _CatalogPlayerPageState();
 }
 
-enum _PlayerAction { download, settings }
+enum _PlayerAction { settings }
 
 typedef _Details = ({
   QqTrack? track,
@@ -146,35 +150,14 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
             PopupMenuButton<_PlayerAction>(
               tooltip: '更多操作',
               itemBuilder: (_) => [
-                if (widget.onDownload != null)
-                  PopupMenuItem(
-                    value: _PlayerAction.download,
-                    enabled: track != null,
-                    child: const Text('下载'),
-                  ),
                 const PopupMenuItem(
                   value: _PlayerAction.settings,
                   child: Text('设置'),
                 ),
               ],
-              onSelected: (action) {
-                if (action == _PlayerAction.settings) {
-                  widget.onOpenSettings();
-                } else if (track != null &&
-                    playback.currentTrack?.identity == track.identity) {
-                  widget.onDownload?.call(track);
-                }
-              },
+              onSelected: (_) => widget.onOpenSettings(),
             )
           else ...[
-            if (widget.onDownload != null)
-              IconButton(
-                tooltip: '下载',
-                onPressed: track == null
-                    ? null
-                    : () => widget.onDownload!(track),
-                icon: const Icon(Icons.download_outlined),
-              ),
             IconButton(
               tooltip: '设置',
               onPressed: widget.onOpenSettings,
@@ -246,7 +229,11 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
               ),
               _Transport(
                 playback: playback,
-                compact: area.maxHeight < 270 && area.maxWidth >= 600,
+                compact: area.maxHeight < 340 && area.maxWidth >= 600,
+                onDownload: widget.onDownload,
+                onOpenSettings: widget.onOpenSettings,
+                onBrowseCredit: widget.onBrowseCredit,
+                loadComments: widget.loadComments,
               ),
             ],
           ),
@@ -368,9 +355,20 @@ class _SingerPane extends StatelessWidget {
 }
 
 class _Transport extends StatelessWidget {
-  const _Transport({required this.playback, required this.compact});
+  const _Transport({
+    required this.playback,
+    required this.compact,
+    required this.onOpenSettings,
+    this.onDownload,
+    this.onBrowseCredit,
+    this.loadComments,
+  });
   final OnlinePlaybackController playback;
   final bool compact;
+  final VoidCallback onOpenSettings;
+  final ValueChanged<QqTrack>? onDownload;
+  final void Function(QqSearchKind, String, String?)? onBrowseCredit;
+  final QqTrackCommentsLoader? loadComments;
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: playback,
@@ -479,20 +477,31 @@ class _Transport extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 680),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
-              24,
+              MediaQuery.sizeOf(context).width < 380 ? 12 : 24,
               compact ? 0 : 4,
-              24,
+              MediaQuery.sizeOf(context).width < 380 ? 12 : 24,
               compact ? 4 : 18,
             ),
-            child: compact
-                ? Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PlayerUtilityBar(
+                  playback: playback,
+                  onOpenSettings: onOpenSettings,
+                  onDownload: onDownload,
+                  onBrowseCredit: onBrowseCredit,
+                  loadComments: loadComments,
+                ),
+                if (compact)
+                  Row(
                     children: [
                       Expanded(child: timing),
                       const SizedBox(width: 16),
                       buttons,
                     ],
                   )
-                : Column(
+                else
+                  Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       timing,
@@ -502,6 +511,8 @@ class _Transport extends StatelessWidget {
                       ),
                     ],
                   ),
+              ],
+            ),
           ),
         ),
       );

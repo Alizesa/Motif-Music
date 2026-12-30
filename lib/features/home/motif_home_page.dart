@@ -483,6 +483,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       lyricDisplay: _lyricDisplay,
       playback: _playback,
       loadLyrics: widget.qqMusic.lyrics,
+      loadComments: widget.qqMusic.trackComments,
       onBrowseCredit: _browseCredit,
       onOpenSettings: _openSettings,
       onDownload: _download,

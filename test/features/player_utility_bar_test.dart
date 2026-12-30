@@ -1,0 +1,308 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/features/player/catalog_player_page.dart';
+import 'package:motif/features/player/track_comments_sheet.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/lyrics/lyric_display_controller.dart';
+import 'package:motif/lyrics/timed_lyrics.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/online/qq/qq_track_comments.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
+
+import '../online/playback_fakes.dart';
+import '../support/library_fixtures.dart';
+
+class _Engine extends FakeAudioEngine {
+  final equalizers = <List<double>>[];
+  final preamps = <double>[];
+
+  @override
+  Future<void> setEqualizer(List<double> gainsDb) async =>
+      equalizers.add(List.of(gainsDb));
+  @override
+  Future<void> setPreamp(double gainDb) async => preamps.add(gainDb);
+}
+
+void main() {
+  late _Engine engine;
+  late OnlinePlaybackController playback;
+  late List<QqTrack> downloads;
+  late QqTrackCommentsLoader loader;
+  final tracks = [
+    for (var id = 1; id <= 3; id++)
+      QqTrack(
+        mid: 'track-$id',
+        songId: id,
+        title: 'Song $id',
+        artists: const ['Artist'],
+        album: 'Album',
+        durationMs: 180000,
+      ),
+  ];
+
+  Future<void> mount(
+    WidgetTester t, {
+    Size size = const Size(390, 844),
+    double scale = 1,
+    Brightness brightness = Brightness.light,
+    bool local = false,
+    bool rejectComments = false,
+  }) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = size;
+    addTearDown(t.view.reset);
+    engine = _Engine();
+    downloads = [];
+    final settings = OnlinePlaybackSettingsController(
+      MemoryPlaybackPreferencesStore(),
+    );
+    await settings.initialize();
+    playback = OnlinePlaybackController(
+      engine: engine,
+      settings: settings,
+      resolver: TrackPlaybackResolver(
+        sources: MusicSourceRegistry(qq: FakePlaybackSource('qq')),
+        matchLocal: (_, _) async => LocalPlaybackResolution(
+          status: LocalPlaybackStatus.noMatch,
+          reason: LocalPlaybackReason.noCandidates,
+          candidates: [],
+        ),
+        prepareLocal: (file) async => file,
+      ),
+      confirmLocal: (_, _) async => null,
+    );
+    if (local) {
+      await engine.openQueue([
+        const AudioTrack(uri: 'file:///local.flac', title: 'Local'),
+      ]);
+    } else {
+      await playback.playQueue(tracks);
+    }
+    loader = (track, {int page = 1, required cancellation}) async {
+      if (rejectComments) {
+        throw const OnlineException(OnlineErrorKind.operationRejected);
+      }
+      return QqTrackCommentPage(
+        comments: [
+          QqTrackComment(
+            id: track.mid,
+            author: 'Listener',
+            text: 'Comment for ${track.title}',
+          ),
+        ],
+        total: track.songId == 1 ? 12043 : 1,
+        page: page,
+        hasMore: false,
+      );
+    };
+    final lyrics = LyricDisplayController();
+    await t.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: Colors.teal,
+            brightness: brightness,
+          ),
+        ),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: CatalogPlayerPage(
+          playback: playback,
+          lyricDisplay: lyrics,
+          loadLyrics: (_, _) async => TimedLyrics.noLyrics(),
+          loadComments: loader,
+          onOpenSettings: () {},
+          onDownload: downloads.add,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox.shrink());
+      playback.dispose();
+      lyrics.dispose();
+      playback.resolver.sources.close();
+      settings.dispose();
+      await engine.dispose();
+    });
+  }
+
+  const buttonKeys = [
+    'player-sleep-timer',
+    'player-audio-effects',
+    'player-download',
+    'player-comments',
+    'player-track-actions',
+  ];
+  for (final brightness in Brightness.values) {
+    for (final size in [
+      const Size(320, 568),
+      const Size(720, 320),
+      const Size(1280, 720),
+    ]) {
+      testWidgets(
+        'five equal slots above seek and usable transport at $size / $brightness',
+        (t) async {
+          await mount(
+            t,
+            size: size,
+            scale: size.width == 320 ? 2 : 1,
+            brightness: brightness,
+          );
+          final centers = [
+            for (final key in buttonKeys) t.getCenter(find.byKey(Key(key))),
+          ];
+          for (var i = 1; i < centers.length; i++) {
+            expect(centers[i].dy, closeTo(centers.first.dy, .01));
+            expect(
+              centers[i].dx - centers[i - 1].dx,
+              closeTo(centers[1].dx - centers[0].dx, .01),
+            );
+          }
+          expect(
+            t.getRect(find.byKey(const Key('player-utility-bar'))).bottom,
+            lessThanOrEqualTo(
+              t.getRect(find.byKey(const Key('catalog-seek'))).top,
+            ),
+          );
+          for (final key in [
+            ...buttonKeys,
+            'catalog-toggle-play',
+            'catalog-mode',
+            'catalog-open-queue',
+          ]) {
+            expect(find.byKey(Key(key)).hitTestable(), findsOneWidget);
+          }
+          expect(find.text('1.2万'), findsOneWidget);
+          expect(t.takeException(), isNull);
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'timer opens, updates its badge and pauses through the session controller',
+    (t) async {
+      await mount(t);
+      await t.tap(find.byKey(const Key('player-sleep-timer')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('10 分钟后'));
+      await t.pumpAndSettle();
+      expect(find.text('on'), findsOneWidget);
+      await t.pump(const Duration(minutes: 10));
+      await t.pumpAndSettle();
+      expect(playback.isPlaying, isFalse);
+      expect(engine.pauseCount, 1);
+      expect(find.text('off'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('effects preset and bypass remain synchronized after reopening', (
+    t,
+  ) async {
+    await mount(t);
+    await t.tap(find.byKey(const Key('player-audio-effects')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('低音'));
+    await t.pumpAndSettle();
+    expect(engine.equalizers.last.first, 4);
+    expect(engine.preamps.last, -4);
+    final sheetContext = t.element(find.text('音效设置'));
+    Navigator.of(sheetContext).pop();
+    await t.pumpAndSettle();
+    expect(find.text('on'), findsOneWidget);
+    await t.tap(find.byKey(const Key('player-audio-effects')));
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<SwitchListTile>(
+            find.byKey(const Key('player-effects-enabled')),
+          )
+          .value,
+      isTrue,
+    );
+    await t.tap(find.byKey(const Key('player-effects-enabled')));
+    await t.pumpAndSettle();
+    expect(engine.equalizers.last.every((gain) => gain == 0), isTrue);
+    expect(engine.preamps.last, 0);
+  });
+
+  testWidgets(
+    'download follows the current track; menu captures the opened song',
+    (t) async {
+      await mount(t);
+      await t.tap(find.byKey(const Key('player-download')));
+      await playback.next();
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('player-download')));
+      expect(downloads, [tracks[0], tracks[1]]);
+      await t.tap(find.byKey(const Key('player-track-actions')));
+      await t.pumpAndSettle();
+      await playback.next();
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(PopupMenuItem<VoidCallback>, '下载'));
+      await t.pumpAndSettle();
+      expect(downloads.last, tracks[1]);
+    },
+  );
+
+  testWidgets('comments count and open sheet follow the live song', (t) async {
+    await mount(t);
+    await t.tap(find.byKey(const Key('player-comments')));
+    await t.pumpAndSettle();
+    expect(find.byType(TrackCommentsSheet), findsOneWidget);
+    expect(find.text('Comment for Song 1'), findsOneWidget);
+    await playback.next();
+    await t.pumpAndSettle();
+    expect(find.text('Comment for Song 1'), findsNothing);
+    expect(find.text('Comment for Song 2'), findsOneWidget);
+  });
+
+  testWidgets(
+    'comment failure is explicit and never pretends to have zero comments',
+    (t) async {
+      await mount(t, rejectComments: true);
+      expect(find.text('—'), findsOneWidget);
+      await t.tap(find.byKey(const Key('player-comments')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('评论接口暂不可用'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'local media keeps utilities and explains unavailable online actions',
+    (t) async {
+      await mount(t, local: true);
+      expect(
+        t
+            .widget<IconButton>(find.byKey(const Key('player-download')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        t
+            .widget<IconButton>(find.byKey(const Key('player-comments')))
+            .onPressed,
+        isNull,
+      );
+      expect(find.byTooltip('当前歌曲暂无可用的在线评论接口'), findsOneWidget);
+      expect(
+        find.byKey(const Key('player-sleep-timer')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('player-audio-effects')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+}
