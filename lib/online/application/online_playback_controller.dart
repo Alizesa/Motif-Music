@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../audio/audio_engine.dart';
+import '../../audio/audio_effects_controller.dart';
 import '../../audio/playback_sleep_timer.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../audio/controlled_encoded.dart';
@@ -153,6 +154,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   final AudioEngine engine;
+  late final audioEffects = AudioEffectsController(engine);
   late final sleepTimer = PlaybackSleepTimer(onElapsed: _pauseForSleep);
   int? _sleepPausedGeneration;
   final TrackPlaybackResolver resolver;
@@ -1237,6 +1239,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _saveProgress();
     _closed = true;
     sleepTimer.dispose();
+    audioEffects.dispose();
     _resetPreload();
     settings.removeListener(_settingsChanged);
     resolver.sources.changes.removeListener(_resetPreload);

@@ -494,6 +494,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     return _push(
       PlayerPrototypePage(
         engine: _engine,
+        audioEffects: _playback.audioEffects,
         library: widget.library,
         onQueueWillOpen: _playback.releaseCatalogQueue,
       ),

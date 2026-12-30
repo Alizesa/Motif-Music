@@ -3,6 +3,20 @@ import 'package:flutter/foundation.dart';
 import 'controlled_pcm.dart';
 import 'controlled_encoded.dart';
 
+/// Shared octave centers for the engine and the user-facing equalizer.
+const equalizerCentersHz = <double>[
+  31,
+  63,
+  125,
+  250,
+  500,
+  1000,
+  2000,
+  4000,
+  8000,
+  16000,
+];
+
 @immutable
 class AudioTrack {
   const AudioTrack({

@@ -12,6 +12,8 @@ import 'audio_engine.dart';
 import 'controlled_pcm.dart';
 import 'controlled_encoded.dart';
 
+export 'audio_engine.dart' show equalizerCentersHz;
+
 /// libmpv-backed audio engine used by the current cross-platform prototype.
 /// Keep this adapter isolated so the native binding can be replaced if device
 /// validation shows platform-specific limitations.
@@ -1005,20 +1007,6 @@ final class _PcmSegment {
     reader.close();
   }
 }
-
-/// Conventional octave-spaced test centers; product tuning is still open.
-const equalizerCentersHz = <double>[
-  31.0,
-  63.0,
-  125.0,
-  250.0,
-  500.0,
-  1000.0,
-  2000.0,
-  4000.0,
-  8000.0,
-  16000.0,
-];
 
 enum _DiagnosticNativeSubsystem {
   audioOutput,

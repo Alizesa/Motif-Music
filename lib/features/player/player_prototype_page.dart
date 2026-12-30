@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../audio/audio_engine.dart';
+import '../../audio/audio_effects_controller.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../audio/mpv_audio_engine.dart';
 import '../../library/application/library_controller.dart';
@@ -19,12 +20,14 @@ class PlayerPrototypePage extends StatefulWidget {
     super.key,
     this.engineFactory,
     this.engine,
+    this.audioEffects,
     required this.library,
     this.onQueueWillOpen,
   });
 
   final AudioEngine Function()? engineFactory;
   final AudioEngine? engine;
+  final AudioEffectsController? audioEffects;
   final VoidCallback? onQueueWillOpen;
   final LibraryController library;
 
@@ -34,6 +37,7 @@ class PlayerPrototypePage extends StatefulWidget {
 
 class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
   late final AudioEngine _engine;
+  late final AudioEffectsController _effects;
   final TextEditingController _streamUrlController = TextEditingController();
   StreamSubscription<String>? _errorSubscription;
   Timer? _equalizerTimer;
@@ -51,6 +55,9 @@ class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
   void initState() {
     super.initState();
     _engine = widget.engine ?? widget.engineFactory?.call() ?? MpvAudioEngine();
+    _effects = widget.audioEffects ?? AudioEffectsController(_engine);
+    _equalizerGains = _effects.gainsDb.toList();
+    _preampDb = _effects.preampDb;
     _errorSubscription = _engine.errors.listen((message) {
       if (!mounted) return;
       setState(() => _errorMessage = message);
@@ -67,6 +74,7 @@ class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
     }
     _streamUrlController.dispose();
     _equalizerTimer?.cancel();
+    if (widget.audioEffects == null) _effects.dispose();
     unawaited(_errorSubscription?.cancel());
     if (widget.engine == null) unawaited(_engine.dispose());
     super.dispose();
@@ -215,20 +223,34 @@ class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
   void _scheduleEqualizerUpdate() {
     _equalizerTimer?.cancel();
     _equalizerTimer = Timer(const Duration(milliseconds: 120), () {
-      unawaited(_runEngineAction(() => _engine.setEqualizer(_equalizerGains)));
+      unawaited(_applyEffects());
+    });
+  }
+
+  Future<void> _applyEffects() async {
+    final ok = await _effects.apply(
+      enabled: true,
+      gainsDb: _equalizerGains,
+      preampDb: _preampDb,
+    );
+    if (!mounted) return;
+    setState(() {
+      _errorMessage = ok ? null : _effects.error;
+      if (!ok) {
+        _equalizerGains = _effects.gainsDb.toList();
+        _preampDb = _effects.preampDb;
+      }
     });
   }
 
   Future<void> _resetEqualizer() async {
-    final flat = List<double>.filled(10, 0);
-    setState(() {
-      _equalizerGains = flat;
-      _preampDb = 0;
-    });
     _equalizerTimer?.cancel();
-    await _runEngineAction(() async {
-      await _engine.setEqualizer(flat);
-      await _engine.setPreamp(0);
+    await _effects.reset();
+    if (!mounted) return;
+    setState(() {
+      _equalizerGains = _effects.gainsDb.toList();
+      _preampDb = _effects.preampDb;
+      _errorMessage = _effects.error;
     });
   }
 
@@ -490,7 +512,7 @@ class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
                     tilePadding: EdgeInsets.zero,
                     childrenPadding: const EdgeInsets.only(bottom: 12),
                     title: const Text('10 段均衡器'),
-                    subtitle: const Text('临时测试频点；可拖动调节，松开后应用'),
+                    subtitle: const Text('调节后启用，与播放页音效同步'),
                     trailing: IconButton(
                       tooltip: '恢复平直',
                       onPressed: _resetEqualizer,
@@ -509,11 +531,7 @@ class _PlayerPrototypePageState extends State<PlayerPrototypePage> {
                               label: '${_preampDb.toStringAsFixed(1)} dB',
                               onChanged: (value) =>
                                   setState(() => _preampDb = value),
-                              onChangeEnd: (value) => unawaited(
-                                _runEngineAction(
-                                  () => _engine.setPreamp(value),
-                                ),
-                              ),
+                              onChangeEnd: (_) => unawaited(_applyEffects()),
                             ),
                           ),
                           SizedBox(
