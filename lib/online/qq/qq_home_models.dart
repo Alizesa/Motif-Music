@@ -79,6 +79,7 @@ class QqPlaylistPage {
     required this.nextOffset,
     required this.hasMore,
     this.total,
+    this.description,
   }) : tracks = List.unmodifiable(tracks);
   final List<QqTrack> tracks;
   final int offset;
@@ -87,4 +88,5 @@ class QqPlaylistPage {
   final int nextOffset;
   final bool hasMore;
   final int? total;
+  final String? description;
 }

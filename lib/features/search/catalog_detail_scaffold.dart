@@ -16,6 +16,7 @@ class CatalogDetailScaffold extends StatelessWidget {
     required this.coverIcon,
     required this.slivers,
     this.subtitle,
+    this.description,
     this.metadata = const [],
     this.actions = const [],
     this.circularCover = false,
@@ -32,6 +33,7 @@ class CatalogDetailScaffold extends StatelessWidget {
   final IconData coverIcon;
   final List<Widget> slivers;
   final String? subtitle;
+  final String? description;
   final List<String> metadata;
   final List<Widget> actions;
   final bool circularCover;
@@ -68,6 +70,13 @@ class CatalogDetailScaffold extends StatelessWidget {
               showBackButton: showBackButton && canPop,
               heroHeight: heroHeight,
               topPadding: topPadding,
+            ),
+          ),
+        if (showHero && description?.trim().isNotEmpty == true)
+          SliverToBoxAdapter(
+            child: _CatalogIntroduction(
+              key: ValueKey(description!.trim()),
+              description: description!.trim(),
             ),
           ),
         ...slivers,
@@ -129,6 +138,66 @@ class CatalogDetailScaffold extends StatelessWidget {
         .toDouble();
     final contentHeight = 104 + (scale - 1) * 40;
     return contentHeight + titleBand;
+  }
+}
+
+/// Expands in normal scroll flow so prose cannot change the pinned hero's
+/// extents. The content shares the scaffold's 900px desktop width constraint.
+class _CatalogIntroduction extends StatefulWidget {
+  const _CatalogIntroduction({super.key, required this.description});
+  final String description;
+
+  @override
+  State<_CatalogIntroduction> createState() => _CatalogIntroductionState();
+}
+
+class _CatalogIntroductionState extends State<_CatalogIntroduction> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = (theme.textTheme.bodyMedium ?? const TextStyle()).copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+      height: 1.5,
+    );
+    return Padding(
+      key: const ValueKey('catalog-introduction'),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final preview = TextPainter(
+            text: TextSpan(text: widget.description, style: style),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 2,
+          )..layout(maxWidth: constraints.maxWidth);
+          final overflows = preview.didExceedMaxLines;
+          preview.dispose();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.description,
+                key: const ValueKey('catalog-introduction-text'),
+                style: style,
+                maxLines: _expanded ? null : 2,
+                overflow: _expanded ? TextOverflow.clip : TextOverflow.ellipsis,
+              ),
+              if (overflows)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton(
+                    key: const ValueKey('catalog-introduction-toggle'),
+                    onPressed: () => setState(() => _expanded = !_expanded),
+                    child: Text(_expanded ? '收起' : '展开'),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
   }
 }
 

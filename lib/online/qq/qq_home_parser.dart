@@ -215,6 +215,7 @@ QqPlaylistPage parseQqPlaylistPage(
     nextOffset: nextOffset,
     total: total,
     hasMore: hasMore,
+    description: qqDescription(_object(data['dirinfo'])?['desc']),
   );
 }
 

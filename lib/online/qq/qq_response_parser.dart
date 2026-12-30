@@ -40,6 +40,19 @@ String? qqText(Object? value) {
   );
 }
 
+/// Catalog prose keeps paragraph breaks while removing server HTML.
+String? qqDescription(Object? value) {
+  final decoded = qqText(value);
+  if (decoded == null) return null;
+  final text = decoded
+      .replaceAll(RegExp(r'<br\s*/?>|</p\s*>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]*>'), '')
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('\r\n', '\n')
+      .trim();
+  return text.isEmpty ? null : text;
+}
+
 int? qqInt(Object? value) => switch (value) {
   int number => number,
   String text => int.tryParse(text),
@@ -249,6 +262,14 @@ QqCatalogItem? _catalogItem(QqSearchKind kind, Object? raw) {
     id,
     title,
     subtitle: subtitle,
+    description: kind == QqSearchKind.singer
+        ? ''
+        : qqDescription(raw['description']) ??
+              qqDescription(raw['introduction']) ??
+              '',
+    publishDate: kind == QqSearchKind.album
+        ? text(['publish_date', 'publicTime'])
+        : null,
     cover: qqArtworkUri(
       text(['imgurl', 'imgUrl', 'diss_cover', 'logo', 'pic']),
     ),

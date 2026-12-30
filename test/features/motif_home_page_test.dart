@@ -489,6 +489,7 @@ void main() {
           expect(params['disstid'], 8123);
           return moduleResponse({
             'songlist': [songJson()..['name'] = '歌单里的歌'],
+            'dirinfo': {'desc': '搜索打开的歌单<br/>真实介绍'},
           });
         }
         final type = params['search_type'] as int;
@@ -546,6 +547,7 @@ void main() {
       await t.tap(find.text('结果歌单'));
       await t.pumpAndSettle();
       expect(find.text('歌单里的歌'), findsOneWidget);
+      expect(find.text('搜索打开的歌单\n真实介绍'), findsOneWidget);
       await checkDownloadMenu(t, '歌单里的歌');
       expect(engine.openCount, 0);
       await t.pageBack();
@@ -562,6 +564,15 @@ void main() {
       await selectSearchSong(t);
       final calls = <String>[];
       transport.reply = (r) async {
+        if (r.jsonBody == null) {
+          expect(r.uri.queryParameters['singermid'], 'artist001');
+          calls.add('biography');
+          return QqHttpResponse(
+            statusCode: 200,
+            body:
+                '<root><code>0</code><info><desc>歌手的真实简介</desc></info></root>',
+          );
+        }
         final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm');
         final rpc = slot.value as Map;
         final method = rpc['method'] as String;
@@ -573,6 +584,11 @@ void main() {
           });
         }
         expect((rpc['param'] as Map)['albumMid'], 'album001');
+        if (method == 'GetAlbumDetail') {
+          return moduleResponse({
+            'basicInfo': {'desc': '专辑的真实简介', 'publishDate': '2026-12-01'},
+          });
+        }
         expect(slot.key, 'req_0');
         return jsonResponse({
           'code': 0,
@@ -598,12 +614,67 @@ void main() {
         await t.tap(find.byKey(ValueKey('credit-$credit')));
         await t.pumpAndSettle();
         expect(find.text(song), findsOneWidget);
+        expect(
+          find.text(credit.startsWith('singer-') ? '歌手的真实简介' : '专辑的真实简介'),
+          findsOneWidget,
+        );
         await t.pageBack();
         await t.pumpAndSettle();
         expect(find.text('本曲歌手'), findsOneWidget);
       }
       expect(engine.openCount, 1);
-      expect(calls, ['get_singer_detail_info', 'GetAlbumSongList']);
+      expect(calls, [
+        'get_singer_detail_info',
+        'biography',
+        'GetAlbumSongList',
+        'GetAlbumDetail',
+      ]);
+    },
+  );
+  testWidgets(
+    'pending or refused album prose leaves loaded songs visible without retrying metadata',
+    (t) async {
+      setPhoneView(t, const Size(390, 844));
+      await pumpHome(t);
+      await selectSearchSong(t);
+      final metadata = Completer<QqHttpResponse>();
+      var metadataCalls = 0;
+      transport.reply = (r) async {
+        final rpc =
+            r.jsonBody!.entries.singleWhere((e) => e.key != 'comm').value
+                as Map;
+        if (rpc['method'] == 'GetAlbumDetail') {
+          metadataCalls++;
+          return metadata.future;
+        }
+        return jsonResponse({
+          'code': 0,
+          'req_0': {
+            'code': 0,
+            'data': {
+              'songList': [
+                {'songInfo': songJson()..['name'] = '简介等待中的专辑曲目'},
+              ],
+            },
+          },
+        });
+      };
+      await t.tap(find.byKey(const Key('mini-open-player')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('player-pane-0')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('credit-album-Album')));
+      await t.pumpAndSettle();
+      expect(find.text('简介等待中的专辑曲目'), findsOneWidget);
+      expect(find.byKey(const ValueKey('catalog-introduction')), findsNothing);
+      expect(metadataCalls, 1);
+      metadata.complete(moduleResponse({}, code: 104403));
+      await t.pumpAndSettle();
+      expect(find.text('简介等待中的专辑曲目'), findsOneWidget);
+      expect(find.byKey(const ValueKey('catalog-introduction')), findsNothing);
+      expect(find.text('重试'), findsNothing);
+      expect(metadataCalls, 1);
+      expect(t.takeException(), isNull);
     },
   );
   testWidgets(
@@ -1093,6 +1164,7 @@ void main() {
             openedId = params['disstid'] as int;
             return accountModuleResponse(r, {
               'songlist': [songJson()..['name'] = '清单里的歌'],
+              'dirinfo': {'desc': '首页真实歌单简介<br/>第二段'},
             });
           }
           if (method != 'get_recommend_feed') {
@@ -1160,6 +1232,7 @@ void main() {
         await t.pumpAndSettle();
         expect(openedId, 776);
         expect(find.text('清单里的歌'), findsOneWidget);
+        expect(find.text('首页真实歌单简介\n第二段'), findsOneWidget);
         await checkDownloadMenu(t, '清单里的歌');
       }, signedIn: true);
     },

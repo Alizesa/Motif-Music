@@ -44,6 +44,7 @@ dependencies:
     path: packages/motif_taglib
   mpv_audio_kit: 0.7.2
   path_provider: 2.1.6
+  xml: 7.1.0
 
 dev_dependencies:
   flutter_test:

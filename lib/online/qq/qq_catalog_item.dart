@@ -22,10 +22,14 @@ class QqCatalogItem {
     this.title, {
     this.subtitle = '',
     this.cover,
+    this.description = '',
+    this.publishDate,
   });
   final QqSearchKind kind;
   final String id, title, subtitle;
   final Uri? cover;
+  final String description;
+  final String? publishDate;
   Uri? get artwork =>
       cover ??
       switch (kind) {

@@ -26,6 +26,7 @@ import 'auth/qq_session_manager.dart';
 import 'qq_account_api.dart';
 import 'qq_catalog_collection.dart';
 import 'qq_catalog_item.dart';
+import 'qq_catalog_metadata.dart';
 import 'qq_home_models.dart';
 import 'qq_lyric_source.dart';
 import 'qq_public_search.dart';
@@ -187,6 +188,97 @@ class QqMusicClient
     );
     check();
     return result;
+  }
+
+  /// Optional public prose has its own owner and never blocks song pages.
+  Future<QqCatalogMetadata> collectionMetadata(
+    QqCatalogItem item, {
+    required PcmCancellation cancellation,
+  }) async {
+    final rpc = qqCatalogMetadataRpc(item);
+    cancellation.check();
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    if (item.kind == QqSearchKind.singer) {
+      final biography = await _coordinator.runTransient(
+        cancellation: cancellation,
+        request: () async {
+          final response = await _transport.send(
+            QqHttpRequest(
+              uri: Uri.https(
+                'c.y.qq.com',
+                '/splcloud/fcgi-bin/fcg_get_singer_desc.fcg',
+                {
+                  'singermid': item.id,
+                  'utf8': '1',
+                  'outCharset': 'utf-8',
+                  'format': 'xml',
+                },
+              ),
+              cancellation: cancellation,
+            ),
+          );
+          cancellation.check();
+          if (response.statusCode == 429 || response.statusCode == 503) {
+            throw OnlineException(
+              OnlineErrorKind.rateLimited,
+              retryAt: _retryAt(response.retryAfter),
+            );
+          }
+          if (response.statusCode != 200) {
+            throw const OnlineException(OnlineErrorKind.rejected);
+          }
+          return parseQqArtistBiography(response.body);
+        },
+      );
+      cancellation.check();
+      if (biography.isNotEmpty) {
+        return QqCatalogMetadata(description: biography);
+      }
+    }
+    // The wiki is a second source only after a successful empty biography.
+    // Refusals, cooldowns and transport failures never trigger another read.
+    return _coordinator.runTransient(
+      cancellation: cancellation,
+      request: () async {
+        final root = await _json(
+          QqHttpRequest(
+            uri: _musicUri,
+            cancellation: cancellation,
+            userAgent: qqWebUserAgent,
+            jsonBody: {
+              'comm': {
+                ...qqWebComm(),
+                if (item.kind == QqSearchKind.singer) ...{
+                  'ct': 11,
+                  'cv': 20080000,
+                  'v': 20080000,
+                },
+              },
+              'req_1': {
+                'module': rpc.module,
+                'method': rpc.method,
+                'param': rpc.params,
+              },
+            },
+          ),
+          publicCatalog: true,
+        );
+        cancellation.check();
+        final block = qqObject(root['req_1']);
+        _checkCode(block, catalogLevel: QqRpcLevel.module);
+        final data = qqObject(block['data']);
+        for (final field in ['code', 'subcode']) {
+          if (data.containsKey(field)) {
+            _checkCode(data, field: field, catalogLevel: QqRpcLevel.payload);
+          }
+        }
+        final meta = data['meta'];
+        if (meta is Map && (qqInt(meta['is_filter']) ?? 0) < 0) {
+          throw const OnlineException(OnlineErrorKind.rejected);
+        }
+        return parseQqCatalogMetadata(item.kind, data);
+      },
+    );
   }
 
   final LyricDiskCache? lyricDiskCache;

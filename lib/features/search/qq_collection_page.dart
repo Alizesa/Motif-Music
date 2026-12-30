@@ -9,6 +9,7 @@ import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
 import '../../online/qq/qq_catalog_item.dart';
+import '../../online/qq/qq_catalog_metadata.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
@@ -38,6 +39,9 @@ class QqCollectionPage extends StatefulWidget {
 class _QqCollectionPageState extends State<QqCollectionPage> {
   QqPlaylistPage? _page;
   PcmCancellation? _owner;
+  PcmCancellation? _metadataOwner;
+  QqCatalogMetadata? _metadata;
+  String? _playlistDescription;
   StreamSubscription<QqSessionStatus>? _sessionChanges;
   final _previous = <int>[];
   int _requested = 0;
@@ -54,19 +58,27 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
     _sessionChanges = sessions?.changes.listen((_) {
       if (!mounted || sessions.epoch == epoch) return;
       _owner?.cancel();
+      _metadataOwner?.cancel();
       setState(() {
         _changed = true;
         _owner = null;
         _page = null;
+        _metadata = null;
+        _playlistDescription = null;
         _error = '账号已变化，请返回后重新打开。';
       });
     });
     unawaited(_load(0));
+    if (widget.item.kind == QqSearchKind.singer ||
+        widget.item.kind == QqSearchKind.album) {
+      unawaited(_loadMetadata());
+    }
   }
 
   @override
   void dispose() {
     _owner?.cancel();
+    _metadataOwner?.cancel();
     unawaited(_sessionChanges?.cancel());
     super.dispose();
   }
@@ -97,6 +109,7 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
           }
         }
         _page = page;
+        _playlistDescription = page.description ?? _playlistDescription;
       });
     } catch (e) {
       if (mounted && !owner.cancelled) {
@@ -112,6 +125,22 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
       }
     } finally {
       if (mounted && identical(_owner, owner)) setState(() => _owner = null);
+    }
+  }
+
+  Future<void> _loadMetadata() async {
+    final owner = _metadataOwner = PcmCancellation();
+    try {
+      final metadata = await widget.client.collectionMetadata(
+        widget.item,
+        cancellation: owner,
+      );
+      if (!mounted || owner.cancelled || _changed) return;
+      setState(() => _metadata = metadata);
+    } catch (_) {
+      // Optional prose must not replace a usable song page with an error.
+    } finally {
+      if (identical(_metadataOwner, owner)) _metadataOwner = null;
     }
   }
 
@@ -150,7 +179,17 @@ class _QqCollectionPageState extends State<QqCollectionPage> {
         QqSearchKind.song => Icons.music_note_rounded,
       },
       subtitle: item.subtitle.isEmpty ? null : item.subtitle,
-      metadata: [item.kind.label, if (page?.total != null) '${page!.total} 首'],
+      description: _changed
+          ? null
+          : _playlistDescription ??
+                (_metadata?.description.isNotEmpty == true
+                    ? _metadata!.description
+                    : item.description),
+      metadata: [
+        item.kind.label,
+        if (page?.total != null) '${page!.total} 首',
+        ?(_metadata?.publishDate ?? item.publishDate),
+      ],
       actions: actions,
       circularCover: item.kind == QqSearchKind.singer,
       scrollKey: ValueKey('collection-${item.kind.name}-${page?.offset}'),

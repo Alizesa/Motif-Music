@@ -45,6 +45,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   int _generation = 0;
   PcmCancellation? _request;
   String? _error;
+  String? _description;
   @override
   void initState() {
     super.initState();
@@ -55,6 +56,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         _request?.cancel();
         setState(() {
           _tracks = const [];
+          _description = null;
           _loading = false;
           _hasMore = false;
           _error = widget.kind == QqTrackListKind.liked
@@ -87,6 +89,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     try {
       final List<QqTrack> tracks;
       var hasMore = false;
+      String? description;
       final offset = requestedOffset ?? _offset;
       switch (widget.kind) {
         case QqTrackListKind.daily:
@@ -113,6 +116,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           );
           tracks = page.tracks;
           hasMore = page.hasMore;
+          description = page.description;
       }
       if (!mounted ||
           generation != _generation ||
@@ -123,6 +127,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         _tracks = tracks;
         _hasMore = hasMore;
         _offset = offset;
+        _description = description ?? _description;
       });
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -323,6 +328,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       title: widget.title,
       cover: liked ? _tracks.firstOrNull?.artwork : playlist?.artwork,
       coverIcon: liked ? Icons.favorite_rounded : Icons.queue_music_rounded,
+      description: liked ? null : _description,
       subtitle: liked
           ? 'QQ 音乐收藏的歌曲'
           : playlist == null || playlist.subtitle.isEmpty
