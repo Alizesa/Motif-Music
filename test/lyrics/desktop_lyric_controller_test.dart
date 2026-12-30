@@ -10,6 +10,7 @@ import 'package:motif/lyrics/desktop/desktop_lyric_host.dart';
 import 'package:motif/lyrics/desktop/desktop_lyric_layout.dart';
 import 'package:motif/lyrics/desktop/desktop_lyric_settings.dart';
 import 'package:motif/lyrics/timed_lyrics.dart';
+import 'package:motif/lyrics/lyric_display_controller.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/qq/qq_track.dart';
 
@@ -44,6 +45,8 @@ class _Host implements DesktopLyricHost {
   bool allowed = true;
   int hides = 0, updates = 0, displays = 0;
   final frames = <(int, bool, int, bool)>[];
+  final sizes = <(int, int)>[];
+  final masks = <Uint8List>[];
   Int32List? rects;
   void Function()? changed, requestLock;
   @override
@@ -81,6 +84,8 @@ class _Host implements DesktopLyricHost {
   }) async {
     expect(pixels.length, w * h * 4);
     frames.add((id, vertical, opacity, locked));
+    sizes.add((w, h));
+    masks.add(pixels);
     rects = clip;
   }
 
@@ -113,6 +118,7 @@ void main() {
   late MemoryDesktopLyricStore store;
   late _Host host;
   late DesktopLyricController c;
+  late LyricDisplayController lyricDisplay;
   final owners = <PcmCancellation>[], loads = <QqTrack>[];
   late Future<TimedLyrics> Function(QqTrack, PcmCancellation) read;
   TimedLyrics doc() => TimedLyrics([
@@ -123,10 +129,12 @@ void main() {
     clock = _Clock();
     store = MemoryDesktopLyricStore();
     host = _Host();
+    lyricDisplay = LyricDisplayController();
     loads.clear();
     owners.clear();
     read = (_, _) async => doc();
     c = DesktopLyricController(
+      lyricDisplay: lyricDisplay,
       playback: clock,
       store: store,
       host: host,
@@ -141,6 +149,7 @@ void main() {
   setUp(setup);
   tearDown(() {
     c.dispose();
+    lyricDisplay.dispose();
     clock.dispose();
   });
   test('default off does not load or prompt; user denial is actionable and never saved as enabled', () async {
@@ -265,6 +274,80 @@ void main() {
     clock.tick(10);
     expect(loads, hasLength(3));
   });
+  for (final vertical in [false, true]) {
+    test(
+      'shared translation changes redraw a paused cached line immediately ($vertical)',
+      () async {
+        final cached = TimedLyrics([
+          LyricLine(0, 'AB', translation: 'Translated words'),
+          LyricLine(5000, 'No translation'),
+        ]);
+        read = (_, _) async => cached;
+        clock.currentTrack = playbackTrack(1);
+        store.saved = DesktopLyricSettings(enabled: true, vertical: vertical);
+        await c.initialize();
+        await until(() => host.frames.length == 1);
+        final withTranslation = host.sizes.single;
+        lyricDisplay.toggleTranslation();
+        await until(() => host.frames.length == 2);
+        final originalOnly = host.sizes.last;
+        expect(
+          vertical ? originalOnly.$1 : originalOnly.$2,
+          lessThan(vertical ? withTranslation.$1 : withTranslation.$2),
+        );
+        expect(clock.position, Duration.zero);
+        expect(loads, hasLength(1));
+        expect(store.saved.toJson().keys, isNot(contains('translation')));
+        lyricDisplay.toggleTranslation();
+        await until(() => host.frames.length == 3);
+        expect(host.sizes.last, withTranslation);
+        expect(host.masks.last, host.masks.first);
+        // A cache hit for a new track still obeys the same choice.
+        lyricDisplay.toggleTranslation();
+        await until(() => host.frames.length == 4);
+        clock.currentTrack = playbackTrack(2);
+        clock.tick(0);
+        await until(() => host.frames.length == 5);
+        expect(loads, hasLength(2));
+        expect(host.sizes.last, originalOnly);
+        clock.tick(5200);
+        await until(() => host.frames.length == 6);
+        final missing = host.masks.last;
+        final missingSize = host.sizes.last;
+        lyricDisplay.toggleTranslation();
+        await until(() => host.frames.length == 7);
+        expect(host.sizes.last, missingSize);
+        expect(host.masks.last, missing);
+        expect(loads, hasLength(2));
+      },
+    );
+  }
+  test(
+    'translation changes supersede an in-flight render without reloading',
+    () async {
+      read = (_, _) async =>
+          TimedLyrics([LyricLine(0, 'AB', translation: 'Translation')]);
+      clock.currentTrack = playbackTrack(1);
+      host.displayGate = Completer<LyricDisplay>();
+      store.saved = const DesktopLyricSettings(enabled: true);
+      await c.initialize();
+      await until(() => host.displays == 1);
+      lyricDisplay.toggleTranslation();
+      host.displayGate!.complete((width: 400, height: 600, scale: 1.0));
+      await until(() => host.frames.length == 1);
+      final expected = DesktopLyricLayout.build(LyricLine(0, 'AB'), c.value, (
+        width: 400,
+        height: 600,
+        scale: 1.0,
+      ));
+      addTearDown(expected.dispose);
+      expect(host.masks.single, await expected.raster(0));
+      expect(loads, hasLength(1));
+      c.dispose();
+      lyricDisplay.toggleTranslation();
+      expect(host.frames, hasLength(1));
+    },
+  );
   test('local-only, instrumental and failed lyrics never leave stale words or retry per tick', () async {
     store.saved = const DesktopLyricSettings(enabled: true);
     await c.initialize();

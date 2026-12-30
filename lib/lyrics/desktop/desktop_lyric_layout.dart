@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -25,6 +26,184 @@ typedef _Cell = ({
 /// Native hosts tint the same pixels within the time-dependent clipping boxes.
 final class DesktopLyricLayout {
   DesktopLyricLayout._(
+    this._original,
+    this._translation,
+    this._vertical,
+    this._gap,
+  );
+  final _LyricMask _original;
+  final _LyricMask? _translation;
+  final bool _vertical;
+  final int _gap;
+  static const maxSide = 2048, maxPixels = 1024 * 1024;
+
+  factory DesktopLyricLayout.build(
+    LyricLine line,
+    DesktopLyricSettings settings,
+    LyricDisplay display, {
+    bool translation = true,
+  }) {
+    final text = translation ? line.translation?.trim() : null;
+    if (text == null || text.isEmpty || text.length > 4096) {
+      return DesktopLyricLayout._(
+        _LyricMask.build(line, settings, display),
+        null,
+        settings.vertical,
+        0,
+      );
+    }
+    final vertical = settings.vertical;
+    final available = math.min(vertical ? display.width : display.height, 480);
+    final gap = (4 * display.scale.clamp(.5, 4)).ceil().clamp(0, available - 2);
+    final originalSpace = ((available - gap) * .6).floor().clamp(
+      1,
+      available - gap - 1,
+    );
+    final translatedSpace = available - gap - originalSpace;
+    LyricDisplay region(int extent) => (
+      width: vertical ? extent : display.width,
+      height: vertical ? display.height : extent,
+      scale: display.scale,
+    );
+    final original = _LyricMask.build(line, settings, region(originalSpace));
+    try {
+      final translated = _LyricMask.build(
+        LyricLine(line.startMs, text),
+        settings,
+        region(translatedSpace),
+        fontScale: .78,
+      );
+      return DesktopLyricLayout._(original, translated, vertical, gap);
+    } catch (_) {
+      original.dispose();
+      rethrow;
+    }
+  }
+
+  // Only the original has word timing. Translation pages use the entire line
+  // interval independently, so either side can advance while both stay visible.
+  // Encode the pair without allocating its potentially large Cartesian product.
+  late final List<Rect> pages = _translation == null
+      ? _original.pages
+      : _CombinedPages(this);
+  int pageAt(int ms, {int? endMs}) {
+    final original = _original.pageAt(ms, endMs: endMs);
+    final translated = _translation;
+    return translated == null
+        ? original
+        : original * translated.pages.length +
+              translated.pageAt(ms, endMs: endMs);
+  }
+
+  (int, int) _pair(int page) =>
+      (page ~/ _translation!.pages.length, page % _translation.pages.length);
+  Rect _bounds(int page) {
+    final (a, b) = _pair(page);
+    final translated = _translation!;
+    return Rect.fromLTWH(
+      0,
+      0,
+      (_vertical
+              ? _original.width(a) + _gap + translated.width(b)
+              : math.max(_original.width(a), translated.width(b)))
+          .toDouble(),
+      (_vertical
+              ? math.max(_original.height(a), translated.height(b))
+              : _original.height(a) + _gap + translated.height(b))
+          .toDouble(),
+    );
+  }
+
+  Offset _originalOffset(int page) {
+    final (a, b) = _pair(page);
+    return _vertical
+        ? Offset((_translation!.width(b) + _gap).toDouble(), 0)
+        : Offset((width(page) - _original.width(a)) / 2, 0);
+  }
+
+  int width(int page) =>
+      _translation == null ? _original.width(page) : _bounds(page).width.ceil();
+  int height(int page) => _translation == null
+      ? _original.height(page)
+      : _bounds(page).height.ceil();
+  Int32List highlights(int page, int ms) {
+    if (_translation == null) return _original.highlights(page, ms);
+    final (a, _) = _pair(page);
+    final offset = _originalOffset(page);
+    // An untimed original's whole-mask highlight must exclude the translation.
+    final rects = _original.highlights(a, ms);
+    return Int32List.fromList([
+      for (var i = 0; i < rects.length; i++)
+        rects[i] + (i.isEven ? offset.dx : offset.dy).round(),
+    ]);
+  }
+
+  Future<Uint8List> raster(int page) async {
+    final w = width(page), h = height(page);
+    if (w > maxSide || h > maxSide || w * h > maxPixels) {
+      throw const FormatException('Oversized lyric mask');
+    }
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final translated = _translation;
+    if (translated == null) {
+      _original.paint(canvas, page, Offset.zero);
+    } else {
+      final (a, b) = _pair(page);
+      _original.paint(canvas, a, _originalOffset(page));
+      translated.paint(
+        canvas,
+        b,
+        _vertical
+            ? Offset.zero
+            : Offset(
+                (w - translated.width(b)) / 2,
+                (_original.height(a) + _gap).toDouble(),
+              ),
+      );
+    }
+    final picture = recorder.endRecording();
+    try {
+      final image = await picture.toImage(w, h);
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null) throw StateError('Missing lyric pixels');
+        return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  void dispose() {
+    _original.dispose();
+    _translation?.dispose();
+  }
+}
+
+final class _CombinedPages extends ListBase<Rect> {
+  _CombinedPages(this.layout);
+  final DesktopLyricLayout layout;
+  @override
+  int get length =>
+      layout._original.pages.length * layout._translation!.pages.length;
+  @override
+  Rect operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    return layout._bounds(index);
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('Read-only lyric pages');
+  @override
+  void operator []=(int index, Rect value) =>
+      throw UnsupportedError('Read-only lyric pages');
+}
+
+final class _LyricMask {
+  _LyricMask._(
     this._picture,
     this.pages,
     this._line,
@@ -38,15 +217,21 @@ final class DesktopLyricLayout {
   final List<LyricWord> _words;
   final List<List<_Ink>> _ink;
   final int _pad;
-  static const maxSide = 2048, maxPixels = 1024 * 1024;
 
-  factory DesktopLyricLayout.build(
+  factory _LyricMask.build(
     LyricLine line,
     DesktopLyricSettings settings,
-    LyricDisplay display,
-  ) {
+    LyricDisplay display, {
+    double fontScale = 1,
+  }) {
     final scale = display.scale.clamp(0.5, 4.0);
-    final pad = (3 * scale).ceil();
+    final pad = (3 * scale)
+        .ceil()
+        .clamp(
+          0,
+          math.max(0, (math.min(display.width, display.height) - 2) ~/ 2),
+        )
+        .toInt();
     final vertical = settings.vertical;
     final width = math.min(
       display.width - 2 * pad,
@@ -56,14 +241,14 @@ final class DesktopLyricLayout {
       display.height - 2 * pad,
       (vertical ? 1800 : 480) - 2 * pad,
     );
-    if (width < 16 ||
-        height < 16 ||
+    if (width < 1 ||
+        height < 1 ||
         line.text.length > 4096 ||
         line.words.length > 256) {
       throw const FormatException('Invalid lyric dimensions');
     }
     final font = math.min(
-      settings.fontSize * scale,
+      settings.fontSize * fontScale * scale,
       math.min(width, height) / 1.65,
     );
     final style = TextStyle(
@@ -281,7 +466,7 @@ final class DesktopLyricLayout {
           );
         }
       }
-      return DesktopLyricLayout._(
+      return _LyricMask._(
         recorder.endRecording(),
         pages,
         line,
@@ -386,31 +571,17 @@ final class DesktopLyricLayout {
     return Int32List.fromList(coordinates);
   }
 
-  Future<Uint8List> raster(int page) async {
-    final w = width(page), h = height(page);
-    if (w > maxSide || h > maxSide || w * h > maxPixels) {
-      throw const FormatException('Oversized lyric mask');
-    }
+  void paint(Canvas canvas, int page, Offset offset) {
     final bounds = pages[page];
-    final recorder = ui.PictureRecorder();
     // Leave the padding for shadows, but never draw the adjacent page in it.
-    final canvas = Canvas(recorder)
-      ..translate(_pad - bounds.left, _pad - bounds.top);
+    canvas.save();
+    canvas.translate(
+      offset.dx + _pad - bounds.left,
+      offset.dy + _pad - bounds.top,
+    );
     if (pages.length > 1) canvas.clipRect(bounds);
     canvas.drawPicture(_picture);
-    final picture = recorder.endRecording();
-    try {
-      final image = await picture.toImage(w, h);
-      try {
-        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-        if (data == null) throw StateError('Missing lyric pixels');
-        return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-      } finally {
-        image.dispose();
-      }
-    } finally {
-      picture.dispose();
-    }
+    canvas.restore();
   }
 
   void dispose() => _picture.dispose();

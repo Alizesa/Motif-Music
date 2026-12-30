@@ -10,6 +10,7 @@ import 'package:motif/features/player/track_lyrics_pane.dart';
 import 'package:motif/features/player/word_timed_lyric.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/lyrics/timed_lyrics.dart';
+import 'package:motif/lyrics/lyric_display_controller.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
@@ -75,6 +76,7 @@ void main() {
   late FakePlaybackSource source;
   late OnlinePlaybackSettingsController settings;
   late OnlinePlaybackController player;
+  late LyricDisplayController lyricDisplay;
   late GlobalKey<NavigatorState> navigator;
   late List<String> ids;
   late List<PcmCancellation> owners;
@@ -98,10 +100,12 @@ void main() {
     navigator = GlobalKey<NavigatorState>();
     ids = [];
     owners = [];
+    lyricDisplay = LyricDisplayController();
     reply = (track, _) async => sheet(track.mid);
   });
   tearDown(() async {
     player.dispose();
+    lyricDisplay.dispose();
     player.resolver.sources.close();
     settings.dispose();
     await engine.dispose();
@@ -150,6 +154,7 @@ void main() {
           child: child!,
         ),
         home: CatalogPlayerPage(
+          lyricDisplay: lyricDisplay,
           playback: player,
           loadLyrics: load,
           onOpenSettings: () {
@@ -403,6 +408,11 @@ void main() {
       await t.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '译文'));
       await t.pumpAndSettle();
       expect(find.text('Translation 0'), findsNothing);
+      expect(lyricDisplay.translation, isFalse);
+      // The same app choice also drives the reader when changed elsewhere.
+      lyricDisplay.toggleTranslation();
+      await t.pumpAndSettle();
+      expect(find.text('Translation 0'), findsOneWidget);
       await t.tap(find.byKey(const Key('lyric-layers')));
       await t.pumpAndSettle();
       await t.tap(find.widgetWithText(CheckedPopupMenuItem<bool>, '音译'));

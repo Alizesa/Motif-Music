@@ -7,6 +7,7 @@ import '../../audio/controlled_pcm.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/qq/qq_track.dart';
 import '../timed_lyrics.dart';
+import '../lyric_display_controller.dart';
 import 'desktop_lyric_host.dart';
 import 'desktop_lyric_layout.dart';
 import 'desktop_lyric_settings.dart';
@@ -16,10 +17,14 @@ import 'desktop_lyric_settings.dart';
 final class DesktopLyricController extends ChangeNotifier {
   DesktopLyricController({
     required this.playback,
+    required this.lyricDisplay,
     required this.load,
     required this.store,
     required this.host,
-  });
+  }) {
+    lyricDisplay.addListener(_translationChanged);
+  }
+  final LyricDisplayController lyricDisplay;
   final OnlinePlaybackController playback;
   final Future<TimedLyrics> Function(QqTrack, PcmCancellation) load;
   final DesktopLyricStore store;
@@ -177,6 +182,12 @@ final class DesktopLyricController extends ChangeNotifier {
     unawaited(save(_settings.copyWith(locked: true)));
   }
 
+  void _translationChanged() {
+    if (!_attached || _closed) return;
+    _discardLayout();
+    _tick();
+  }
+
   void _displayChanged() {
     if (!_attached || _closed) return;
     _display = null;
@@ -273,6 +284,7 @@ final class DesktopLyricController extends ChangeNotifier {
             line,
             _settings,
             display,
+            translation: lyricDisplay.translation,
           );
           final ms = playback.position.inMilliseconds,
               page = layout.pageAt(ms, endMs: _endMs);
@@ -325,6 +337,7 @@ final class DesktopLyricController extends ChangeNotifier {
   void dispose() {
     if (_closed) return;
     _closed = true;
+    lyricDisplay.removeListener(_translationChanged);
     _permissionEpoch++;
     if (_attached) {
       playback.removeListener(_tick);

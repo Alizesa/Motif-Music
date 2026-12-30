@@ -38,6 +38,7 @@ import '../search/qq_search_page.dart';
 import '../search/qq_collection_page.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../lyrics/desktop/desktop_lyric_controller.dart';
+import '../../lyrics/lyric_display_controller.dart';
 import '../../lyrics/desktop/desktop_lyric_host.dart';
 import '../../lyrics/desktop/desktop_lyric_settings.dart';
 import '../settings/desktop_lyric_settings_page.dart';
@@ -107,6 +108,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   static const _androidPlayback = MethodChannel('motif/playback');
   bool _playbackActive = false;
   ModalBottomSheetRoute<LocalPlaybackChoice>? _versionPicker;
+  final _lyricDisplay = LyricDisplayController();
   late final DesktopLyricController _desktopLyrics;
   int _selectedIndex = 0;
   final _playbackNotice = PlaybackErrorNotice();
@@ -193,6 +195,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     )..addListener(_showPlaybackError);
     if (Platform.isAndroid) _playback.addListener(_syncAndroidPlayback);
     _desktopLyrics = DesktopLyricController(
+      lyricDisplay: _lyricDisplay,
       playback: _playback,
       load: widget.qqMusic.lyrics,
       host: SystemDesktopLyricHost(),
@@ -286,6 +289,7 @@ class _MotifHomePageState extends State<MotifHomePage>
       }
     }
     _desktopLyrics.dispose();
+    _lyricDisplay.dispose();
     _playbackNotice.dispose();
     _playback.dispose();
     _downloads.dispose();
@@ -475,6 +479,7 @@ class _MotifHomePageState extends State<MotifHomePage>
 
   Future<void> _openPlayer() => _push(
     CatalogPlayerPage(
+      lyricDisplay: _lyricDisplay,
       playback: _playback,
       loadLyrics: widget.qqMusic.lyrics,
       onBrowseCredit: _browseCredit,

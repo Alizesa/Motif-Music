@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../audio/controlled_pcm.dart';
+import '../../lyrics/lyric_display_controller.dart';
 import '../../lyrics/timed_lyrics.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/domain/online_error.dart';
@@ -21,11 +22,13 @@ class TrackLyricsPane extends StatefulWidget {
     required this.track,
     required this.active,
     required this.playback,
+    required this.display,
     required this.load,
   });
   final QqTrack? track;
   final bool active;
   final OnlinePlaybackController playback;
+  final LyricDisplayController display;
   final LoadTrackLyrics load;
   @override
   State<TrackLyricsPane> createState() => _TrackLyricsPaneState();
@@ -44,12 +47,13 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
   PcmCancellation? _work;
   TimedLyrics? _lyrics;
   String? _error;
-  bool _translation = true, _romanization = false;
+  bool _romanization = false;
   @override
   void initState() {
     super.initState();
     _foreground = _canDisplay(WidgetsBinding.instance.lifecycleState);
     WidgetsBinding.instance.addObserver(this);
+    widget.display.addListener(_displayChanged);
     _sync();
   }
 
@@ -67,6 +71,10 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
   @override
   void didUpdateWidget(TrackLyricsPane old) {
     super.didUpdateWidget(old);
+    if (old.display != widget.display) {
+      old.display.removeListener(_displayChanged);
+      widget.display.addListener(_displayChanged);
+    }
     if (old.track?.identity != widget.track?.identity ||
         old.track?.songId != widget.track?.songId ||
         old.load != widget.load ||
@@ -77,6 +85,8 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
     }
     _sync();
   }
+
+  void _displayChanged() => setState(() {});
 
   void _cancel() {
     _work?.cancel();
@@ -138,6 +148,7 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.display.removeListener(_displayChanged);
     _cancel();
     super.dispose();
   }
@@ -216,18 +227,18 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
                       key: const Key('lyric-layers'),
                       tooltip: '歌词显示选项',
                       icon: const Icon(Icons.translate_rounded),
-                      onSelected: (translation) => setState(() {
+                      onSelected: (translation) {
                         if (translation) {
-                          _translation = !_translation;
+                          widget.display.toggleTranslation();
                         } else {
-                          _romanization = !_romanization;
+                          setState(() => _romanization = !_romanization);
                         }
-                      }),
+                      },
                       itemBuilder: (_) => [
                         if (doc.hasTranslation)
                           CheckedPopupMenuItem(
                             value: true,
-                            checked: _translation,
+                            checked: widget.display.translation,
                             child: const Text('译文'),
                           ),
                         if (doc.hasRomanization)
@@ -247,7 +258,7 @@ class _TrackLyricsPaneState extends State<TrackLyricsPane>
                   lyrics: doc,
                   identity: track.identity,
                   playback: widget.playback,
-                  translation: _translation,
+                  translation: widget.display.translation,
                   romanization: _romanization,
                 ),
               ),

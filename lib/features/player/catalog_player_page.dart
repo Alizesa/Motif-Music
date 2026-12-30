@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../lyrics/lyric_display_controller.dart';
 import '../../online/application/online_playback_controller.dart';
 import '../../online/qq/qq_track.dart';
 import '../../online/qq/qq_catalog_item.dart';
@@ -15,12 +16,14 @@ class CatalogPlayerPage extends StatefulWidget {
     super.key,
     required this.playback,
     required this.loadLyrics,
+    required this.lyricDisplay,
     required this.onOpenSettings,
     this.onDownload,
     this.onBrowseCredit,
   });
   final OnlinePlaybackController playback;
   final LoadTrackLyrics loadLyrics;
+  final LyricDisplayController lyricDisplay;
   final VoidCallback onOpenSettings;
   final void Function(QqSearchKind kind, String name, String? mid)?
   onBrowseCredit;
@@ -195,6 +198,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
                     _SingerPane(info: info, onBrowse: widget.onBrowseCredit),
                     _CoverPane(info: info, onRetry: playback.retry),
                     TrackLyricsPane(
+                      display: widget.lyricDisplay,
                       playback: playback,
                       track: track,
                       active:

@@ -154,6 +154,178 @@ void main() {
       },
     );
   }
+  for (final vertical in [false, true]) {
+    test(
+      'translation off or absent leaves the original mask unchanged ($vertical)',
+      () async {
+        final settings = DesktopLyricSettings(vertical: vertical);
+        final original = DesktopLyricLayout.build(
+          LyricLine(0, 'AB'),
+          settings,
+          display,
+        );
+        addTearDown(original.dispose);
+        final pixels = await original.raster(0);
+        for (final text in [null, '', '  ', 'Translation']) {
+          final layout = DesktopLyricLayout.build(
+            LyricLine(0, 'AB', translation: text),
+            settings,
+            display,
+            translation: text != 'Translation',
+          );
+          addTearDown(layout.dispose);
+          expect(layout.width(0), original.width(0));
+          expect(layout.height(0), original.height(0));
+          expect(await layout.raster(0), pixels);
+          expect(layout.highlights(0, 1000), original.highlights(0, 1000));
+        }
+      },
+    );
+    for (final timed in [false, true]) {
+      test(
+        'both layers render while only the original is highlighted ($vertical, $timed)',
+        () async {
+          final settings = DesktopLyricSettings(vertical: vertical);
+          final words = timed
+              ? [const LyricWord(0, 1000, 'AB')]
+              : <LyricWord>[];
+          final original = DesktopLyricLayout.build(
+            LyricLine(0, 'AB', words: words),
+            settings,
+            display,
+          );
+          final layout = DesktopLyricLayout.build(
+            LyricLine(0, 'AB', words: words, translation: 'Translated words'),
+            settings,
+            display,
+          );
+          addTearDown(original.dispose);
+          addTearDown(layout.dispose);
+          expect(layout.pages, hasLength(1));
+          // Bounds follow the actual short text, without a reserved empty band.
+          expect(vertical ? layout.width(0) : layout.height(0), lessThan(200));
+          expect(vertical ? layout.height(0) : layout.width(0), lessThan(600));
+          final dx = vertical
+              ? layout.width(0) - original.width(0)
+              : ((layout.width(0) - original.width(0)) / 2).round();
+          final expected = original.highlights(0, 1000);
+          final clips = layout.highlights(0, 1000);
+          expect(clips, [
+            for (var i = 0; i < expected.length; i++)
+              expected[i] + (i.isEven ? dx : 0),
+          ]);
+          expect(layout.highlights(0, -1), isEmpty);
+          final pixels = await layout.raster(0);
+          var originalInk = 0, translatedInk = 0;
+          for (var y = 0; y < layout.height(0); y++) {
+            for (var x = 0; x < layout.width(0); x++) {
+              final at = (y * layout.width(0) + x) * 4;
+              if (pixels[at] <= 190 || pixels[at + 3] <= 190) continue;
+              if (vertical ? x >= dx : y < original.height(0)) {
+                originalInk++;
+              } else {
+                translatedInk++;
+                for (var i = 0; i < clips.length; i += 4) {
+                  expect(
+                    x >= clips[i] &&
+                        x < clips[i + 2] &&
+                        y >= clips[i + 1] &&
+                        y < clips[i + 3],
+                    isFalse,
+                  );
+                }
+              }
+            }
+          }
+          expect(originalInk, greaterThan(0));
+          expect(translatedInk, greaterThan(0));
+        },
+      );
+    }
+    for (final longTranslation in [false, true]) {
+      test(
+        'independent page clocks keep unequal layers visible and seek reversibly ($vertical, $longTranslation)',
+        () async {
+          final words = longTranslation
+              ? [const LyricWord(0, 1000, 'AB')]
+              : [
+                  for (var i = 0; i < 40; i++)
+                    LyricWord(i * 500, (i + 1) * 500, '中Hello!'),
+                ];
+          final layout = DesktopLyricLayout.build(
+            LyricLine(
+              0,
+              words.map((w) => w.text).join(),
+              words: words,
+              translation: longTranslation ? 'Translated words ' * 80 : 'AB',
+            ),
+            DesktopLyricSettings(vertical: vertical),
+            (width: 180, height: 160, scale: 1.0),
+          );
+          addTearDown(layout.dispose);
+          expect(layout.pages.length, greaterThan(1));
+          final first = layout.pageAt(1250, endMs: 20000);
+          final last = layout.pageAt(19999, endMs: 20000);
+          expect(first, isNot(last));
+          expect(layout.pageAt(1250, endMs: 20000), first);
+          for (final page in {first, last}) {
+            expect(layout.width(page), lessThanOrEqualTo(180));
+            expect(layout.height(page), lessThanOrEqualTo(160));
+            final pixels = await layout.raster(page);
+            final clips = layout.highlights(page, page == first ? 1250 : 19999);
+            expect(clips, isNotEmpty);
+            var sung = 0, rest = 0;
+            for (var y = 0; y < layout.height(page); y++) {
+              for (var x = 0; x < layout.width(page); x++) {
+                final at = (y * layout.width(page) + x) * 4;
+                if (pixels[at] <= 190 || pixels[at + 3] <= 190) continue;
+                var highlighted = false;
+                for (var i = 0; i < clips.length; i += 4) {
+                  if (x >= clips[i] &&
+                      x < clips[i + 2] &&
+                      y >= clips[i + 1] &&
+                      y < clips[i + 3]) {
+                    highlighted = true;
+                  }
+                }
+                if (highlighted) {
+                  sung++;
+                } else {
+                  rest++;
+                }
+              }
+            }
+            expect(sung, greaterThan(0));
+            expect(rest, greaterThan(0));
+          }
+        },
+      );
+    }
+    test(
+      'tiny and high-scale translated masks stay within display and pixel limits ($vertical)',
+      () async {
+        for (final screen in [
+          (width: 16, height: 16, scale: 4.0),
+          (width: 40, height: 28, scale: 4.0),
+          (width: 1800, height: 1800, scale: 4.0),
+        ]) {
+          final layout = DesktopLyricLayout.build(
+            LyricLine(0, 'Original text ' * 12, translation: '译文 Hello ' * 24),
+            DesktopLyricSettings(vertical: vertical, fontSize: 48),
+            screen,
+          );
+          addTearDown(layout.dispose);
+          for (final page in {0, layout.pageAt(9999, endMs: 10000)}) {
+            final w = layout.width(page), h = layout.height(page);
+            expect(w, lessThanOrEqualTo(screen.width));
+            expect(h, lessThanOrEqualTo(screen.height));
+            expect(w * h, lessThanOrEqualTo(DesktopLyricLayout.maxPixels));
+            expect((await layout.raster(page)).length, w * h * 4);
+          }
+        }
+      },
+    );
+  }
   test('untimed lyrics have no simulated word sweep, even when paginated', () {
     final layout = DesktopLyricLayout.build(
       LyricLine(1000, 'Hello 世界 ' * 25),
