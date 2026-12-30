@@ -6,6 +6,7 @@ import '../../audio/controlled_pcm.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_track.dart';
 import '../../online/qq/qq_track_comments.dart';
+import 'track_comment_media.dart';
 
 /// Each sort owns its pages, count, error and cancellation token.
 class TrackCommentsFeed {
@@ -565,6 +566,8 @@ class _CommentRow extends StatelessWidget {
       children: [
         Row(
           children: [
+            TrackCommentAvatar(comment: comment),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 comment.author,
