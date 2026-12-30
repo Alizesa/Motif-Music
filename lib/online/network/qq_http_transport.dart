@@ -11,17 +11,19 @@ class QqHttpRequest {
   QqHttpRequest({
     required this.uri,
     this.jsonBody,
+    this.formBody,
     this.userAgent,
     this.origin,
     this.referer = 'https://y.qq.com/',
     this.cancellation,
-  });
+  }) : assert(jsonBody == null || formBody == null);
   final Uri uri;
   final PcmCancellation? cancellation;
   final String? userAgent;
   final String? origin;
   final String referer;
   final Map<String, Object?>? jsonBody;
+  final Map<String, String>? formBody;
 }
 
 class QqHttpResponse {
@@ -114,7 +116,7 @@ class IoQqHttpTransport implements QqHttpTransport {
           }
         }
         final outgoing = active = await _client.openUrl(
-          request.jsonBody == null ? 'GET' : 'POST',
+          request.jsonBody == null && request.formBody == null ? 'GET' : 'POST',
           uri,
         );
         if (cancelled || _closed) {
@@ -136,6 +138,13 @@ class IoQqHttpTransport implements QqHttpTransport {
         if (request.jsonBody != null) {
           outgoing.headers.contentType = ContentType.json;
           outgoing.write(jsonEncode(request.jsonBody));
+        } else if (request.formBody case final form?) {
+          outgoing.headers.contentType = ContentType(
+            'application',
+            'x-www-form-urlencoded',
+            charset: 'utf-8',
+          );
+          outgoing.write(Uri(queryParameters: form).query);
         }
         final response = await outgoing.close();
         final retryAfter = response.headers.value(HttpHeaders.retryAfterHeader);

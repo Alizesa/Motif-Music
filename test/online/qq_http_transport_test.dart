@@ -95,6 +95,37 @@ class FakeClient extends Fake implements HttpClient {
 void main() {
   final endpoint = Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg');
   test(
+    'comment form is POST encoded with an anonymous form content type',
+    () async {
+      final request = FakeRequest(FakeResponse([utf8.encode('{"code":0}')]));
+      final client = FakeClient(() async => request);
+      final http = IoQqHttpTransport(client: client);
+      addTearDown(http.close);
+      await http.send(
+        QqHttpRequest(
+          uri: Uri.https(
+            'c.y.qq.com',
+            '/base/fcgi-bin/fcg_global_comment_h5.fcg',
+          ),
+          formBody: {'topid': '42', 'text': 'a & b=中文'},
+        ),
+      );
+      expect(client.method, 'POST');
+      expect(Uri.splitQueryString(request.body! as String), {
+        'topid': '42',
+        'text': 'a & b=中文',
+      });
+      final headers = (request.headers as FakeHeaders).values;
+      expect(
+        (headers['content-type'] as ContentType).mimeType,
+        'application/x-www-form-urlencoded',
+      );
+      expect(headers.keys, isNot(contains('cookie')));
+      expect(request.followRedirects, isFalse);
+    },
+  );
+
+  test(
     'POST is bounded, JSON encoded, anonymous and does not follow redirects',
     () async {
       final request = FakeRequest(FakeResponse([utf8.encode('{"code":0}')]));

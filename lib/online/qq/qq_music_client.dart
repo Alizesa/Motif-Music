@@ -35,6 +35,7 @@ import 'qq_response_parser.dart';
 import 'qq_rpc_error.dart';
 import 'qq_singer_albums.dart';
 import 'qq_track.dart';
+import 'qq_track_comments.dart';
 
 part 'qq_media_candidate.dart';
 
@@ -340,6 +341,58 @@ class QqMusicClient
   }
 
   final LyricDiskCache? lyricDiskCache;
+
+  /// Anonymous optional metadata: comments never receive account credentials.
+  Future<QqTrackCommentPage> trackComments(
+    QqTrack track, {
+    int page = 1,
+    required PcmCancellation cancellation,
+  }) async {
+    cancellation.check();
+    if (_closed) throw const OnlineException(OnlineErrorKind.closed);
+    if (!validQqMid(track.mid) || track.mid == '0' || page < 1 || page > 500) {
+      throw ArgumentError('Invalid comment identity or page');
+    }
+    var songId = track.songId;
+    if (songId == null || songId <= 0) {
+      // Resolve by exact MID; a title search could select another recording.
+      final detail = await _coordinator.runOptional(
+        cancellation: cancellation,
+        request: () async {
+          final data = await _module(
+            'music.pf_song_detail_svr',
+            'get_song_detail_yqq',
+            {'song_mid': track.mid, 'song_type': track.songType, 'song_id': 0},
+            cancellation: cancellation,
+          );
+          cancellation.check();
+          return parseQqSongDetail(data, expectedMid: track.mid);
+        },
+      );
+      if (!track.matchesDetail(detail)) {
+        throw const OnlineException(OnlineErrorKind.malformedResponse);
+      }
+      songId = detail.songId;
+    }
+    cancellation.check();
+    if (songId == null || songId <= 0) {
+      throw const OnlineException(OnlineErrorKind.unsupported);
+    }
+    final request = qqTrackCommentsRequest(
+      songId,
+      page: page,
+      cancellation: cancellation,
+    );
+    return _coordinator.runOptional(
+      cancellation: cancellation,
+      request: () async {
+        final root = await _json(request, publicCatalog: true);
+        cancellation.check();
+        return parseQqTrackCommentPage(root, page);
+      },
+    );
+  }
+
   late final _lyrics = QqLyricSource(_readLyrics, _now, disk: lyricDiskCache);
 
   Future<TimedLyrics> lyrics(QqTrack track, PcmCancellation cancellation) {
