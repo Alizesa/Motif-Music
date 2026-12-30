@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:share_plus/share_plus.dart';
+
+const _androidShare = MethodChannel('motif/song_share');
 
 /// Share catalog identity, never a resolved audio URL or a local file path.
 Future<void> sharePlayerSong(
@@ -22,45 +24,52 @@ Future<void> sharePlayerSong(
         ).toString();
   final caption = singer.isEmpty ? name : '$name - $singer';
   final text = url == null ? caption : '$caption\n$url';
-  try {
-    await SharePlus.instance.share(
-      ShareParams(text: text, title: '将「$name」分享到…', subject: '歌曲分享'),
-    );
-  } on Exception {
-    if (!context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('分享歌曲'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('暂时无法打开系统分享，可复制下方文案。'),
-              const SizedBox(height: 12),
-              SelectableText(text),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('关闭'),
-          ),
-          if (url != null)
-            TextButton(
-              onPressed: () => _copy(dialogContext, url),
-              child: const Text('复制链接'),
-            ),
-          TextButton(
-            onPressed: () => _copy(dialogContext, text),
-            child: const Text('复制文案'),
-          ),
-        ],
-      ),
-    );
+  var systemShareFailed = false;
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      await _androidShare.invokeMethod<void>('share', {
+        'text': text,
+        'title': '将「$name」分享到…',
+        'subject': '歌曲分享',
+      });
+      return;
+    } on Exception {
+      systemShareFailed = true;
+    }
   }
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('分享歌曲'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(systemShareFailed ? '暂时无法打开系统分享，可复制下方文案。' : '复制歌曲信息，分享给朋友。'),
+            const SizedBox(height: 12),
+            SelectableText(text),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('关闭'),
+        ),
+        if (url != null)
+          TextButton(
+            onPressed: () => _copy(dialogContext, url),
+            child: const Text('复制链接'),
+          ),
+        TextButton(
+          onPressed: () => _copy(dialogContext, text),
+          child: const Text('复制文案'),
+        ),
+      ],
+    ),
+  );
 }
 
 Future<void> _copy(BuildContext context, String text) async {

@@ -9,8 +9,10 @@
 - `src/utils/musicSdk/tx/index.js:23`：QQ 详情链接 `https://y.qq.com/n/yqq/song/{mid}.html`。Motif 当前播放页目录对象是 `QqTrack`，即使播放由 LX 音源解析，也使用这份 QQ 目录身份，不分享解析出的音频地址。
 - `android/app/src/main/java/cn/toside/music/mobile/utils/UtilsModule.java:371`：`ACTION_SEND`、`text/plain`、系统 chooser。
 
-使用固定版本 `share_plus: 13.3.1` 调起系统分享，更新锁文件与 Windows 生成的插件注册文件。调用前捕获当前曲目，面板期间切歌不会改动已提交的文案；等待面板期间禁用重复分享。系统面板取消不显示成功提示。无曲目禁用入口，本地曲目只发元数据，不发本地路径。打开面板异常时显示可选择的文案，并提供复制文案/链接按钮。
+Android 通过 `motif/song_share` 通道调用自有 `SongShareBridge`，以 `ACTION_SEND`、`text/plain` 和 `Intent.createChooser` 打开系统分享面板；选择或取消返回后才结束等待。MainActivity 分发分享返回结果，并在解绑时关闭通道、结束未完成的调用。Windows 直接显示可选择文案及「复制链接／复制文案」按钮；Android 打开面板失败时使用同一复制界面。
 
-本地验证：`flutter test --no-pub --exclude-tags taglib-native --reporter expanded test/features/player_utility_bar_test.dart test/features/catalog_lyrics_page_test.dart`，37 项通过，含 6 项新增分享契约测试（参数、切歌、重复点击、本地曲目、空播放、窄屏、异常复制）。歌词覆盖路由测试改从底部「播放设置」进入。
+调用前捕获当前曲目，分享期间切歌不会改动已提交的文案；等待面板期间禁用重复分享。系统面板取消不显示成功提示。无曲目禁用入口，本地曲目只发元数据，不发本地路径。复制失败保留可选择文案。
 
-测试沿用 `tool/test-dart-only.ps1` 的临时注入 reader hook，精确恢复 `pubspec.yaml` 后再提交；没有构建应用或 APK。系统面板调用参数经模拟插件通道验证，Android/Windows 真机面板尚未验证。
+初版 fddc840 使用 `share_plus: 13.3.1`；Windows CI #72 排查后移除了该插件及其专属依赖，通过 `flutter pub get --offline` 重新生成锁文件和 Windows 注册文件。仅在 Dart 中判断平台仍会编译 pubspec 声明的原生插件，不能解决原生编译失败。构建要求、源码缺陷和本轮验证见 [Windows CI #72 排查记录](windows_ci_72.md)。
+
+回归命令：`flutter test --no-pub --exclude-tags taglib-native --reporter expanded test/features/player_utility_bar_test.dart test/features/catalog_lyrics_page_test.dart`。测试沿用 `tool/test-dart-only.ps1` 的临时注入 reader hook，结束精确恢复 `pubspec.yaml`。系统面板调用参数经模拟通道验证；Android 真机面板和 Windows release 尚未在本地验证。

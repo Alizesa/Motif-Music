@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
 
     private var desktopLyrics: DesktopLyricBridge? = null
     private var playback: PlaybackPlugin? = null
+    private var songShare: SongShareBridge? = null
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
         val cache = FlutterEngineCache.getInstance()
@@ -32,6 +33,7 @@ class MainActivity : FlutterActivity() {
         plugin.downloads.setActivity(this)
         plugin.lx.setActivity(this)
         desktopLyrics = DesktopLyricBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        songShare = SongShareBridge(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     override fun shouldDestroyEngineWithHost(): Boolean = playback?.active != true
@@ -46,6 +48,8 @@ class MainActivity : FlutterActivity() {
         playback?.lx?.setActivity(null)
         desktopLyrics?.close()
         desktopLyrics = null
+        songShare?.close()
+        songShare = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
@@ -58,6 +62,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (songShare?.onActivityResult(requestCode) == true) return
         if (desktopLyrics?.onActivityResult(requestCode) == true) return
         if (playback?.downloads?.onActivityResult(requestCode, resultCode, data) == true) return
         if (playback?.lx?.onActivityResult(requestCode, resultCode, data) == true) return

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,7 +58,10 @@ void main() {
     bool empty = false,
     bool rejectComments = false,
     bool use24HourFormat = false,
+    TargetPlatform platform = TargetPlatform.android,
   }) async {
+    debugDefaultTargetPlatformOverride = platform;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
     addTearDown(t.view.reset);
@@ -168,17 +172,18 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+  const shareChannel = MethodChannel('motif/song_share');
   List<MethodCall> captureShares(
     WidgetTester t, {
-    Future<String?> Function()? reply,
+    Future<void> Function()? reply,
   }) {
     final calls = <MethodCall>[];
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(shareChannel, (
       call,
     ) async {
       calls.add(call);
-      return reply == null ? '' : await reply();
+      await reply?.call();
+      return null;
     });
     addTearDown(
       () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -192,12 +197,12 @@ void main() {
   testWidgets('header shares a song snapshot, then follows the next song', (
     t,
   ) async {
-    final pending = Completer<String>();
+    final pending = Completer<void>();
     var first = true;
     final calls = captureShares(
       t,
       reply: () async {
-        if (!first) return '';
+        if (!first) return;
         first = false;
         return pending.future;
       },
@@ -223,7 +228,7 @@ void main() {
       'title': '将「Song 1」分享到…',
       'subject': '歌曲分享',
     });
-    pending.complete('');
+    pending.complete();
     await t.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     await t.tap(find.byTooltip('分享歌曲'));
@@ -242,19 +247,21 @@ void main() {
     expect(calls.single.arguments['text'], 'Local');
   });
 
-  testWidgets('sharing is disabled without a selected song', (t) async {
-    final calls = captureShares(t);
-    await mount(t, empty: true);
-    expect(
-      t
-          .widget<IconButton>(
-            find.widgetWithIcon(IconButton, Icons.share_outlined),
-          )
-          .onPressed,
-      isNull,
-    );
-    expect(calls, isEmpty);
-  });
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('sharing is disabled without a song on $platform', (t) async {
+      final calls = captureShares(t);
+      await mount(t, empty: true, platform: platform);
+      expect(
+        t
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.share_outlined),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(calls, isEmpty);
+    });
+  }
 
   testWidgets('narrow header offers sharing at large text scale', (t) async {
     final calls = captureShares(t);
@@ -310,6 +317,171 @@ void main() {
       },
     );
   }
+
+  for (final linkOnly in [true, false]) {
+    testWidgets(
+      'Windows sharing copies ${linkOnly ? 'link' : 'caption'} from a snapshot',
+      (t) async {
+        final calls = captureShares(t);
+        String? copied;
+        t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = call.arguments['text'] as String;
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+        await mount(
+          t,
+          platform: TargetPlatform.windows,
+          size: const Size(1280, 720),
+        );
+        await t.tap(find.byTooltip('分享歌曲'));
+        await t.pumpAndSettle();
+        expect(find.text('复制歌曲信息，分享给朋友。'), findsOneWidget);
+        expect(find.text('暂时无法打开系统分享，可复制下方文案。'), findsNothing);
+        expect(
+          t
+              .widget<IconButton>(
+                find.widgetWithIcon(IconButton, Icons.share_outlined),
+              )
+              .onPressed,
+          isNull,
+        );
+        await playback.next();
+        await t.pumpAndSettle();
+        await t.tap(find.text(linkOnly ? '复制链接' : '复制文案'));
+        await t.pumpAndSettle();
+        expect(
+          copied,
+          linkOnly
+              ? 'https://y.qq.com/n/yqq/song/track-1.html'
+              : 'Song 1 - Artist\nhttps://y.qq.com/n/yqq/song/track-1.html',
+        );
+        expect(calls, isEmpty);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(
+          t
+              .widget<IconButton>(
+                find.widgetWithIcon(IconButton, Icons.share_outlined),
+              )
+              .onPressed,
+          isNotNull,
+        );
+        await t.tap(find.byTooltip('分享歌曲'));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<SelectableText>(find.byType(SelectableText)).data,
+          'Song 2 - Artist\nhttps://y.qq.com/n/yqq/song/track-2.html',
+        );
+        expect(calls, isEmpty);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('Windows local sharing offers only metadata at narrow width', (
+    t,
+  ) async {
+    final calls = captureShares(t);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = call.arguments['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await mount(
+      t,
+      local: true,
+      platform: TargetPlatform.windows,
+      size: const Size(320, 568),
+      scale: 2,
+    );
+    await t.tap(find.byTooltip('更多操作'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('分享歌曲'));
+    await t.pumpAndSettle();
+    expect(find.text('复制链接'), findsNothing);
+    expect(t.widget<SelectableText>(find.byType(SelectableText)).data, 'Local');
+    await t.tap(find.text('复制文案'));
+    await t.pumpAndSettle();
+    expect(copied, 'Local');
+    expect(calls, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Windows clipboard failure keeps selectable sharing text', (
+    t,
+  ) async {
+    final calls = captureShares(t);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          throw PlatformException(code: 'clipboard_unavailable');
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await mount(t, platform: TargetPlatform.windows);
+    await t.tap(find.byTooltip('分享歌曲'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('复制链接'));
+    await t.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      t.widget<SelectableText>(find.byType(SelectableText)).data,
+      'Song 1 - Artist\nhttps://y.qq.com/n/yqq/song/track-1.html',
+    );
+    expect(find.text('复制失败，请手动选择文案复制。'), findsOneWidget);
+    expect(calls, isEmpty);
+    expect(t.takeException(), isNull);
+    await t.tap(find.text('关闭'));
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.share_outlined),
+          )
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('missing Android share channel still offers copying', (t) async {
+    captureShares(t, reply: () async => throw MissingPluginException());
+    await mount(t);
+    await t.tap(find.byTooltip('分享歌曲'));
+    await t.pumpAndSettle();
+    expect(find.text('暂时无法打开系统分享，可复制下方文案。'), findsOneWidget);
+    expect(find.text('复制链接'), findsOneWidget);
+    expect(find.text('复制文案'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   for (final brightness in Brightness.values) {
     for (final size in [
