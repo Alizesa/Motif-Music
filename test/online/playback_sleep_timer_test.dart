@@ -7,6 +7,7 @@ import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/playback_source.dart';
+import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/settings/online_playback_preferences.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
 
@@ -165,6 +166,30 @@ void main() {
     expect(engine.pauseCount, greaterThanOrEqualTo(1));
     expect(playback.sleepTimer.isActive, isFalse);
   });
+
+  testWidgets(
+    'deadline while EOF awaits a recommendation batch blocks auto advance',
+    (t) async {
+      await initialize();
+      final batch = Completer<List<QqTrack>>();
+      await playback.playQueue([
+        tracks.first,
+      ], nextRecommendationBatch: (_, _) => batch.future);
+      await t.pump();
+      expect(playback.continuation.isLoading, isTrue);
+      playback.sleepTimer.start(const Duration(seconds: 1));
+      engine.completeTrack();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(engine.pauseCount, 1);
+      batch.complete([tracks[1]]);
+      await t.pump();
+      expect(engine.openCount, 1);
+      expect(playback.currentTrack, tracks.first);
+      expect(playback.isPlaying, isFalse);
+      expect(playback.queue.tracks, [tracks.first, tracks[1]]);
+    },
+  );
 
   testWidgets('disposing the playback session cancels its timer', (t) async {
     await initialize();

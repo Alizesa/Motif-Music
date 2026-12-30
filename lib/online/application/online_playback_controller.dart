@@ -1016,6 +1016,8 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading) return false;
     _action(DiagnosticAction.next);
     final generation = _generation;
+    bool stoppedBySleep() => automatic && _sleepPausedGeneration == generation;
+    if (stoppedBySleep()) return false;
     if (_current == null && queue.tracks.isNotEmpty) return _navigateTo(0);
     if (_current != null) {
       if (automatic && mode == PlaybackMode.repeatOne) {
@@ -1023,7 +1025,12 @@ class OnlinePlaybackController extends ChangeNotifier {
       }
       if (_remaining == 0 && continuation.isActive) {
         await continuation.check();
-        if (_closed || _loading || generation != _generation) return false;
+        if (_closed ||
+            _loading ||
+            generation != _generation ||
+            stoppedBySleep()) {
+          return false;
+        }
       }
       if (automatic && mode == PlaybackMode.repeatOne) {
         return _navigateTo(queue.currentIndex);
@@ -1034,7 +1041,9 @@ class OnlinePlaybackController extends ChangeNotifier {
     try {
       var moved = false;
       await _serializeEngine(() async {
-        if (!_closed && generation == _generation) moved = await engine.next();
+        if (!_closed && generation == _generation && !stoppedBySleep()) {
+          moved = await engine.next();
+        }
       });
       return moved;
     } catch (error) {
