@@ -83,23 +83,29 @@ void main() {
     } else {
       await playback.playQueue(tracks);
     }
-    loader = (track, {int page = 1, required cancellation}) async {
-      if (rejectComments) {
-        throw const OnlineException(OnlineErrorKind.operationRejected);
-      }
-      return QqTrackCommentPage(
-        comments: [
-          QqTrackComment(
-            id: track.mid,
-            author: 'Listener',
-            text: 'Comment for ${track.title}',
-          ),
-        ],
-        total: track.songId == 1 ? 12043 : 1,
-        page: page,
-        hasMore: false,
-      );
-    };
+    loader =
+        (
+          track, {
+          int page = 1,
+          QqTrackCommentSort sort = QqTrackCommentSort.latest,
+          required cancellation,
+        }) async {
+          if (rejectComments) {
+            throw const OnlineException(OnlineErrorKind.operationRejected);
+          }
+          return QqTrackCommentPage(
+            comments: [
+              QqTrackComment(
+                id: track.mid,
+                author: 'Listener',
+                text: 'Comment for ${track.title}',
+              ),
+            ],
+            total: track.songId == 1 ? 12043 : 1,
+            page: page,
+            hasMore: false,
+          );
+        };
     final lyrics = LyricDisplayController();
     await t.pumpWidget(
       MaterialApp(

@@ -1,14 +1,18 @@
 import '../../audio/controlled_pcm.dart';
 import '../domain/online_error.dart';
 import '../network/qq_http_transport.dart';
+import 'qq_artwork_uri.dart';
 import 'qq_response_parser.dart';
 import 'qq_track.dart';
 
 const qqTrackCommentsPageSize = 20;
 
+enum QqTrackCommentSort { hot, latest }
+
 typedef QqTrackCommentsLoader = Future<QqTrackCommentPage> Function(
   QqTrack track, {
   int page,
+  QqTrackCommentSort sort,
   required PcmCancellation cancellation,
 });
 
@@ -19,12 +23,16 @@ class QqTrackComment {
     required this.text,
     this.publishedAt,
     this.likes,
+    this.avatar,
+    this.images = const [],
     this.replies = const [],
   });
 
   final String id, author, text;
   final DateTime? publishedAt;
   final int? likes;
+  final Uri? avatar;
+  final List<Uri> images;
   final List<QqTrackComment> replies;
 }
 
@@ -42,16 +50,52 @@ class QqTrackCommentPage {
 }
 
 /// Grounding: LX Music X 074b0b53, src/utils/musicSdk/tx/comment.js,
-/// getComment/filterNewComment. Anonymous POST form (`uin=0`), with the same
-/// endpoint over HTTPS. `topid` is a numeric song ID, never a MID.
+/// getComment/getHotComment and their filters. Both use anonymous POSTs;
+/// latest uses the same endpoint over HTTPS. The ID is numeric, never a MID.
 /// See doc/qq_track_comments_comparison.md for the source and limitations.
 QqHttpRequest qqTrackCommentsRequest(
   int songId, {
   int page = 1,
+  QqTrackCommentSort sort = QqTrackCommentSort.latest,
   required PcmCancellation cancellation,
 }) {
   if (songId <= 0 || page < 1 || page > 500) {
     throw ArgumentError('Invalid comment page or song ID');
+  }
+  if (sort == QqTrackCommentSort.hot) {
+    return QqHttpRequest(
+      uri: Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'),
+      cancellation: cancellation,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.0.0',
+      origin: 'https://y.qq.com',
+      jsonBody: {
+        'comm': {
+          'cv': 4747474,
+          'ct': 24,
+          'format': 'json',
+          'inCharset': 'utf-8',
+          'outCharset': 'utf-8',
+          'notice': 0,
+          'platform': 'yqq.json',
+          'needNewCode': 1,
+          'uin': 0,
+        },
+        'req': {
+          'module': 'music.globalComment.CommentRead',
+          'method': 'GetHotCommentList',
+          'param': {
+            'BizType': 1,
+            'BizId': '$songId',
+            'LastCommentSeqNo': '',
+            'PageSize': qqTrackCommentsPageSize,
+            'PageNum': page - 1,
+            'HotType': 1,
+            'WithAirborne': 0,
+            'PicEnable': 1,
+          },
+        },
+      },
+    );
   }
   return QqHttpRequest(
     uri: Uri.https('c.y.qq.com', '/base/fcgi-bin/fcg_global_comment_h5.fcg'),
@@ -74,11 +118,15 @@ QqHttpRequest qqTrackCommentsRequest(
 
 QqTrackCommentPage parseQqTrackCommentPage(
   Map<String, Object?> root,
-  int page,
-) {
-  final data = qqObject(root['comment']);
-  final total = qqInt(data['commenttotal']);
-  final raw = data['commentlist'];
+  int page, {
+  QqTrackCommentSort sort = QqTrackCommentSort.latest,
+}) {
+  final hot = sort == QqTrackCommentSort.hot;
+  final data = hot
+      ? qqObject(qqObject(qqObject(root['req'])['data'])['CommentList'])
+      : qqObject(root['comment']);
+  final total = qqInt(data[hot ? 'Total' : 'commenttotal']);
+  final raw = data[hot ? 'Comments' : 'commentlist'];
   if (total == null ||
       total < 0 ||
       page < 1 ||
@@ -92,6 +140,11 @@ QqTrackCommentPage parseQqTrackCommentPage(
   final seen = <String>{};
   for (final row in raw) {
     if (row is! Map<String, Object?>) continue;
+    if (hot) {
+      final comment = _hotComment(row);
+      if (comment != null && seen.add(comment.id)) comments.add(comment);
+      continue;
+    }
     final rootId = _id(row['rootcommentid']);
     final commentId = _id(row['commentid']);
     if (rootId == null || commentId == null) continue;
@@ -103,7 +156,9 @@ QqTrackCommentPage parseQqTrackCommentPage(
     final replies = <QqTrackComment>[];
     if (middle is List) {
       // LX reverses the intermediate replies to display the conversation.
-      for (final reply in middle.take(100).toList().reversed) {
+      final limited = middle.take(100).toList();
+      for (var index = limited.length - 1; index >= 0; index--) {
+        final reply = limited[index];
         if (reply is! Map<String, Object?>) continue;
         final replyId = _id(reply['subcommentid']);
         final text = _text(reply['subcommentcontent']);
@@ -115,6 +170,11 @@ QqTrackCommentPage parseQqTrackCommentPage(
             text: text,
             publishedAt: replyId == commentId ? time : null,
             likes: replyId == commentId ? _likes(row['praisenum']) : null,
+            // LX moves the row avatar to the first intermediate reply before
+            // reversing, and leaves the root avatar unknown. Do not mutate it.
+            avatar: qqArtworkUri(
+              index == 0 ? row['avatarurl'] : reply['avatarurl'],
+            ),
           ),
         );
       }
@@ -130,6 +190,9 @@ QqTrackCommentPage parseQqTrackCommentPage(
         likes: middle is List && middle.isNotEmpty
             ? null
             : _likes(row['praisenum']),
+        avatar: middle is List && middle.isNotEmpty
+            ? null
+            : qqArtworkUri(row['avatarurl']),
         replies: List.unmodifiable(replies),
       ),
     );
@@ -145,6 +208,36 @@ QqTrackCommentPage parseQqTrackCommentPage(
     page: page,
     hasMore:
         raw.isNotEmpty && page * qqTrackCommentsPageSize < total && page < 500,
+  );
+}
+
+QqTrackComment? _hotComment(Map<String, Object?> row, {bool reply = false}) {
+  final sequence = _id(row['SeqNo']);
+  final commentId = _id(row['CmId']);
+  if (sequence == null || commentId == null) return null;
+  final text = _text(row['Content']);
+  final image = qqArtworkUri(row['Pic']);
+  final rawReplies = row['SubComments'];
+  if (!reply && rawReplies != null && rawReplies is! List) return null;
+  final replies = <QqTrackComment>[];
+  final seen = <String>{};
+  if (!reply && rawReplies is List) {
+    for (final item in rawReplies.take(100)) {
+      if (item is! Map<String, Object?>) continue;
+      final parsed = _hotComment(item, reply: true);
+      if (parsed != null && seen.add(parsed.id)) replies.add(parsed);
+    }
+  }
+  if (text.isEmpty && image == null && replies.isEmpty) return null;
+  return QqTrackComment(
+    id: '${reply ? 'sub_' : ''}${sequence}_$commentId',
+    author: qqText(row['Nick']) ?? 'QQ 音乐用户',
+    text: text,
+    publishedAt: _time(row['PubTime']),
+    likes: _likes(row['PraiseNum']),
+    avatar: qqArtworkUri(row['Avatar']),
+    images: image == null ? const [] : List.unmodifiable([image]),
+    replies: List.unmodifiable(replies),
   );
 }
 

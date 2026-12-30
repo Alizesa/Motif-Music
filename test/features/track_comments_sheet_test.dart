@@ -35,6 +35,7 @@ void main() {
     Future<QqTrackCommentPage> loader(
       QqTrack track, {
       int page = 1,
+      QqTrackCommentSort sort = QqTrackCommentSort.latest,
       required PcmCancellation cancellation,
     }) {
       tokens[track.mid] = cancellation;
@@ -65,28 +66,34 @@ void main() {
       var fail = true;
       final controller = TrackCommentsController(
         track: track('song'),
-        loadPage: (track, {int page = 1, required cancellation}) async {
-          if (page == 1) {
-            return QqTrackCommentPage(
-              comments: const [
-                QqTrackComment(id: '1', author: 'A', text: 'first'),
-              ],
-              total: 40,
-              page: 1,
-              hasMore: true,
-            );
-          }
-          if (fail) throw const OnlineException(OnlineErrorKind.transport);
-          return QqTrackCommentPage(
-            comments: const [
-              QqTrackComment(id: '1', author: 'A', text: 'duplicate'),
-              QqTrackComment(id: '2', author: 'B', text: 'second'),
-            ],
-            total: 40,
-            page: 2,
-            hasMore: false,
-          );
-        },
+        loadPage:
+            (
+              track, {
+              int page = 1,
+              QqTrackCommentSort sort = QqTrackCommentSort.latest,
+              required cancellation,
+            }) async {
+              if (page == 1) {
+                return QqTrackCommentPage(
+                  comments: const [
+                    QqTrackComment(id: '1', author: 'A', text: 'first'),
+                  ],
+                  total: 40,
+                  page: 1,
+                  hasMore: true,
+                );
+              }
+              if (fail) throw const OnlineException(OnlineErrorKind.transport);
+              return QqTrackCommentPage(
+                comments: const [
+                  QqTrackComment(id: '1', author: 'A', text: 'duplicate'),
+                  QqTrackComment(id: '2', author: 'B', text: 'second'),
+                ],
+                total: 40,
+                page: 2,
+                hasMore: false,
+              );
+            },
       );
       addTearDown(controller.dispose);
       await controller.load();
@@ -114,28 +121,34 @@ void main() {
             body: Center(
               child: TrackCommentsButton(
                 track: track('song'),
-                loadPage: (track, {int page = 1, required cancellation}) async {
-                  calls++;
-                  return QqTrackCommentPage(
-                    comments: const [
-                      QqTrackComment(
-                        id: '1',
-                        author: 'Listener',
-                        text: 'A visible comment',
-                        replies: [
+                loadPage:
+                    (
+                      track, {
+                      int page = 1,
+                      QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                      required cancellation,
+                    }) async {
+                      calls++;
+                      return QqTrackCommentPage(
+                        comments: const [
                           QqTrackComment(
-                            id: 'reply',
-                            author: 'Another',
-                            text: 'A visible reply',
+                            id: '1',
+                            author: 'Listener',
+                            text: 'A visible comment',
+                            replies: [
+                              QqTrackComment(
+                                id: 'reply',
+                                author: 'Another',
+                                text: 'A visible reply',
+                              ),
+                            ],
                           ),
                         ],
-                      ),
-                    ],
-                    total: 17,
-                    page: 1,
-                    hasMore: false,
-                  );
-                },
+                        total: 17,
+                        page: 1,
+                        hasMore: false,
+                      );
+                    },
               ),
             ),
           ),
@@ -166,10 +179,16 @@ void main() {
           home: Scaffold(
             body: TrackCommentsSheet(
               track: track('song'),
-              loadPage: (track, {int page = 1, required cancellation}) async {
-                calls++;
-                throw const OnlineException(OnlineErrorKind.rejected);
-              },
+              loadPage:
+                  (
+                    track, {
+                    int page = 1,
+                    QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                    required cancellation,
+                  }) async {
+                    calls++;
+                    throw const OnlineException(OnlineErrorKind.rejected);
+                  },
             ),
           ),
         ),
@@ -194,8 +213,13 @@ void main() {
         home: Scaffold(
           body: TrackCommentsSheet(
             track: track('song'),
-            loadPage: (track, {int page = 1, required cancellation}) async =>
-                const QqTrackCommentPage(
+            loadPage:
+                (
+                  track, {
+                  int page = 1,
+                  QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                  required cancellation,
+                }) async => const QqTrackCommentPage(
                   comments: [],
                   total: 0,
                   page: 1,
@@ -219,6 +243,7 @@ void main() {
       Future<QqTrackCommentPage> loader(
         QqTrack song, {
         int page = 1,
+        QqTrackCommentSort sort = QqTrackCommentSort.latest,
         required PcmCancellation cancellation,
       }) async {
         if (page == 2) {
@@ -295,10 +320,16 @@ void main() {
         home: Scaffold(
           body: TrackCommentsSheet(
             track: track('song'),
-            loadPage: (track, {int page = 1, required cancellation}) {
-              token = cancellation;
-              return Completer<QqTrackCommentPage>().future;
-            },
+            loadPage:
+                (
+                  track, {
+                  int page = 1,
+                  QqTrackCommentSort sort = QqTrackCommentSort.latest,
+                  required cancellation,
+                }) {
+                  token = cancellation;
+                  return Completer<QqTrackCommentPage>().future;
+                },
           ),
         ),
       ),

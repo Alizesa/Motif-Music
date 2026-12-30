@@ -346,6 +346,7 @@ class QqMusicClient
   Future<QqTrackCommentPage> trackComments(
     QqTrack track, {
     int page = 1,
+    QqTrackCommentSort sort = QqTrackCommentSort.latest,
     required PcmCancellation cancellation,
   }) async {
     cancellation.check();
@@ -381,6 +382,7 @@ class QqMusicClient
     final request = qqTrackCommentsRequest(
       songId,
       page: page,
+      sort: sort,
       cancellation: cancellation,
     );
     return _coordinator.runOptional(
@@ -388,7 +390,10 @@ class QqMusicClient
       request: () async {
         final root = await _json(request, publicCatalog: true);
         cancellation.check();
-        return parseQqTrackCommentPage(root, page);
+        if (sort == QqTrackCommentSort.hot) {
+          _checkCode(qqObject(root['req']), catalogLevel: QqRpcLevel.module);
+        }
+        return parseQqTrackCommentPage(root, page, sort: sort);
       },
     );
   }

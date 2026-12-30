@@ -96,6 +96,38 @@ class FakeClient extends Fake implements HttpClient {
 
 void main() {
   final endpoint = Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg');
+  test('hot comments send anonymous JSON with LX origin and referer', () async {
+    final request = FakeRequest(FakeResponse([utf8.encode('{"code":0}')]));
+    final client = FakeClient(() async => request);
+    final http = IoQqHttpTransport(client: client);
+    addTearDown(http.close);
+    final comment = qqTrackCommentsRequest(
+      42,
+      sort: QqTrackCommentSort.hot,
+      cancellation: PcmCancellation(),
+    );
+    await http.send(comment);
+    expect(client.method, 'POST');
+    expect(jsonDecode(request.body! as String), comment.jsonBody);
+    final headers = (request.headers as FakeHeaders).values;
+    expect(
+      (headers['content-type'] as ContentType).mimeType,
+      'application/json',
+    );
+    expect(headers['origin'], 'https://y.qq.com');
+    expect(headers['referer'], 'https://y.qq.com/');
+    expect(
+      headers.keys,
+      isNot(
+        anyOf(
+          contains('cookie'),
+          contains('authorization'),
+          contains('proxy-authorization'),
+        ),
+      ),
+    );
+    expect(request.followRedirects, isFalse);
+  });
   test(
     'comment form is POST encoded with an anonymous form content type',
     () async {
