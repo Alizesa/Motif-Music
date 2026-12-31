@@ -121,7 +121,9 @@ final class LxStoredSource {
       capabilities: capabilities,
       platform: previous?.platform,
       origin: origin ?? (preserveRemote ? previous?.origin : null),
-      github: github ?? (preserveRemote ? previous?.github : null),
+      github:
+          github ??
+          (origin == null && preserveRemote ? previous?.github : null),
       autoUpdate: previous?.autoUpdate ?? true,
     );
   }
@@ -192,7 +194,7 @@ final class LxStoredSource {
     platform: platform,
     needsProbe: needsProbe,
     origin: origin ?? this.origin,
-    github: github ?? this.github,
+    github: github ?? (origin == null ? this.github : null),
     autoUpdate: autoUpdate ?? this.autoUpdate,
   );
 

@@ -91,12 +91,26 @@ final class LxGitHubReleaseClient {
 
   Future<LxRemoteScript> download(Uri uri, PcmCancellation cancellation) async {
     final direct = LxGitHubSource.fromUri(uri);
+    if (direct != null) {
+      var source = direct;
+      try {
+        final release = await _release(
+          direct.owner,
+          direct.repository,
+          direct.tag,
+          cancellation,
+        );
+        source = _select(release, asset: direct.asset);
+      } on LxSourceRemoteError {
+        // A direct download remains usable when the metadata API is unavailable.
+        // Without an ID, the next update must verify the asset bytes once.
+        cancellation.check();
+      }
+      return LxRemoteScript(await _script(uri, cancellation), uri, source);
+    }
     final p = uri.pathSegments;
-    if (direct != null ||
-        uri.host != 'github.com' ||
-        p.length < 3 ||
-        p[2] != 'releases') {
-      return LxRemoteScript(await _script(uri, cancellation), uri, direct);
+    if (uri.host != 'github.com' || p.length < 3 || p[2] != 'releases') {
+      return LxRemoteScript(await _script(uri, cancellation), uri, null);
     }
     // Release pages are metadata entry points, never JavaScript documents.
     final String? tag;
@@ -135,7 +149,8 @@ final class LxGitHubReleaseClient {
     if (tag != source.tag && order != null && order <= 0) return null;
     final selected = _select(release, previous: source);
     if (selected.tag == source.tag &&
-        (source.assetId == null || source.assetId == selected.assetId)) {
+        source.assetId != null &&
+        source.assetId == selected.assetId) {
       return null;
     }
     return LxRemoteScript(
@@ -176,6 +191,7 @@ final class LxGitHubReleaseClient {
       if (value is! Map<String, Object?> ||
           value['tag_name'] is! String ||
           (value['tag_name'] as String).isEmpty ||
+          tag != null && value['tag_name'] != tag ||
           value['assets'] is! List ||
           value['draft'] != false ||
           tag == null && value['prerelease'] != false) {

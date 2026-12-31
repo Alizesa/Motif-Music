@@ -73,6 +73,8 @@ final class LxSourceManager extends ChangeNotifier {
   Timer? _autoUpdateTimer;
   bool _checkingUpdates = false;
   final _updateMessages = <String, String>{};
+  final _retainedBlobs = <String>{};
+  Future<void>? _discarding;
   String? updateMessage(String id) => _updateMessages[id];
   final LxOpen? _open;
   final LxDownload? _download;
@@ -211,7 +213,8 @@ final class LxSourceManager extends ChangeNotifier {
       if (previous?.digest == document.digest &&
           origin != null &&
           (previous!.origin != origin ||
-              github != null && previous.github?.assetId != github.assetId)) {
+              previous.github?.uri != github?.uri ||
+              previous.github?.assetId != github?.assetId)) {
         await _save(
           _replace(previous.withRemote(origin: origin, github: github)),
         );
@@ -250,11 +253,15 @@ final class LxSourceManager extends ChangeNotifier {
     );
     await store.import(document);
     try {
-      await _save([
-        for (final item in _sources)
-          if (item.id == previous?.id) source else item,
-        if (previous == null) source,
-      ], revoke: previous);
+      await _save(
+        [
+          for (final item in _sources)
+            if (item.id == previous?.id) source else item,
+          if (previous == null) source,
+        ],
+        revoke: updating ? null : previous,
+        preserveActive: updating,
+      );
     } catch (_) {
       await _discard(document.digest);
       rethrow;
@@ -267,6 +274,10 @@ final class LxSourceManager extends ChangeNotifier {
         : version != oldVersion
         ? '已更新「${source.name}」：${oldVersion.isEmpty ? '未标注版本' : oldVersion} → ${version.isEmpty ? '未标注版本' : version}。'
         : '已更新「${source.name}」的脚本内容（${version.isEmpty ? '未标注版本' : version}）。';
+    if (_managedSource(source.id)?.source.digest != source.digest &&
+        source.enabled) {
+      _notice = '$_notice 新版将在当前播放或下载结束后启用。';
+    }
     _updateMessages[source.id] = _notice!;
   }
 
@@ -407,8 +418,17 @@ final class LxSourceManager extends ChangeNotifier {
   }
 
   Future<void> _discard(String digest) async {
+    if (_sources.any((source) => source.digest == digest) ||
+        registry.sources.any(
+          (entry) =>
+              entry.resolver is _ManagedLxSource &&
+              (entry.resolver as _ManagedLxSource).source.digest == digest,
+        )) {
+      return;
+    }
     try {
       await store.discardBlob(digest);
+      _retainedBlobs.remove(digest);
     } on FileSystemException {
       // The source catalog no longer references these bytes.
     }
@@ -449,6 +469,8 @@ final class LxSourceManager extends ChangeNotifier {
     _notice = null;
     _notify();
     try {
+      // Finish retiring old bytes before an import can write the same digest.
+      await _discarding;
       await initialize();
       if (!_ready) return false;
       _closing.check();
@@ -471,6 +493,9 @@ final class LxSourceManager extends ChangeNotifier {
       return false;
     } finally {
       _busy = false;
+      if (!_closing.cancelled && _retainedBlobs.isNotEmpty) {
+        unawaited(_discardRetained());
+      }
       _notify();
     }
   }
@@ -478,6 +503,7 @@ final class LxSourceManager extends ChangeNotifier {
   Future<void> _save(
     List<LxStoredSource> sources, {
     LxStoredSource? revoke,
+    bool preserveActive = false,
   }) async {
     _closing.check();
     if (revoke != null) registry.revokeManaged(revoke.id);
@@ -487,10 +513,40 @@ final class LxSourceManager extends ChangeNotifier {
       if (!_closing.cancelled && revoke?.enabled == true) _register(revoke!);
       rethrow;
     }
-    if (!_closing.cancelled) _apply(sources);
+    if (!_closing.cancelled) _apply(sources, preserveActive: preserveActive);
+    await _discardRetained();
   }
 
-  void _apply(List<LxStoredSource> next) {
+  Future<void> _discardRetained() => _discarding ??= _discardRetainedBlobs()
+      .whenComplete(() => _discarding = null);
+
+  Future<void> _discardRetainedBlobs() async {
+    for (final digest in _retainedBlobs.toList()) {
+      await _discard(digest);
+    }
+  }
+
+  _ManagedLxSource? _managedSource(String id) {
+    final resolver = registry.sources
+        .where((entry) => entry.id == id)
+        .firstOrNull
+        ?.resolver;
+    return resolver is _ManagedLxSource ? resolver : null;
+  }
+
+  void _activateUpdate(String id, _ManagedLxSource previous) {
+    if (_closing.cancelled ||
+        previous.inUse ||
+        !identical(_managedSource(id), previous)) {
+      return;
+    }
+    final source = _byId(id);
+    registry.revokeManaged(id);
+    if (source.enabled) _register(source);
+    if (!_busy) unawaited(_discardRetained());
+  }
+
+  void _apply(List<LxStoredSource> next, {bool preserveActive = false}) {
     for (final source in _sources) {
       if (!next.any(
         (item) =>
@@ -499,7 +555,18 @@ final class LxSourceManager extends ChangeNotifier {
                 item.version == source.version &&
                 item.digest == source.digest,
       )) {
-        registry.revokeManaged(source.id);
+        final resolver = _managedSource(source.id);
+        if (preserveActive &&
+            resolver != null &&
+            resolver.inUse &&
+            next.any((item) => item.id == source.id && item.enabled)) {
+          // Keep the registration and immutable blob until all playback,
+          // preload and download leases have finished, including address work.
+          _retainedBlobs.add(resolver.source.digest);
+          resolver.whenIdle = () => _activateUpdate(source.id, resolver);
+        } else {
+          registry.revokeManaged(source.id);
+        }
       }
     }
     _sources = List.unmodifiable(next);
@@ -539,6 +606,7 @@ final class LxSourceManager extends ChangeNotifier {
     for (final source in _sources) {
       registry.revokeManaged(source.id);
     }
+    unawaited(_discardRetained());
     super.dispose();
   }
 }
@@ -558,7 +626,36 @@ final class _ManagedLxSource implements LxPreloadSource {
   final LxOpen? open;
   final LxDownload? download;
   final _lifetime = PcmCancellation();
+  int _uses = 0;
+  int _finishedUses = 0;
+  bool get inUse => _uses > 0;
+  VoidCallback? whenIdle;
+  Timer? _idleTimer;
   static int _nextIdentity = 0;
+
+  VoidCallback _lease(PcmCancellation scope) {
+    _uses++;
+    final detach = _lifetime.listen(scope.cancel);
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      detach();
+      if (_lifetime.cancelled) {
+        _uses--;
+        return;
+      }
+      // Keep finishing operations leased through their callers' microtasks,
+      // including updates whose manifest save completes in the same turn.
+      _finishedUses++;
+      _idleTimer ??= Timer(Duration.zero, () {
+        _uses -= _finishedUses;
+        _finishedUses = 0;
+        _idleTimer = null;
+        if (!inUse) whenIdle?.call();
+      });
+    };
+  }
 
   @override
   String get sourceId => source.id;
@@ -583,7 +680,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     }
     final selection = backends ?? LxBackendSelection();
     final work = PcmCancellation();
-    final release = _lifetime.listen(work.cancel);
+    final release = _lease(work);
     final detach = cancellation.listen(work.cancel);
     try {
       final LxAudioTarget target;
@@ -721,7 +818,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     final selection =
         backends ?? preloadBudget?.backends ?? LxBackendSelection();
     final owner = PcmCancellation();
-    final release = _lifetime.listen(owner.cancel);
+    final release = _lease(owner);
     final work = PcmCancellation();
     final unlink = owner.listen(work.cancel);
     final detach = cancellation.listen(work.cancel);
@@ -874,7 +971,13 @@ final class _ManagedLxSource implements LxPreloadSource {
   }
 
   @override
-  void close() => _lifetime.cancel();
+  void close() {
+    _idleTimer?.cancel();
+    _uses -= _finishedUses;
+    _finishedUses = 0;
+    whenIdle = null;
+    _lifetime.cancel();
+  }
 }
 
 final class _DownloadAddressException extends OnlineException {
