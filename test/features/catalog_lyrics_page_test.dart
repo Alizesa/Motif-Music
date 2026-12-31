@@ -1,6 +1,8 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/audio/audio_engine.dart';
@@ -306,6 +308,77 @@ void main() {
     expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
   });
 
+  for (final keyboard in [true, false]) {
+    final action = keyboard ? 'Page Down' : 'a scrollbar track click';
+    testWidgets(
+      'paused lyrics return after three idle seconds following $action',
+      (t) async {
+        await mount(t);
+        await tab(t, '歌词');
+        await engine.pause();
+        await t.pumpAndSettle();
+        final view = find.byType(CustomScrollView);
+        final original = find.byKey(const Key('active-lyric-words'));
+        final scroll = t.widget<CustomScrollView>(view).controller!;
+        final start = scroll.offset;
+        if (keyboard) {
+          Focus.of(t.element(original)).requestFocus();
+          await t.pumpAndSettle();
+          await t.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        } else {
+          final track = t.getRect(view).centerRight - const Offset(3, 0);
+          final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+          await mouse.addPointer();
+          await mouse.moveTo(track);
+          await t.pumpAndSettle();
+          await mouse.down(track);
+          await mouse.up();
+          await mouse.removePointer();
+        }
+        await t.pumpAndSettle();
+        final paged = scroll.offset;
+        expect(paged, greaterThan(start + t.getSize(view).height / 2));
+        await t.pump(const Duration(seconds: 2));
+        expect(scroll.offset, paged);
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+        expect(original, findsOneWidget);
+        expectReadingPosition(t, original);
+        expect(engine.seeks, isEmpty);
+        expect(player.isPlaying, isFalse);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  testWidgets(
+    'Page Down can interrupt lyric auto-scroll until the next idle return',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      final original = find.byKey(const Key('active-lyric-words'));
+      Focus.of(t.element(original)).requestFocus();
+      await t.pumpAndSettle();
+      final view = find.byType(CustomScrollView);
+      final scroll = t.widget<CustomScrollView>(view).controller!;
+      engine.clock.add(const Duration(seconds: 1));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 60));
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await t.pumpAndSettle();
+      final paged = scroll.offset;
+      engine.clock.add(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(scroll.offset, paged);
+      await t.pump(const Duration(seconds: 3));
+      await t.pumpAndSettle();
+      expect(selected(t, 2000), isTrue);
+      expectReadingPosition(t, original);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets(
     'leaving lyrics cancels browsing and reopening follows playback',
     (t) async {
@@ -539,6 +612,29 @@ void main() {
     await t.pumpAndSettle();
     await openQueue(t);
     expect(t.getTopLeft(next).dy, closeTo(top, .1));
+  });
+
+  testWidgets('locating a fully visible song stops a queue fling in place', (
+    t,
+  ) async {
+    await mount(t, catalog: false);
+    final songs = List.generate(100, playbackTrack);
+    await player.playQueue(songs, startIndex: 50);
+    await t.pumpAndSettle();
+    await openQueue(t);
+    final current = queueRow(songs[50]);
+    final position = t.widget<ListView>(queueList).controller!.position;
+    await t.fling(queueList, const Offset(0, 120), 2400);
+    await t.pump();
+    expect(position.isScrollingNotifier.value, isTrue);
+    final before = t.getRect(current);
+    final viewport = t.getRect(queueList);
+    expect(before.top, greaterThan(viewport.top));
+    expect(before.bottom, lessThan(viewport.bottom));
+    await t.tap(find.byTooltip('定位当前歌曲'));
+    expect(position.isScrollingNotifier.value, isFalse);
+    await t.pumpAndSettle();
+    expect(t.getRect(current), before);
   });
 
   testWidgets('queue clamps the last song to the viewport at large text size', (

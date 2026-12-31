@@ -38,6 +38,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
   (Size, TextScaler)? _viewport;
   Timer? _resumeTimer;
   int _pointersDown = 0;
+  int _focusMoves = 0;
   int _pivot = 0, _generation = 0, _line = -1;
   bool _manual = false, _scheduled = false, _animate = false, _seekable = false;
   @override
@@ -93,7 +94,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
     _animate = animate;
     if (_scheduled || _manual || !widget.active) return;
     _scheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       _scheduled = false;
       if (!mounted ||
           !widget.active ||
@@ -132,16 +133,20 @@ class _LyricTimelineState extends State<LyricTimeline> {
             position.viewportDimension,
           );
       if (!top.isFinite || (top - desiredTop).abs() < .5) return;
-      unawaited(
-        position.moveTo(
+      // A new line can start moving before the previous move completes.
+      _focusMoves++;
+      try {
+        await position.moveTo(
           position.pixels + top - desiredTop,
           clamp: true,
           duration: _animate && !MediaQuery.disableAnimationsOf(context)
               ? const Duration(milliseconds: 230)
               : Duration.zero,
           curve: Curves.easeOutCubic,
-        ),
-      );
+        );
+      } finally {
+        _focusMoves--;
+      }
     });
   }
 
@@ -170,7 +175,13 @@ class _LyricTimelineState extends State<LyricTimeline> {
 
   bool _onScroll(ScrollNotification event) {
     if (event.depth != 0 || !widget.active) return false;
-    if ((event is ScrollStartNotification && event.dragDetails != null) ||
+    // Keyboard and scrollbar paging have no drag details or user direction.
+    // A page that interrupts a follow animation may only send updates.
+    final externalMove =
+        _focusMoves == 0 &&
+        (event is ScrollStartNotification ||
+            (event is ScrollUpdateNotification && !_manual));
+    if (externalMove ||
         (event is UserScrollNotification &&
             event.direction != ScrollDirection.idle)) {
       _resumeTimer?.cancel();

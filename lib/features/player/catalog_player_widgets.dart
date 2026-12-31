@@ -330,6 +330,8 @@ class _QueueSheetState extends State<_QueueSheet> {
     final top = index * rowHeight;
     if (top >= position.pixels &&
         top + rowHeight <= position.pixels + position.viewportDimension) {
+      // Cancel any remaining fling without moving the visible row.
+      if (position.isScrollingNotifier.value) position.jumpTo(position.pixels);
       return;
     }
     scroll.jumpTo(
