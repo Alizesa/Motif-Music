@@ -9,7 +9,8 @@ class QqLikedSongs {
   bool _keepWarm = false;
   late final _changes = StreamController<void>.broadcast(
     onCancel: () {
-      if (!_keepWarm) _cancelRead();
+      // Only a silent app preload may outlive the last interested view.
+      if (!_keepWarm || !_backgroundRead) _cancelRead();
     },
   );
   // A cold view can join the preload or retry a failed initial read. Opening
@@ -23,6 +24,7 @@ class QqLikedSongs {
     if (tracks == null) refreshIfStale();
   }, isBroadcast: true);
   PcmCancellation? _read;
+  bool _backgroundRead = false;
   Future<void>? _pending;
   PcmCancellation? _write;
   List<QqTrack>? _tracks;
@@ -103,6 +105,7 @@ class QqLikedSongs {
     }
     if (_pending case final pending?) return pending;
     final owner = _read = PcmCancellation();
+    _backgroundRead = background;
     _error = null;
     _changes.add(null);
     return _pending = _load(owner, background: background);

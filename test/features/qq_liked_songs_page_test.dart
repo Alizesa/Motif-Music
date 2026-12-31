@@ -363,6 +363,44 @@ void main() {
     },
   );
 
+  testPage(
+    'leaving a cold retry after failed preload suppresses late verification',
+    (t) async {
+      var prompts = 0;
+      api.verify = (_) async {
+        prompts++;
+        return null;
+      };
+      http.reply = (_) async => accountResponse({}, status: 502);
+      api.likes.startPreloading();
+      await t.pump();
+      expect(api.likes.error, isNotNull);
+
+      final pending = Completer<QqAccountResponse>();
+      http.reply = (_) => pending.future;
+      await open(t, settle: false);
+      expect(http.requests, hasLength(2));
+      final retry = http.requests.last;
+      await t.pageBack();
+      await t.pump(); // The route is still animating out.
+      pending.complete(
+        accountModuleResponse(retry, {
+          'feedbackURL': 'https://ssl.captcha.qq.com/verify',
+        }, code: 2001),
+      );
+      await t.pumpAndSettle();
+      expect(prompts, 0);
+      expect(retry.cancellation!.cancelled, isTrue);
+      expect(api.likes.loading, isFalse);
+
+      http.reply = (r) async => accountModuleResponse(r, {'songlist': []});
+      await t.tap(find.text('打开我喜欢'));
+      await t.pumpAndSettle();
+      expect(api.likes.tracks, isEmpty);
+      expect(http.requests, hasLength(3));
+    },
+  );
+
   testPage('a tap during background refresh wins over its late response', (
     t,
   ) async {

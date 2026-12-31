@@ -235,10 +235,16 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.kind == QqTrackListKind.playlist ||
-        widget.kind == QqTrackListKind.liked) {
-      return _buildPlaylist(context);
+    if (widget.kind == QqTrackListKind.liked) {
+      return PopScope(
+        onPopInvokedWithResult: (didPop, _) {
+          // Release interactive reads before the reverse transition finishes.
+          if (didPop) unawaited(_likesSubscription?.cancel());
+        },
+        child: _buildPlaylist(context),
+      );
     }
+    if (widget.kind == QqTrackListKind.playlist) return _buildPlaylist(context);
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
       body: SafeArea(
