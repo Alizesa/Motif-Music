@@ -10,6 +10,7 @@ import '../../online/qq/qq_track_comments.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../settings/online_playback_preferences.dart';
 import 'catalog_player_widgets.dart';
+import 'player_track_title.dart';
 import 'track_lyrics_pane.dart';
 import 'player_utility_bar.dart';
 import 'song_share.dart';
@@ -200,7 +201,10 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
                   controller: _tabs,
                   children: [
                     _SingerPane(info: info, onBrowse: widget.onBrowseCredit),
-                    _CoverPane(info: info, onRetry: playback.retry),
+                    TickerMode(
+                      enabled: _index == 1,
+                      child: _CoverPane(info: info, onRetry: playback.retry),
+                    ),
                     TrackLyricsPane(
                       display: widget.lyricDisplay,
                       playback: playback,
@@ -271,44 +275,66 @@ class _CoverPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final title = switch (info.title?.trim()) {
+      null => '选择一首喜欢的歌曲',
+      '' => '未知曲目',
+      final name => name.replaceAll(RegExp(r'[\r\n]+'), ' '),
+    };
     return LayoutBuilder(
       builder: (context, box) {
-        final size = math
-            .min(box.maxWidth * .68, box.maxHeight * .62)
-            .clamp(80.0, 320.0);
+        final width = math.min(box.maxWidth * .84, 420.0);
+        final size = math.min(width, math.max(80.0, box.maxHeight * .68));
         return Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SongArtwork(track: info.track, size: size),
-                const SizedBox(height: 20),
-                Text(
-                  info.title ?? '选择一首喜欢的歌曲',
-                  style: theme.textTheme.headlineSmall,
-                  textAlign: TextAlign.center,
-                ),
-                if (info.artist.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      info.artist,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: SizedBox(
+              width: math.max(size, math.min(width, 300.0)),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SongArtwork(track: info.track, size: size),
+                  SizedBox(height: box.maxHeight < 360 ? 8 : 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: PlayerTrackTitle(
+                          title,
+                          key: ValueKey(info.track?.identity),
+                        ),
                       ),
-                      textAlign: TextAlign.center,
-                    ),
+                      if (info.title != null) ...[
+                        const SizedBox(width: 12),
+                        const IconButton(
+                          key: Key('player-favorite'),
+                          tooltip: '添加到我喜欢',
+                          iconSize: 30,
+                          onPressed: null,
+                          icon: Icon(Icons.favorite_border_rounded),
+                        ),
+                      ],
+                    ],
                   ),
-                if (info.qualityNotice case final label?)
-                  Text(label, style: theme.textTheme.bodySmall),
-                if (info.error case final error?) ...[
-                  const SizedBox(height: 12),
-                  Text(error, textAlign: TextAlign.center),
-                  if (info.canRetry)
-                    TextButton(onPressed: onRetry, child: const Text('重试')),
+                  if (info.artist.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        info.artist,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  if (info.qualityNotice case final label?)
+                    Text(label, style: theme.textTheme.bodySmall),
+                  if (info.error case final error?) ...[
+                    const SizedBox(height: 12),
+                    Text(error, textAlign: TextAlign.center),
+                    if (info.canRetry)
+                      TextButton(onPressed: onRetry, child: const Text('重试')),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         );

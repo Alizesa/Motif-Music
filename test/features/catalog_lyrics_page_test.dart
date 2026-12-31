@@ -10,6 +10,7 @@ import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/features/player/catalog_player_page.dart';
 import 'package:motif/features/player/catalog_player_widgets.dart';
+import 'package:motif/features/player/player_track_title.dart';
 import 'package:motif/features/player/track_lyrics_pane.dart';
 import 'package:motif/features/player/word_timed_lyric.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
@@ -483,6 +484,82 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'cover keeps the heart still while a long title loops and pauses',
+    (t) async {
+      await mount(t);
+      final title = find.byType(PlayerTrackTitle);
+      final heart = find.byKey(const Key('player-favorite'));
+      final labels = find.descendant(of: title, matching: find.byType(Text));
+      expect(labels, findsOneWidget);
+      expect(t.widget<Text>(labels).maxLines, 1);
+      final origin = t.getRect(title);
+      final button = t.getRect(heart);
+      final art = t.getRect(find.byType(SongArtwork));
+      expect(origin.left, closeTo(art.left, .1));
+      expect(button.right, closeTo(art.right, .1));
+      expect(origin.center.dy, closeTo(button.center.dy, .1));
+      expect(origin.right, lessThan(button.left));
+      await t.pump(const Duration(seconds: 3));
+      expect(t.getTopLeft(labels).dx, origin.left);
+
+      await player.playQueue([
+        QqTrack(
+          mid: 'long',
+          title: 'Empty Dream feat. A long title that cannot fit in one row',
+          artists: const ['Artist'],
+          album: '',
+        ),
+        tracks.last,
+      ]);
+      await t.pump();
+      expect(labels, findsNWidgets(2));
+      await t.pump(const Duration(milliseconds: 1700));
+      expect(t.getTopLeft(labels.first).dx, origin.left);
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(seconds: 1));
+      expect(t.getTopLeft(labels.first).dx, closeTo(origin.left - 36, .1));
+      expect(t.getRect(heart), button);
+      await t.pump(const Duration(minutes: 2));
+      expect(t.getTopLeft(labels.last).dx, closeTo(origin.left, .1));
+      await t.pump(const Duration(seconds: 1));
+      expect(t.getTopLeft(labels.last).dx, closeTo(origin.left, .1));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(t.getTopLeft(labels.first).dx, closeTo(origin.left - 36, .1));
+      await player.next();
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(labels).dx, origin.left);
+      expect(t.widget<Text>(labels).data, 'Song 2');
+    },
+  );
+
+  testWidgets('title respects reduced motion and remeasures after resize', (
+    t,
+  ) async {
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await mount(t, size: const Size(320, 640), catalog: false);
+    await engine.openQueue([
+      const AudioTrack(uri: 'file:///long.flac', title: 'Longer name'),
+    ]);
+    await t.pumpAndSettle();
+    final titles = find.descendant(
+      of: find.byType(PlayerTrackTitle),
+      matching: find.text('Longer name'),
+    );
+    expect(titles, findsOneWidget);
+    t.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    await t.pump();
+    expect(titles, findsNWidgets(2));
+    t.view.physicalSize = const Size(720, 1024);
+    await t.pumpAndSettle();
+    expect(titles, findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    expect(t.binding.hasScheduledFrame, isFalse);
+  });
 
   Future<OnlineStream> standardStream(QqTrack track, OnlineQuality q) async =>
       OnlineStream(
