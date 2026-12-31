@@ -13,6 +13,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/network/qq_account_transport.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
+import 'package:motif/online/qq/qq_home_models.dart';
 import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/settings/online_playback_preferences.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
@@ -85,7 +86,12 @@ void main() {
   int offset(QqAccountRequest r) =>
       ((r.jsonBody!['playlist'] as Map)['param'] as Map)['song_begin'] as int;
 
-  Future<void> open(WidgetTester t, {bool settle = true}) async {
+  Future<void> open(
+    WidgetTester t, {
+    bool settle = true,
+    QqPlaylist? playlist,
+  }) async {
+    final label = playlist == null ? '打开我喜欢' : '打开歌单';
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 844);
     addTearDown(t.view.reset);
@@ -97,21 +103,24 @@ void main() {
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => QqTrackListPage(
-                    title: '我喜欢',
-                    kind: QqTrackListKind.liked,
+                    title: playlist?.title ?? '我喜欢',
+                    kind: playlist == null
+                        ? QqTrackListKind.liked
+                        : QqTrackListKind.playlist,
+                    playlist: playlist,
                     api: api,
                     playback: playback,
                     onDownload: downloaded.add,
                   ),
                 ),
               ),
-              child: const Text('打开我喜欢'),
+              child: Text(label),
             ),
           ),
         ),
       ),
     );
-    await t.tap(find.text('打开我喜欢'));
+    await t.tap(find.text(label));
     if (settle) {
       await t.pumpAndSettle();
     } else {
@@ -119,6 +128,124 @@ void main() {
       await t.pump(const Duration(milliseconds: 400));
     }
   }
+
+  const playlist = QqPlaylist(id: '8123', title: '测试歌单');
+
+  testPage(
+    'playlist appends from the raw cursor and retries without clearing rows',
+    (t) async {
+      final pending = Completer<void>();
+      http.reply = (request) async {
+        if (offset(request) == 0) {
+          return accountModuleResponse(request, {
+            'songlist': [
+              for (var i = 0; i < 18; i++)
+                songJson(mid: 'song$i')..['name'] = '歌曲 $i',
+              songJson(mid: 'song17'),
+              null,
+            ],
+            'dirinfo': {'desc': '保留简介'},
+            'hasmore': true,
+          });
+        }
+        if (http.requests.length == 2) {
+          await pending.future;
+          throw StateError('offline');
+        }
+        return accountModuleResponse(request, {
+          'songlist': [
+            songJson(mid: 'song17'),
+            songJson(mid: 'song18')..['name'] = '歌曲 18',
+          ],
+          'hasmore': false,
+        });
+      };
+      await open(t, playlist: playlist);
+      expect(http.requests.map(offset), [0]);
+      expect(find.text('播放已加载'), findsOneWidget);
+      expect(find.text('下一页'), findsNothing);
+      final position = t
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await t.pump();
+      await t.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('歌曲 17'), findsOneWidget);
+      position.jumpTo(position.maxScrollExtent);
+      await t.pump(const Duration(milliseconds: 500));
+      expect(http.requests.map(offset), [0, 20]);
+      pending.complete();
+      await t.pumpAndSettle();
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('歌曲 17'), findsOneWidget);
+      await t.ensureVisible(find.text('重试'));
+      await t.pumpAndSettle();
+      expect(http.requests.map(offset), [0, 20]);
+      await t.tap(find.text('重试'));
+      await t.pumpAndSettle();
+      expect(http.requests.map(offset), [0, 20, 20]);
+      expect(position.pixels, greaterThan(0));
+      expect(find.text('歌曲 17'), findsOneWidget);
+      expect(find.text('已经到底了'), findsOneWidget);
+      await t.ensureVisible(find.text('歌曲 18'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('歌曲 18'));
+      await t.pumpAndSettle();
+      expect(playback.queue.tracks, hasLength(19));
+      expect(playback.currentTrack?.mid, 'song18');
+      position.jumpTo(0);
+      await t.pumpAndSettle();
+      expect(find.text('保留简介'), findsOneWidget);
+      expect(find.text('播放全部'), findsOneWidget);
+      expect(find.text('歌曲 0'), findsOneWidget);
+      expect(http.requests, hasLength(3));
+    },
+  );
+
+  testPage('a repeated short playlist page waits for a manual retry', (
+    t,
+  ) async {
+    http.reply = (request) async => accountModuleResponse(request, {
+      'songlist': [songJson()],
+      'hasmore': true,
+    });
+    await open(t, playlist: playlist);
+    expect(http.requests.map(offset), [0, 1]);
+    expect(find.text('Song'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testPage('logout cancels pending playlist pagination and clears old songs', (
+    t,
+  ) async {
+    final pending = Completer<QqAccountResponse>();
+    http.reply = (request) async => offset(request) == 0
+        ? accountModuleResponse(request, {
+            'songlist': [songJson()],
+            'hasmore': true,
+          })
+        : pending.future;
+    await open(t, playlist: playlist, settle: false);
+    await t.pump();
+    await t.pump();
+    expect(http.requests.map(offset), [0, 1]);
+    final request = http.requests.last;
+    await sessions.logout();
+    await t.pumpAndSettle();
+    expect(request.cancellation!.cancelled, isTrue);
+    pending.complete(
+      accountModuleResponse(request, {
+        'songlist': [songJson(mid: 'late')..['name'] = '迟到的歌曲'],
+        'hasmore': false,
+      }),
+    );
+    await t.pumpAndSettle();
+    expect(find.textContaining('账号已变化'), findsOneWidget);
+    expect(find.text('Song'), findsNothing);
+    expect(find.text('迟到的歌曲'), findsNothing);
+    expect(find.text('重试'), findsNothing);
+  });
 
   testPage(
     'likes reuse the cover detail and song menu, and Play All queues more than 200 songs',

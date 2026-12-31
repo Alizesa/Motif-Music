@@ -6,6 +6,7 @@ import '../../audio/controlled_pcm.dart';
 import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_track.dart';
 import '../../online/qq/qq_track_comments.dart';
+import '../pagination_footer.dart';
 import 'track_comment_media.dart';
 
 /// Each sort owns its pages, count, error and cancellation token.
@@ -512,38 +513,14 @@ class _CommentFeedPageState extends State<_CommentFeedPage>
         if (index < feed.comments.length) {
           return _CommentRow(comment: feed.comments[index]);
         }
-        if (feed.error case final error?) {
-          return Column(
-            children: [
-              Text(
-                error,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: feed.loading
-                    ? null
-                    : () => controller.retry(sort: widget.sort),
-                child: const Text('重试'),
-              ),
-            ],
-          );
-        }
-        if (feed.loading) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (feed.hasMore) {
-          return Center(
-            child: TextButton(
-              onPressed: () => controller.load(sort: widget.sort),
-              child: const Text('加载更多评论'),
-            ),
-          );
-        }
-        return Center(
-          child: Text(
-            feed.comments.length < (feed.total ?? 0) ? '暂无更多可显示的评论' : '已显示全部评论',
-          ),
+        return PaginationFooter(
+          hasMore: feed.hasMore,
+          loading: feed.loading,
+          error: feed.error,
+          onLoad: () => controller.load(sort: widget.sort),
+          endLabel: feed.comments.length < (feed.total ?? 0)
+              ? '暂无更多可显示的评论'
+              : '已显示全部评论',
         );
       },
     );

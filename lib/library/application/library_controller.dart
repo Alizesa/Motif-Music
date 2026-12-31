@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
@@ -18,7 +19,8 @@ import '../platform/library_platform_source.dart';
 import '../platform/library_platform_source_factory.dart';
 import 'library_scan_service.dart';
 
-/// One application-owned database and a single bounded page, independent of routes.
+/// Application-owned database. Browse in bounded batches and release extra
+/// rows when the library route closes.
 final class LibraryController extends ChangeNotifier {
   LibraryController({
     required LibraryDatabase database,
@@ -54,11 +56,13 @@ final class LibraryController extends ChangeNotifier {
   LibraryScanCancellation? _metadataCancellation;
   bool _metadataRequested = false;
   bool _retryFailedRequested = false;
-  bool _metadataPageDirty = false;
+  final _dirtyPages = <int>{};
   MetadataProgress _metadataProgress = const MetadataProgress();
   String? _metadataMessage;
   final LibraryScanCancellation _lifetime = LibraryScanCancellation();
-  final List<int> _pageStarts = [0];
+  Future<void>? _loadingMore;
+  String? _loadMoreError;
+  int _browseGeneration = 0;
   Future<void>? _initializing;
   Future<bool>? _operation;
   Future<void>? _closing;
@@ -67,9 +71,8 @@ final class LibraryController extends ChangeNotifier {
   bool _initializingNow = false;
   bool _working = false;
   bool _initialized = false;
-  int _pageIndex = 0;
   List<LibraryDirectory> _directories = const [];
-  List<LocalAudioFile> _files = const [];
+  final _files = <LocalAudioFile>[];
   bool _hasNextPage = false;
   String? _errorMessage;
   String? _notice;
@@ -77,15 +80,16 @@ final class LibraryController extends ChangeNotifier {
   int _indexedFiles = 0;
 
   List<LibraryDirectory> get directories => _directories;
-  List<LocalAudioFile> get files => _files;
+  late final List<LocalAudioFile> files = UnmodifiableListView(_files);
   bool get initialized => _initialized;
   bool get isBusy => _initializingNow || _working || _closed;
   bool get isInitializing => _initializingNow;
   bool get isScanning => _activeRootId != null;
   bool get isCancelling => _scanCancellation?.isCancelled ?? false;
   bool get hasNextPage => _hasNextPage;
-  bool get hasPreviousPage => _pageIndex > 0;
-  int get pageNumber => _pageIndex + 1;
+  bool get loadingMore => _loadingMore != null;
+  String? get loadMoreError => _loadMoreError;
+  int get browseGeneration => _browseGeneration;
   String? get errorMessage => _errorMessage;
   String? get notice => _notice;
   int? get activeRootId => _activeRootId;
@@ -189,30 +193,43 @@ final class LibraryController extends ChangeNotifier {
 
   Future<bool> refresh() => _run('读取曲库失败', () async {});
 
-  Future<bool> nextPage() => _run('读取下一页失败', () async {
-    if (!_hasNextPage || _files.isEmpty) return;
-    final afterId = _files.last.id;
-    final rows = await _repository.filesPage(
-      afterId: afterId,
-      limit: pageSize + 1,
-    );
-    if (_closed) return;
-    _pageStarts.removeRange(_pageIndex + 1, _pageStarts.length);
-    _pageStarts.add(afterId);
-    _pageIndex++;
-    _setPage(rows);
-  }, reload: false);
+  Future<void> loadMore() {
+    if (isBusy || !_hasNextPage || _files.isEmpty) return Future.value();
+    if (_loadingMore case final pending?) return pending;
+    _loadMoreError = null;
+    final operation = _loadingMore = _appendFiles(_browseGeneration)
+        .whenComplete(() {
+          _loadingMore = null;
+          _notify();
+        });
+    _notify();
+    return operation;
+  }
 
-  Future<bool> previousPage() => _run('读取上一页失败', () async {
-    if (_pageIndex == 0) return;
-    final rows = await _repository.filesPage(
-      afterId: _pageStarts[_pageIndex - 1],
-      limit: pageSize + 1,
-    );
-    if (_closed) return;
-    _pageIndex--;
-    _setPage(rows);
-  }, reload: false);
+  Future<void> _appendFiles(int generation) async {
+    try {
+      final rows = await _repository.filesPage(
+        afterId: _files.last.id,
+        limit: pageSize + 1,
+      );
+      if (_closed || generation != _browseGeneration) return;
+      _files.addAll(rows.take(pageSize));
+      _hasNextPage = rows.length > pageSize;
+    } catch (_) {
+      if (!_closed && generation == _browseGeneration) {
+        _loadMoreError = '读取更多曲目失败，请重试。';
+      }
+    }
+  }
+
+  void releaseExtraFiles() {
+    _browseGeneration++;
+    _loadMoreError = null;
+    if (_files.length <= pageSize) return;
+    _files.length = pageSize;
+    _hasNextPage = true;
+    _dirtyPages.removeWhere((index) => index > 0);
+  }
 
   /// Read the current index entry without touching the filesystem on startup.
   /// The player rechecks access via preparePlaybackFile when play is pressed.
@@ -338,9 +355,9 @@ final class LibraryController extends ChangeNotifier {
         }
       }
       _working = false;
-      if (_metadataPageDirty && !_closed) {
+      if (_dirtyPages.isNotEmpty && !_closed) {
         try {
-          await _refreshMetadataPage();
+          await _refreshMetadataPages();
         } catch (error) {
           _metadataMessage = '读取元数据列表失败，可刷新重试：$error';
         }
@@ -396,10 +413,11 @@ final class LibraryController extends ChangeNotifier {
         final result = await _metadataService!.run(
           cancellation: cancellation,
           includeFailed: retry,
+          onSaved: _markMetadataDirty,
           onProgress: (progress) async {
             _metadataProgress = progress;
             if ((progress.processed + progress.discarded) % 20 == 0) {
-              await _refreshMetadataPage();
+              await _refreshMetadataPages();
             }
             _notify();
           },
@@ -409,7 +427,7 @@ final class LibraryController extends ChangeNotifier {
         _metadataMessage = cancellation.isCancelled
             ? '元数据解析已取消，待解析曲目可继续处理。'
             : '本轮已处理 ${result.processed} 首，失败 ${result.failed} 首，过期结果 ${result.discarded} 首。';
-        await _refreshMetadataPage();
+        await _refreshMetadataPages();
       }
     } catch (error) {
       _metadataMessage = '元数据处理失败，可继续处理或重试：$error';
@@ -417,24 +435,32 @@ final class LibraryController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshMetadataPage() async {
-    if (_closed) return;
-    _metadataPageDirty = true;
-    if (isBusy) return;
-    final index = _pageIndex;
-    final cursor = _pageStarts[index];
-    final rows = await _repository.filesPage(
-      afterId: cursor,
-      limit: pageSize + 1,
-    );
-    if (_closed ||
-        _working ||
-        index != _pageIndex ||
-        _pageStarts[index] != cursor) {
-      return;
+  // File IDs are sorted, but can have gaps after a rescan. Only re-read
+  // batches that received tag updates, even far down a large library.
+  void _markMetadataDirty(int id) {
+    if (_files.isEmpty || id > _files.last.id) return;
+    var page = 0;
+    while ((page + 1) * pageSize < _files.length &&
+        _files[(page + 1) * pageSize - 1].id < id) {
+      page++;
     }
-    _setPage(rows);
-    _metadataPageDirty = false;
+    _dirtyPages.add(page);
+  }
+
+  Future<void> _refreshMetadataPages() async {
+    final generation = _browseGeneration;
+    while (_dirtyPages.isNotEmpty && !isBusy) {
+      final page = _dirtyPages.first;
+      final start = page * pageSize;
+      final count = (_files.length - start).clamp(0, pageSize);
+      final rows = await _repository.filesPage(
+        afterId: start == 0 ? 0 : _files[start - 1].id,
+        limit: count,
+      );
+      if (isBusy || generation != _browseGeneration) return;
+      if (rows.length == count) _files.setRange(start, start + count, rows);
+      _dirtyPages.remove(page);
+    }
   }
 
   Future<void> _reload() async {
@@ -443,16 +469,13 @@ final class LibraryController extends ChangeNotifier {
     final rows = await _repository.filesPage(limit: pageSize + 1);
     if (_closed) return;
     _directories = List.unmodifiable(roots);
-    _pageStarts
+    _browseGeneration++;
+    _dirtyPages.clear();
+    _loadMoreError = null;
+    _files
       ..clear()
-      ..add(0);
-    _pageIndex = 0;
-    _setPage(rows);
-  }
-
-  void _setPage(List<LocalAudioFile> rows) {
+      ..addAll(rows.take(pageSize));
     _hasNextPage = rows.length > pageSize;
-    _files = List.unmodifiable(rows.take(pageSize));
   }
 
   void _notify() {
@@ -494,6 +517,7 @@ final class LibraryController extends ChangeNotifier {
     try {
       if (_initializing != null) await _initializing;
       if (_operation != null) await _operation;
+      if (_loadingMore != null) await _loadingMore;
       if (_metadataOperation != null) await _metadataOperation;
     } finally {
       await _database.close();

@@ -78,32 +78,42 @@ class QqMusicClient
     int page = 1,
     int pageSize = 30,
     QqSearchKind kind = QqSearchKind.song,
+    PcmCancellation? cancellation,
   }) {
     final text = qqSearchQuery(query, page: page, pageSize: pageSize);
     final size = kind == QqSearchKind.singer ? min(20, pageSize) : pageSize;
+    Future<QqSearchPage> fetch() async {
+      final data = await _publicCatalogData(
+        qqPublicSearchRequest(
+          text,
+          page,
+          size,
+          searchId: newQqSearchId(),
+          kind: kind,
+          cancellation: cancellation,
+        ),
+        qqPublicSearchModule,
+        alternateSlot: 'req',
+      );
+      final meta = data['meta'];
+      if (meta is Map && (qqInt(meta['is_filter']) ?? 0) < 0) {
+        throw const OnlineException(OnlineErrorKind.rejected);
+      }
+      return parseQqSearchPage(data, page, size, kind: kind);
+    }
+
+    if (cancellation != null) {
+      return _coordinator.runTransient(
+        cancellation: cancellation,
+        request: fetch,
+      );
+    }
     // Public metadata has no account owner. Logging in must neither put a
     // cookie on the wire nor reset this cache, pending read, or cooldown.
     return _coordinator.run(
       jsonEncode(['public-search', kind.name, text, page, size]),
       ttl: const Duration(minutes: 10),
-      request: () async {
-        final data = await _publicCatalogData(
-          qqPublicSearchRequest(
-            text,
-            page,
-            size,
-            searchId: newQqSearchId(),
-            kind: kind,
-          ),
-          qqPublicSearchModule,
-          alternateSlot: 'req',
-        );
-        final meta = data['meta'];
-        if (meta is Map && (qqInt(meta['is_filter']) ?? 0) < 0) {
-          throw const OnlineException(OnlineErrorKind.rejected);
-        }
-        return parseQqSearchPage(data, page, size, kind: kind);
-      },
+      request: fetch,
     );
   }
 

@@ -191,15 +191,13 @@ void main() {
     expect(find.text('热门 · 30'), findsOneWidget);
     expect(find.text('最新 · 50'), findsOneWidget);
     expect(find.text('评论 · 50'), findsOneWidget);
-    await tester.tap(find.text('加载更多评论'));
-    await tester.pumpAndSettle();
+    expect(find.text('加载更多评论'), findsNothing);
     expect(find.text('hot page 2'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('comments-tab-latest')));
     await tester.pumpAndSettle();
     expect(find.text('latest page 1'), findsOneWidget);
     expect(find.text('hot page 1'), findsNothing);
-    await tester.tap(find.text('加载更多评论'));
-    await tester.pumpAndSettle();
+    expect(find.text('加载更多评论'), findsNothing);
     expect(find.text('latest page 2'), findsOneWidget);
     await tester.drag(find.byType(TabBarView), const Offset(600, 0));
     await tester.pumpAndSettle();
@@ -648,13 +646,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('from old'), findsOneWidget);
       update(() => current = track('new'));
-      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump();
+      }
       expect(find.text('from old'), findsNothing);
       expect(find.text('from new'), findsOneWidget);
       expect(find.text('评论 · 40'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('加载更多评论'));
-      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(token?.cancelled, isFalse);
       await tester.tap(find.byTooltip('关闭评论'));
       await tester.pumpAndSettle();

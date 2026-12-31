@@ -878,6 +878,8 @@ class QqAccountApi {
     QqPlaylist playlist, {
     int offset = 0,
     int size = 50,
+    QqSessionSnapshot? session,
+    PcmCancellation? cancellation,
   }) async {
     final id = int.tryParse(playlist.id) ?? 0;
     if (id <= 0 || offset < 0 || offset > 10000 || size < 1 || size > 100) {
@@ -889,6 +891,8 @@ class QqAccountApi {
       offset: offset,
       size: size,
       comm: _Comm.playlist,
+      session: session,
+      cancellation: cancellation,
     );
   }
 

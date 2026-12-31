@@ -273,24 +273,35 @@ void main() {
         });
       };
       await open(tester);
-      final next = find.text('下一页');
-      await tester.scrollUntilVisible(
-        next,
-        500,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const PageStorageKey('singer-songs-0')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+      final songs = find.byKey(const PageStorageKey('singer-songs'));
+      final songScroll = find
+          .descendant(of: songs, matching: find.byType(Scrollable))
+          .first;
+      expect(find.text('播放已加载'), findsOneWidget);
+      final nested = tester.state<NestedScrollViewState>(
+        find.byType(NestedScrollView),
+      );
+      nested.outerController.jumpTo(
+        nested.outerController.position.maxScrollExtent,
       );
       await tester.pumpAndSettle();
-      await tester.tap(next);
+      final firstBatch = tester.state<ScrollableState>(songScroll).position;
+      firstBatch.jumpTo(firstBatch.maxScrollExtent);
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const PageStorageKey('singer-songs-30')),
-        findsOneWidget,
-      );
+      firstBatch.jumpTo(firstBatch.pixels + 160);
+      await tester.pumpAndSettle();
+      expect(find.text('下一页'), findsNothing);
+      expect(find.text('歌手歌曲 29'), findsOneWidget);
+      expect(find.text('歌手歌曲 30').hitTestable(), findsOneWidget);
+      final songPosition = tester
+          .state<ScrollableState>(songScroll)
+          .position
+          .pixels;
+      expect(songPosition, greaterThan(0));
+      await tester.tap(find.text('歌手歌曲 30'));
+      await tester.pumpAndSettle();
+      expect(playback.queue.tracks, hasLength(60));
+      expect(playback.currentTrack?.mid, 'song30');
       await albumsTab(tester);
       final albumsView = find.byKey(const PageStorageKey('singer-albums'));
       await tester.drag(albumsView, const Offset(0, -600));
@@ -319,21 +330,17 @@ void main() {
       await tester.tap(find.widgetWithText(Tab, '歌曲'));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const PageStorageKey('singer-songs-30')),
-        findsOneWidget,
+        tester.state<ScrollableState>(songScroll).position.pixels,
+        closeTo(songPosition, .1),
       );
       await tester.scrollUntilVisible(
-        find.text('上一页'),
+        find.text('已经到底了'),
         500,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const PageStorageKey('singer-songs-30')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+        scrollable: songScroll,
       );
       await tester.pumpAndSettle();
-      expect(find.text('上一页'), findsOneWidget);
+      expect(find.text('歌手歌曲 59'), findsOneWidget);
+      expect(find.text('上一页'), findsNothing);
       await albumsTab(tester);
       final restored = tester.state<ScrollableState>(
         find
@@ -372,8 +379,7 @@ void main() {
       };
       await open(tester);
       await albumsTab(tester);
-      await tester.tap(find.text('加载更多专辑'));
-      await tester.pumpAndSettle();
+      expect(find.text('加载更多专辑'), findsNothing);
       expect(find.text('歌手专辑 0'), findsOneWidget);
       expect(find.textContaining('专辑加载失败'), findsOneWidget);
       expect(albumCalls(), 2);
@@ -388,7 +394,7 @@ void main() {
       expect(find.text('歌手专辑 0'), findsOneWidget);
       expect(find.text('歌手专辑 1'), findsOneWidget);
       expect(find.text('歌手专辑 2'), findsOneWidget);
-      expect(find.text('加载更多专辑'), findsNothing);
+      expect(find.text('已经到底了'), findsOneWidget);
       expect(albumCalls(), 3);
       expect(tester.takeException(), isNull);
     },
@@ -472,7 +478,7 @@ void main() {
         final songs = tester.state<ScrollableState>(
           find
               .descendant(
-                of: find.byKey(const PageStorageKey('singer-songs-0')),
+                of: find.byKey(const PageStorageKey('singer-songs')),
                 matching: find.byType(Scrollable),
               )
               .first,
@@ -485,7 +491,7 @@ void main() {
         final restored = tester.state<ScrollableState>(
           find
               .descendant(
-                of: find.byKey(const PageStorageKey('singer-songs-0')),
+                of: find.byKey(const PageStorageKey('singer-songs')),
                 matching: find.byType(Scrollable),
               )
               .first,

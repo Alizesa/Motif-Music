@@ -44,6 +44,7 @@ QqHttpRequest qqPublicSearchRequest(
   int pageSize, {
   required String searchId,
   QqSearchKind kind = QqSearchKind.song,
+  PcmCancellation? cancellation,
 }) {
   return _publicPost('musics.fcg', qqPublicSearchModule, (
     module: qqPublicSearchModule,
@@ -57,7 +58,7 @@ QqHttpRequest qqPublicSearchRequest(
       'search_type': kind.wireType,
       'searchid': searchId,
     },
-  ));
+  ), cancellation: cancellation);
 }
 
 QqHttpRequest qqPublicAlbumTracksRequest(

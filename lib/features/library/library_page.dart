@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../library/application/library_controller.dart';
 import '../../library/domain/library_models.dart';
+import '../pagination_footer.dart';
 
 /// Minimal library management using the application's shared controller/engine.
 class LibraryPage extends StatefulWidget {
@@ -21,11 +22,9 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
-  final ScrollController _scroll = ScrollController();
-
   @override
   void dispose() {
-    _scroll.dispose();
+    widget.controller.releaseExtraFiles();
     // The controller and database belong to the application, not this route.
     super.dispose();
   }
@@ -58,13 +57,6 @@ class _LibraryPageState extends State<LibraryPage> {
     if (confirmed == true && mounted) {
       await widget.controller.removeDirectory(root.id);
     }
-  }
-
-  Future<void> _changePage(bool next) async {
-    final success = await (next
-        ? widget.controller.nextPage()
-        : widget.controller.previousPage());
-    if (success && mounted && _scroll.hasClients) _scroll.jumpTo(0);
   }
 
   @override
@@ -109,7 +101,7 @@ class _LibraryPageState extends State<LibraryPage> {
                           label: const Text('添加音乐目录'),
                         ),
                         Text(
-                          '${library.directories.length} 个目录 · 本页 ${library.files.length} 首',
+                          '${library.directories.length} 个目录 · 已加载 ${library.files.length} 首',
                           style: theme.textTheme.bodyMedium,
                         ),
                       ],
@@ -188,7 +180,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     ),
                   Expanded(
                     child: CustomScrollView(
-                      controller: _scroll,
+                      key: ValueKey(library.browseGeneration),
                       slivers: [
                         if (library.errorMessage != null)
                           SliverToBoxAdapter(
@@ -282,7 +274,7 @@ class _LibraryPageState extends State<LibraryPage> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '每页最多 100 首 · 标签和时长将在后续解析',
+                                  '标签和时长将在后续解析',
                                   style: theme.textTheme.bodySmall,
                                 ),
                               ],
@@ -301,8 +293,20 @@ class _LibraryPageState extends State<LibraryPage> {
                             ),
                           ),
                         SliverList.builder(
-                          itemCount: library.files.length,
+                          itemCount: library.files.isEmpty
+                              ? 0
+                              : library.files.length + 1,
                           itemBuilder: (context, index) {
+                            if (index == library.files.length) {
+                              return PaginationFooter(
+                                hasMore: library.hasNextPage,
+                                loading: library.loadingMore,
+                                error: library.loadMoreError,
+                                onLoad: library.isBusy
+                                    ? null
+                                    : library.loadMore,
+                              );
+                            }
                             final file = library.files[index];
                             return ListTile(
                               key: ValueKey('library-file-${file.id}'),
@@ -326,33 +330,6 @@ class _LibraryPageState extends State<LibraryPage> {
                           },
                         ),
                         const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                    child: Row(
-                      children: [
-                        OutlinedButton(
-                          key: const Key('library-previous-page'),
-                          onPressed: library.isBusy || !library.hasPreviousPage
-                              ? null
-                              : () => unawaited(_changePage(false)),
-                          child: const Text('上一页'),
-                        ),
-                        Expanded(
-                          child: Text(
-                            '第 ${library.pageNumber} 页',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        OutlinedButton(
-                          key: const Key('library-next-page'),
-                          onPressed: library.isBusy || !library.hasNextPage
-                              ? null
-                              : () => unawaited(_changePage(true)),
-                          child: const Text('下一页'),
-                        ),
                       ],
                     ),
                   ),

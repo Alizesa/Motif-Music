@@ -701,7 +701,7 @@ void main() {
         await t.pumpAndSettle();
         expect(find.text(song), findsOneWidget);
         expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
-        expect(find.text('播放本页'), findsOneWidget);
+        expect(find.text('播放全部'), findsOneWidget);
         expect(
           find.text(credit.startsWith('singer-') ? '歌手的真实简介' : '专辑的真实简介'),
           findsOneWidget,
@@ -2324,7 +2324,9 @@ void main() {
     tester,
   ) async {
     transport.reply = (_) async => searchResponse(
-      tracks: [songJson(mid: 'songMid${transport.requests.length}')],
+      tracks: transport.requests.length == 1
+          ? [for (var i = 0; i < 30; i++) songJson(mid: 'songMid$i')]
+          : [songJson(mid: 'songMid29'), songJson(mid: 'songMid30')],
       total: 60,
     );
     await pumpHome(tester);
@@ -2335,13 +2337,94 @@ void main() {
       find.byKey(const Key('qq-search-input')),
       'Different',
     );
-    await tester.tap(find.byKey(const Key('qq-search-next-page')));
+    expect(transport.requests, hasLength(1));
+    final results = find.byKey(const Key('qq-search-results'));
+    await tester.scrollUntilVisible(
+      find.text('已经到底了'),
+      400,
+      scrollable: find
+          .descendant(of: results, matching: find.byType(Scrollable))
+          .first,
+    );
     await tester.pumpAndSettle();
+    expect(transport.requests, hasLength(2));
+    expect(find.byKey(const Key('qq-track-songMid29')), findsOneWidget);
+    expect(find.byKey(const Key('qq-track-songMid30')), findsOneWidget);
+    expect(find.text('已经到底了'), findsOneWidget);
     final search =
         transport.requests.last.jsonBody![qqPublicSearchModule] as Map;
     expect((search['param'] as Map)['query'], 'Song');
     expect((search['param'] as Map)['page_num'], 2);
   });
+
+  testWidgets(
+    'a failed continuation preserves search rows and retries the same page once',
+    (tester) async {
+      transport.reply = (request) async {
+        if (transport.requests.length == 2) {
+          throw const OnlineException(OnlineErrorKind.transport);
+        }
+        return searchResponse(
+          tracks: [
+            songJson(mid: transport.requests.length == 1 ? 'first' : 'last'),
+          ],
+          total: 31,
+        );
+      };
+      await pumpHome(tester);
+      await openSearch(tester);
+      await submitQuery(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('qq-track-first')), findsOneWidget);
+      expect(find.textContaining('网络请求失败'), findsOneWidget);
+      await tester.ensureVisible(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(transport.requests, hasLength(2));
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('qq-track-first')), findsOneWidget);
+      expect(find.byKey(const Key('qq-track-last')), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+      expect(
+        transport.requests.map((request) {
+          final search = request.jsonBody![qqPublicSearchModule] as Map;
+          return (search['param'] as Map)['page_num'];
+        }),
+        [1, 2, 2],
+      );
+    },
+  );
+
+  testWidgets(
+    'a new search cancels a pending continuation and ignores its late reply',
+    (tester) async {
+      final old = Completer<QqHttpResponse>();
+      transport.reply = (request) async {
+        final search = request.jsonBody![qqPublicSearchModule] as Map;
+        final params = search['param'] as Map;
+        if (params['page_num'] == 2) return old.future;
+        if (params['query'] == 'Song') return searchResponse(total: 31);
+        return searchResponse(tracks: [songJson(mid: 'newSong')]);
+      };
+      await pumpHome(tester);
+      await openSearch(tester);
+      await submitQuery(tester);
+      await tester.pump();
+      await tester.pump();
+      expect(transport.requests, hasLength(2));
+      final continuation = transport.requests.last;
+      await tester.enterText(find.byKey(const Key('qq-search-input')), 'New');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('qq-search-submit')));
+      await tester.pumpAndSettle();
+      expect(continuation.cancellation!.cancelled, isTrue);
+      expect(find.byKey(const Key('qq-track-newSong')), findsOneWidget);
+      old.complete(searchResponse(tracks: [songJson(mid: 'late')]));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('qq-track-late')), findsNothing);
+      expect(transport.requests, hasLength(3));
+    },
+  );
 
   testWidgets('a new submitted query discards the older pending response', (
     tester,

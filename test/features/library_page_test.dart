@@ -13,12 +13,14 @@ import '../support/library_fixtures.dart';
 
 void main() {
   late FakeLibrarySource source;
+  late LibraryDatabase database;
   late LibraryController controller;
 
   setUp(() {
     source = FakeLibrarySource();
+    database = LibraryDatabase(NativeDatabase.memory());
     controller = LibraryController(
-      database: LibraryDatabase(NativeDatabase.memory()),
+      database: database,
       source: source,
       verifyFile: (_) async {},
     );
@@ -66,32 +68,66 @@ void main() {
     expect(find.text('扫描完成，共登记 1 个音频文件。'), findsOneWidget);
   });
 
-  testLibraryWidgets('next and previous buttons replace the bounded page', (
-    tester,
-  ) async {
-    source.files = List.generate(205, testAudio);
-    await controller.initialize();
-    await controller.addDirectory();
-    await showPage(tester);
-    expect(find.text('track-0.flac'), findsOneWidget);
-    await tapAction(tester, find.byKey(const Key('library-next-page')));
-    expect(find.text('第 2 页'), findsOneWidget);
-    expect(find.text('track-100.flac'), findsOneWidget);
-    expect(find.text('track-0.flac'), findsNothing);
-    expect(controller.files, hasLength(100));
-    await tapAction(tester, find.byKey(const Key('library-next-page')));
-    expect(find.text('第 3 页'), findsOneWidget);
-    expect(controller.files, hasLength(5));
-    expect(
-      tester
-          .widget<OutlinedButton>(find.byKey(const Key('library-next-page')))
-          .onPressed,
-      isNull,
-    );
-    await tapAction(tester, find.byKey(const Key('library-previous-page')));
-    expect(find.text('第 2 页'), findsOneWidget);
-    expect(find.text('track-100.flac'), findsOneWidget);
-  });
+  testLibraryWidgets(
+    'scroll appends batches and allows returning to the first file',
+    (tester) async {
+      source.files = List.generate(205, testAudio);
+      await controller.initialize();
+      await controller.addDirectory();
+      await showPage(tester);
+      expect(find.text('track-0.flac'), findsOneWidget);
+      expect(controller.files, hasLength(100));
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(controller.files, hasLength(200));
+      expect(find.text('track-99.flac'), findsOneWidget);
+      expect(find.text('track-100.flac'), findsOneWidget);
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(controller.files, hasLength(205));
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('track-204.flac'), findsOneWidget);
+      expect(find.text('已经到底了'), findsOneWidget);
+      position.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.text('track-0.flac'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(controller.files, hasLength(100));
+    },
+  );
+
+  testLibraryWidgets(
+    'a failed read leaves the last file and retries from its ID',
+    (tester) async {
+      source.files = List.generate(101, testAudio);
+      await controller.initialize();
+      await controller.addDirectory();
+      await showPage(tester);
+      // Shadow the test database table to fail just the next browse request.
+      await database.customStatement(
+        'CREATE TEMP TABLE local_tracks (id INTEGER)',
+      );
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('track-99.flac'), findsOneWidget);
+      expect(find.text('读取更多曲目失败，请重试。'), findsOneWidget);
+      await database.customStatement('DROP TABLE temp.local_tracks');
+      await tester.ensureVisible(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(controller.files, hasLength(100));
+      await tapAction(tester, find.text('重试'));
+      expect(controller.files, hasLength(101));
+      expect(find.text('track-100.flac'), findsOneWidget);
+      expect(find.text('已经到底了'), findsOneWidget);
+    },
+  );
 
   testLibraryWidgets(
     'directory rescan updates files and shows partial failure',
@@ -125,11 +161,15 @@ void main() {
       source.files = List.generate(101, testAudio);
       await controller.initialize();
       await controller.addDirectory();
-      await controller.nextPage();
       await showPage(tester);
-      expect(find.text('第 2 页'), findsOneWidget);
+      final position = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(controller.files, hasLength(101));
       await tapAction(tester, find.byTooltip('刷新列表'));
-      expect(find.text('第 1 页'), findsOneWidget);
+      expect(controller.files, hasLength(100));
       expect(find.text('track-0.flac'), findsOneWidget);
       expect(source.scanCalls, 1);
     },
@@ -229,8 +269,8 @@ void main() {
       await controller.initialize();
       await controller.addDirectory();
       await showPage(tester);
-      expect(find.text('上一页'), findsOneWidget);
-      expect(find.text('下一页'), findsOneWidget);
+      expect(find.text('上一页'), findsNothing);
+      expect(find.text('下一页'), findsNothing);
       expect(find.text(longName), findsOneWidget);
       expect(tester.takeException(), isNull);
     },

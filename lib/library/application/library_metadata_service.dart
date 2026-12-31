@@ -24,6 +24,7 @@ class LibraryMetadataService {
     required LibraryScanCancellation cancellation,
     bool includeFailed = false,
     Future<void> Function(MetadataProgress)? onProgress,
+    void Function(int fileId)? onSaved,
   }) async {
     final upper = await repository.metadataUpperBound();
     var cursor = 0;
@@ -53,6 +54,7 @@ class LibraryMetadataService {
         if (cancellation.isCancelled) break;
         final saved = await repository.writeMetadata(candidate, tags);
         if (saved) {
+          onSaved?.call(candidate.file.id);
           processed++;
           if (tags.state == MetadataState.failed) failed++;
         } else {

@@ -14,10 +14,12 @@ import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_singer_albums.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
+import '../pagination_footer.dart';
 import '../player/catalog_player_widgets.dart';
 import '../player/catalog_playback_button.dart';
 import '../player/track_action_menu.dart';
 import 'catalog_detail_scaffold.dart';
+import 'catalog_pagination.dart';
 
 /// All three result types open the songs of the exact chosen catalog ID.
 class QqCollectionPage extends StatefulWidget {
@@ -46,16 +48,13 @@ class _QqCollectionPageState extends State<QqCollectionPage>
   PcmCancellation? _owner;
   PcmCancellation? _metadataOwner;
   QqCatalogMetadata? _metadata;
-  String? _playlistDescription;
   StreamSubscription<QqSessionStatus>? _sessionChanges;
-  final _previous = <int>[];
-  int _requested = 0;
   String? _error;
   bool _changed = false;
   TabController? _tabs;
   PcmCancellation? _albumsOwner;
   QqSingerAlbumPage? _albumPage;
-  final _albums = <QqCatalogItem>[];
+  List<QqCatalogItem> _albums = const [];
   String? _albumsError;
   bool _albumsAttempted = false;
   @override
@@ -79,15 +78,14 @@ class _QqCollectionPageState extends State<QqCollectionPage>
         _owner = null;
         _page = null;
         _metadata = null;
-        _playlistDescription = null;
         _error = '账号已变化，请返回后重新打开。';
         _albumsOwner = null;
         _albumPage = null;
-        _albums.clear();
+        _albums = const [];
         _albumsError = _error;
       });
     });
-    unawaited(_load(0));
+    unawaited(_load());
     if (widget.item.kind == QqSearchKind.singer ||
         widget.item.kind == QqSearchKind.album) {
       unawaited(_loadMetadata());
@@ -111,7 +109,9 @@ class _QqCollectionPageState extends State<QqCollectionPage>
   }
 
   Future<void> _loadAlbums() async {
-    if (_changed || _albumsOwner != null) return;
+    if (_changed || _albumsOwner != null || _albumPage?.hasMore == false) {
+      return;
+    }
     final owner = PcmCancellation();
     final offset = _albumPage?.nextOffset ?? 0;
     setState(() {
@@ -126,9 +126,14 @@ class _QqCollectionPageState extends State<QqCollectionPage>
         cancellation: owner,
       );
       if (!mounted || owner.cancelled || _changed) return;
+      final albums = appendCatalogItems(
+        _albums,
+        page.items,
+        (album) => album.id,
+        hasMore: page.hasMore,
+      );
       setState(() {
-        final seen = _albums.map((album) => album.id).toSet();
-        _albums.addAll(page.items.where((album) => seen.add(album.id)));
+        _albums = albums;
         _albumPage = page;
       });
     } catch (error) {
@@ -168,15 +173,15 @@ class _QqCollectionPageState extends State<QqCollectionPage>
     );
   }
 
-  Future<void> _load(int offset) async {
-    if (_changed || _owner != null) return;
+  Future<void> _load() async {
+    if (_changed || _owner != null || _page?.hasMore == false) return;
+    final offset = _page?.nextOffset ?? 0;
     final owner = PcmCancellation();
     final trace = widget.item.kind == QqSearchKind.album
         ? widget.diagnostics?.begin(DiagnosticOperation.catalog)
         : null;
     setState(() {
       _owner = owner;
-      _requested = offset;
       _error = null;
     });
     try {
@@ -186,16 +191,8 @@ class _QqCollectionPageState extends State<QqCollectionPage>
         cancellation: owner,
       );
       if (!mounted || owner.cancelled) return;
-      setState(() {
-        if (_page case final old?) {
-          if (page.offset > old.offset) _previous.add(old.offset);
-          if (page.offset < old.offset && _previous.isNotEmpty) {
-            _previous.removeLast();
-          }
-        }
-        _page = page;
-        _playlistDescription = page.description ?? _playlistDescription;
-      });
+      final combined = appendTrackPage(_page, page);
+      setState(() => _page = combined);
     } catch (e) {
       if (mounted && !owner.cancelled) {
         trace?.record(DiagnosticEvent.albumTracksFailure, {
@@ -239,7 +236,7 @@ class _QqCollectionPageState extends State<QqCollectionPage>
             CatalogPlaybackButton.play(
               onPressed: () =>
                   widget.playback.playQueue(tracks, allowLargeCatalog: true),
-              label: '播放本页',
+              label: page!.hasMore ? '播放已加载' : '播放全部',
             ),
             CatalogPlaybackButton.queue(
               onPressed: () {
@@ -264,7 +261,7 @@ class _QqCollectionPageState extends State<QqCollectionPage>
       subtitle: item.subtitle.isEmpty ? null : item.subtitle,
       description: _changed
           ? null
-          : _playlistDescription ??
+          : page?.description ??
                 (_metadata?.description.isNotEmpty == true
                     ? _metadata!.description
                     : item.description),
@@ -277,14 +274,14 @@ class _QqCollectionPageState extends State<QqCollectionPage>
       circularCover: item.kind == QqSearchKind.singer,
       scrollKey: item.kind == QqSearchKind.singer
           ? const ValueKey('singer-detail')
-          : ValueKey('collection-${item.kind.name}-${page?.offset}'),
+          : ValueKey('collection-${item.kind.name}-${item.id}'),
       tabController: _tabs,
       tabs: _tabs == null
           ? const []
           : [
               CatalogDetailTab(
                 label: '歌曲',
-                scrollKey: PageStorageKey('singer-songs-${page?.offset}'),
+                scrollKey: const PageStorageKey('singer-songs'),
                 slivers: _songSlivers(page, tracks),
               ),
               CatalogDetailTab(
@@ -298,9 +295,9 @@ class _QqCollectionPageState extends State<QqCollectionPage>
   }
 
   List<Widget> _songSlivers(QqPlaylistPage? page, List<QqTrack> tracks) => [
-    if (_owner != null)
+    if (_owner != null && tracks.isEmpty)
       const SliverToBoxAdapter(child: LinearProgressIndicator()),
-    if (_error case final error?)
+    if (_error case final error? when tracks.isEmpty)
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -309,10 +306,7 @@ class _QqCollectionPageState extends State<QqCollectionPage>
             children: [
               Text(error),
               if (!_changed)
-                TextButton(
-                  onPressed: () => _load(_requested),
-                  child: const Text('重试'),
-                ),
+                TextButton(onPressed: _load, child: const Text('重试')),
             ],
           ),
         ),
@@ -328,8 +322,16 @@ class _QqCollectionPageState extends State<QqCollectionPage>
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList.builder(
-          itemCount: tracks.length,
+          itemCount: tracks.length + 1,
           itemBuilder: (context, index) {
+            if (index == tracks.length) {
+              return PaginationFooter(
+                hasMore: page!.hasMore,
+                loading: _owner != null,
+                error: _error,
+                onLoad: _load,
+              );
+            }
             final track = tracks[index];
             return ListTile(
               key: ValueKey('collection-track-${track.mid}'),
@@ -361,38 +363,26 @@ class _QqCollectionPageState extends State<QqCollectionPage>
           },
         ),
       ),
-    SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 16,
-          children: [
-            if (_previous.isNotEmpty && !_changed)
-              TextButton(
-                onPressed: _owner == null ? () => _load(_previous.last) : null,
-                child: const Text('上一页'),
-              ),
-            if (page != null && page.hasMore && page.nextOffset <= 10000)
-              TextButton(
-                onPressed: _owner == null ? () => _load(page.nextOffset) : null,
-                child: const Text('下一页'),
-              ),
-          ],
-        ),
-      ),
-    ),
   ];
 
   List<Widget> _albumSlivers() => [
-    if (_albumsOwner != null)
+    if (_albumsOwner != null && _albums.isEmpty)
       const SliverToBoxAdapter(child: LinearProgressIndicator()),
     if (_albums.isNotEmpty)
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList.builder(
-          itemCount: _albums.length,
+          itemCount: _albums.length + 1,
           itemBuilder: (context, index) {
+            if (index == _albums.length) {
+              return PaginationFooter(
+                hasMore: _albumPage!.hasMore,
+                loading: _albumsOwner != null,
+                error: _albumsError,
+                onLoad: _loadAlbums,
+                retryLabel: '重试专辑',
+              );
+            }
             final album = _albums[index];
             return ListTile(
               key: ValueKey('singer-album-${album.id}'),
@@ -436,7 +426,7 @@ class _QqCollectionPageState extends State<QqCollectionPage>
           child: Center(child: Text('暂无专辑')),
         ),
       ),
-    if (_albumsError case final error?)
+    if (_albumsError case final error? when _albums.isEmpty)
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -449,18 +439,6 @@ class _QqCollectionPageState extends State<QqCollectionPage>
                   child: const Text('重试专辑'),
                 ),
             ],
-          ),
-        ),
-      ),
-    if (_albumPage?.hasMore == true && _albumsError == null && !_changed)
-      SliverToBoxAdapter(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          child: Center(
-            child: TextButton(
-              onPressed: _albumsOwner == null ? _loadAlbums : null,
-              child: const Text('加载更多专辑'),
-            ),
           ),
         ),
       ),

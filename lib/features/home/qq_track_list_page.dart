@@ -9,10 +9,12 @@ import '../../online/qq/auth/qq_session_manager.dart';
 import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../../online/qq/qq_track.dart';
+import '../pagination_footer.dart';
 import '../player/catalog_player_widgets.dart';
 import '../player/catalog_playback_button.dart';
 import '../player/track_action_menu.dart';
 import '../search/catalog_detail_scaffold.dart';
+import '../search/catalog_pagination.dart';
 
 enum QqTrackListKind { daily, radio, playlist, heartRadar, liked }
 
@@ -40,13 +42,11 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   late final QqSessionSnapshot _session;
   late final StreamSubscription<QqSessionStatus> _subscription;
   List<QqTrack> _tracks = const [];
-  bool _loading = true;
-  bool _hasMore = false;
-  int _offset = 0;
+  bool _loading = false;
+  QqPlaylistPage? _playlistPage;
   int _generation = 0;
   PcmCancellation? _request;
   String? _error;
-  String? _description;
   @override
   void initState() {
     super.initState();
@@ -57,9 +57,8 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         _request?.cancel();
         setState(() {
           _tracks = const [];
-          _description = null;
+          _playlistPage = null;
           _loading = false;
-          _hasMore = false;
           _error = widget.kind == QqTrackListKind.liked
               ? widget.api.sessions.status == QqSessionStatus.expired
                     ? 'QQ 音乐登录已失效，请返回「我的」重新登录。'
@@ -79,8 +78,12 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     super.dispose();
   }
 
-  Future<void> _load({int? requestedOffset}) async {
-    if (!widget.api.sessions.isCurrent(_session)) return;
+  Future<void> _load() async {
+    if (_loading ||
+        _playlistPage?.hasMore == false ||
+        !widget.api.sessions.isCurrent(_session)) {
+      return;
+    }
     final generation = ++_generation;
     _request?.cancel();
     setState(() {
@@ -89,9 +92,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     });
     try {
       final List<QqTrack> tracks;
-      var hasMore = false;
-      String? description;
-      final offset = requestedOffset ?? _offset;
+      QqPlaylistPage? playlistPage;
       switch (widget.kind) {
         case QqTrackListKind.daily:
           tracks = await widget.api.daily();
@@ -113,11 +114,12 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         case QqTrackListKind.playlist:
           final page = await widget.api.playlistPage(
             widget.playlist!,
-            offset: offset,
+            offset: _playlistPage?.nextOffset ?? 0,
+            session: _session,
+            cancellation: _request = PcmCancellation(),
           );
-          tracks = page.tracks;
-          hasMore = page.hasMore;
-          description = page.description;
+          playlistPage = appendTrackPage(_playlistPage, page);
+          tracks = playlistPage.tracks;
       }
       if (!mounted ||
           generation != _generation ||
@@ -126,9 +128,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       }
       setState(() {
         _tracks = tracks;
-        _hasMore = hasMore;
-        _offset = offset;
-        _description = description ?? _description;
+        _playlistPage = playlistPage;
       });
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -299,15 +299,15 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     final playlist = widget.playlist;
     final liked = widget.kind == QqTrackListKind.liked;
     final canRetry =
-        !liked ||
-        widget.api.sessions.isCurrent(_session) && _session.credential != null;
+        widget.api.sessions.isCurrent(_session) &&
+        (!liked || _session.credential != null);
     final actions = <Widget>[
       CatalogPlaybackButton.play(
-        onPressed: _loading || _tracks.isEmpty ? null : () => _play(0),
-        label: liked ? '播放全部' : '播放本页',
+        onPressed: _tracks.isEmpty ? null : () => _play(0),
+        label: _playlistPage?.hasMore == true ? '播放已加载' : '播放全部',
       ),
       CatalogPlaybackButton.queue(
-        onPressed: _loading || _tracks.isEmpty
+        onPressed: _tracks.isEmpty
             ? null
             : () {
                 final count = widget.playback.append(
@@ -323,7 +323,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       title: widget.title,
       cover: liked ? _tracks.firstOrNull?.artwork : playlist?.artwork,
       coverIcon: liked ? Icons.favorite_rounded : Icons.queue_music_rounded,
-      description: liked ? null : _description,
+      description: _playlistPage?.description,
       subtitle: liked
           ? 'QQ 音乐收藏的歌曲'
           : playlist == null || playlist.subtitle.isEmpty
@@ -335,13 +335,11 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         if (!liked && playlist?.count != null) '${playlist!.count} 首',
       ],
       actions: actions,
-      scrollKey: ValueKey(
-        liked ? 'liked-track-list' : 'playlist-track-list-$_offset',
-      ),
+      scrollKey: ValueKey(liked ? 'liked-track-list' : 'playlist-track-list'),
       slivers: [
-        if (_loading)
+        if (_loading && _tracks.isEmpty)
           const SliverToBoxAdapter(child: LinearProgressIndicator()),
-        if (_error case final error?)
+        if (_error case final error? when _tracks.isEmpty)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -355,7 +353,13 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                         : canRetry
                         ? () => unawaited(_load())
                         : () => Navigator.of(context).maybePop(),
-                    child: Text(canRetry ? '重试' : '返回「我的」'),
+                    child: Text(
+                      canRetry
+                          ? '重试'
+                          : liked
+                          ? '返回「我的」'
+                          : '返回首页',
+                    ),
                   ),
                 ],
               ),
@@ -372,8 +376,16 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverList.builder(
-              itemCount: _tracks.length,
+              itemCount: _tracks.length + (liked ? 0 : 1),
               itemBuilder: (context, index) {
+                if (index == _tracks.length) {
+                  return PaginationFooter(
+                    hasMore: _playlistPage!.hasMore,
+                    loading: _loading,
+                    error: _error,
+                    onLoad: _load,
+                  );
+                }
                 final track = _tracks[index];
                 final tile = ListTile(
                   leading: SongArtwork(track: track),
@@ -404,36 +416,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
                   children: [tile, const Divider(height: 1)],
                 );
               },
-            ),
-          ),
-        if (!liked)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 12,
-                runSpacing: 6,
-                children: [
-                  Text('第 ${_offset ~/ 50 + 1} 页 · ${_tracks.length} 首'),
-                  if (_offset > 0)
-                    TextButton(
-                      onPressed: _loading
-                          ? null
-                          : () =>
-                                unawaited(_load(requestedOffset: _offset - 50)),
-                      child: const Text('上一页'),
-                    ),
-                  if (_hasMore)
-                    TextButton(
-                      onPressed: _loading
-                          ? null
-                          : () =>
-                                unawaited(_load(requestedOffset: _offset + 50)),
-                      child: const Text('下一页'),
-                    ),
-                ],
-              ),
             ),
           ),
       ],

@@ -81,29 +81,62 @@ void main() {
   });
 
   test(
-    'cursor navigation retains at most 100 rows and refresh resets its cursor',
+    'loads one cursor at a time and drops extra rows on exit or refresh',
     () async {
       await controller.initialize();
       source.files = List.generate(205, testAudio);
-      controller.addListener(
-        () => expect(controller.files.length, lessThanOrEqualTo(100)),
-      );
       await controller.addDirectory();
+      expect(controller.files, hasLength(100));
+      final pending = controller.loadMore();
+      expect(controller.loadingMore, isTrue);
+      expect(controller.loadMore(), same(pending));
+      await pending;
+      expect(controller.loadingMore, isFalse);
+      expect(controller.files, hasLength(200));
       expect(controller.files.first.fileName, 'track-0.flac');
+      expect(controller.files.last.fileName, 'track-199.flac');
+      final late = controller.loadMore();
+      controller.releaseExtraFiles();
+      await late;
+      expect(controller.files, hasLength(100));
       expect(controller.hasNextPage, isTrue);
-      await controller.nextPage();
-      expect(controller.pageNumber, 2);
-      expect(controller.files.first.fileName, 'track-100.flac');
-      await controller.nextPage();
-      expect(controller.files, hasLength(5));
+      await controller.loadMore();
+      await controller.loadMore();
+      expect(controller.files, hasLength(205));
+      expect(controller.files.last.fileName, 'track-204.flac');
       expect(controller.hasNextPage, isFalse);
-      expect(controller.files.first.fileName, 'track-200.flac');
-      await controller.previousPage();
-      expect(controller.files.first.fileName, 'track-100.flac');
       await controller.refresh();
-      expect(controller.pageNumber, 1);
-      expect(controller.hasPreviousPage, isFalse);
-      expect(controller.files.first.fileName, 'track-0.flac');
+      expect(controller.files, hasLength(100));
+      expect(controller.hasNextPage, isTrue);
+    },
+  );
+
+  test(
+    'metadata updates in earlier and later batches preserve the cursor',
+    () async {
+      final gate = Completer<void>();
+      final reader = FakeMetadataReader((file) async {
+        await gate.future;
+        return TrackMetadata(title: 'tag-${file.id}');
+      });
+      await controller.close();
+      controller = LibraryController(
+        database: LibraryDatabase(NativeDatabase.memory()),
+        source: source,
+        metadataReader: reader,
+      );
+      await controller.initialize();
+      source.files = List.generate(205, testAudio);
+      await controller.addDirectory();
+      await controller.loadMore();
+      await controller.loadMore();
+      gate.complete();
+      await controller.startMetadata();
+      expect(controller.files, hasLength(205));
+      expect(controller.hasNextPage, isFalse);
+      for (final file in controller.files) {
+        expect(file.displayTitle, 'tag-${file.id}');
+      }
     },
   );
 
@@ -112,19 +145,12 @@ void main() {
       await controller.initialize();
       source.files = List.generate(count, testAudio);
       await controller.addDirectory();
-      final seen = <int>[];
-      do {
-        seen.addAll(controller.files.map((file) => file.id));
-        expect(controller.files.length, lessThanOrEqualTo(100));
-        if (!controller.hasNextPage) break;
-        expect(await controller.nextPage(), isTrue);
-      } while (true);
-      expect(seen, hasLength(count));
-      expect(seen.toSet(), hasLength(count));
-      expect(controller.pageNumber, count <= 100 ? 1 : 2);
-      expect(await controller.nextPage(), isTrue);
+      expect(controller.hasNextPage, count > 100);
+      if (count > 100) await controller.loadMore();
       expect(controller.hasNextPage, isFalse);
-      expect(controller.pageNumber, count <= 100 ? 1 : 2);
+      await controller.loadMore();
+      expect(controller.files, hasLength(count));
+      expect(controller.files.map((file) => file.id).toSet(), hasLength(count));
     });
   }
 
@@ -154,7 +180,7 @@ void main() {
     expect(controller.files.first.revision, retained.revision + 1);
     expect(controller.files.first.metadata.state, MetadataState.pending);
     expect(source.scanCalls, 2);
-    expect(controller.pageNumber, 1);
+    expect(controller.hasNextPage, isFalse);
   });
   test('partial failure reloads persisted files and leaves existing members intact', () async {
     await controller.initialize();

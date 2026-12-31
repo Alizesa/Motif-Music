@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../../online/application/online_playback_controller.dart';
@@ -9,9 +10,11 @@ import '../../online/domain/online_error.dart';
 import '../../online/qq/qq_music_client.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../online/qq/qq_track.dart' show QqTrack;
+import '../pagination_footer.dart';
 import '../player/catalog_player_widgets.dart';
 import '../player/track_action_menu.dart';
 import 'catalog_detail_scaffold.dart';
+import 'catalog_pagination.dart';
 
 class QqSearchPage extends StatefulWidget {
   const QqSearchPage({
@@ -50,6 +53,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
 
   void _changeKind(QqSearchKind kind) {
     if (kind == _kind) return;
+    _pageRequest?.cancel();
     setState(() {
       _generation++;
       _kind = kind;
@@ -75,10 +79,12 @@ class _QqSearchPageState extends State<QqSearchPage> {
   bool _hasMore = false;
   bool _loading = false;
   int _generation = 0;
+  PcmCancellation? _pageRequest;
 
   @override
   void dispose() {
     _generation++;
+    _pageRequest?.cancel();
     _query.dispose();
     _scroll.dispose();
     super.dispose();
@@ -103,6 +109,9 @@ class _QqSearchPageState extends State<QqSearchPage> {
         ? widget.diagnostics?.begin(DiagnosticOperation.catalog)
         : null;
     final generation = nextPage ? _generation : ++_generation;
+    // A pending continuation must not hold up a newly submitted query.
+    _pageRequest?.cancel();
+    _pageRequest = nextPage ? PcmCancellation() : null;
     setState(() {
       _loading = true;
       _error = null;
@@ -116,23 +125,35 @@ class _QqSearchPageState extends State<QqSearchPage> {
     });
     if (!nextPage) _resetScroll();
     try {
-      final result = await widget.client.search(query, page: page, kind: _kind);
+      final result = await widget.client.search(
+        query,
+        page: page,
+        kind: _kind,
+        cancellation: _pageRequest,
+      );
       if (!mounted || generation != _generation) return;
+      final hasMore = result.hasMore && result.page < 100;
+      final tracks = _kind == QqSearchKind.song
+          ? appendCatalogItems(
+              _tracks,
+              result.tracks,
+              (track) => track.identity,
+              hasMore: hasMore,
+            )
+          : result.tracks;
+      final items = _kind != QqSearchKind.song
+          ? appendCatalogItems(
+              _items,
+              result.items,
+              (item) => item.id,
+              hasMore: hasMore,
+            )
+          : result.items;
       setState(() {
-        _tracks = nextPage
-            ? _appendUnique(_tracks, result.tracks)
-            : result.tracks;
-        final seen = {
-          if (nextPage)
-            for (final item in _items) item.id,
-        };
-        _items = [
-          if (nextPage) ..._items,
-          for (final item in result.items)
-            if (seen.add(item.id)) item,
-        ];
+        _tracks = tracks;
+        _items = items;
         _page = result.page;
-        _hasMore = result.hasMore && result.page < 100;
+        _hasMore = hasMore;
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -145,21 +166,13 @@ class _QqSearchPageState extends State<QqSearchPage> {
       });
     } finally {
       if (mounted && generation == _generation) {
+        _pageRequest = null;
         setState(() => _loading = false);
       }
     }
   }
 
   String _searchErrorText(Object error) => 'QQ 公开${_kind.label}搜索失败：$error';
-
-  List<QqTrack> _appendUnique(List<QqTrack> current, List<QqTrack> incoming) {
-    final ids = current.map((track) => track.identity).toSet();
-    return List.unmodifiable([
-      ...current,
-      for (final track in incoming)
-        if (ids.add(track.identity)) track,
-    ]);
-  }
 
   void _addToQueue(QqTrack track) {
     final added = widget.playback.append([track]);
@@ -184,28 +197,24 @@ class _QqSearchPageState extends State<QqSearchPage> {
       _tracks.isEmpty && _items.isNotEmpty ? _items.first.kind : _kind;
 
   Widget _resultsSliver() {
-    final count = _tracks.length + _items.length + (_hasMore ? 1 : 0);
+    final count = _tracks.length + _items.length;
     return AnimatedBuilder(
       animation: widget.playback,
       builder: (context, _) => SliverPadding(
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 20),
         sliver: SliverList.builder(
-          itemCount: count,
+          itemCount: count + 1,
           itemBuilder: (context, index) {
-            final Widget child;
-            if (index == _tracks.length + _items.length) {
-              child = Padding(
-                padding: const EdgeInsets.all(12),
-                child: OutlinedButton.icon(
-                  key: const Key('qq-search-next-page'),
-                  onPressed: _loading
-                      ? null
-                      : () => unawaited(_search(nextPage: true)),
-                  icon: const Icon(Icons.expand_more_rounded),
-                  label: const Text('加载更多'),
-                ),
+            if (index == count) {
+              return PaginationFooter(
+                hasMore: _hasMore,
+                loading: _loading,
+                error: _error == null ? null : _searchErrorText(_error!),
+                onLoad: () => _search(nextPage: true),
               );
-            } else if (_kind != QqSearchKind.song) {
+            }
+            final Widget child;
+            if (_kind != QqSearchKind.song) {
               final item = _items[index];
               child = ListTile(
                 key: ValueKey('qq-${item.kind.name}-${item.id}'),
@@ -352,8 +361,8 @@ class _QqSearchPageState extends State<QqSearchPage> {
               ],
             ),
           ),
-          if (_loading) const LinearProgressIndicator(),
-          if (_error case final error?)
+          if (_loading && !hasResults) const LinearProgressIndicator(),
+          if (_error case final error? when !hasResults)
             MaterialBanner(
               content: Text(_searchErrorText(error)),
               leading: const Icon(Icons.error_outline_rounded),
@@ -361,9 +370,7 @@ class _QqSearchPageState extends State<QqSearchPage> {
                 TextButton(
                   onPressed: _loading
                       ? null
-                      : () => unawaited(
-                          _search(nextPage: _page > 0 && _hasMore, retry: true),
-                        ),
+                      : () => unawaited(_search(retry: true)),
                   child: const Text('重试'),
                 ),
               ],
