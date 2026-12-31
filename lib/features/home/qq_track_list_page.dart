@@ -16,7 +16,7 @@ import '../player/track_action_menu.dart';
 import '../search/catalog_detail_scaffold.dart';
 import '../search/catalog_pagination.dart';
 
-enum QqTrackListKind { daily, radio, playlist, heartRadar, liked }
+enum QqTrackListKind { daily, playlist, heartRadar, liked }
 
 class QqTrackListPage extends StatefulWidget {
   const QqTrackListPage({
@@ -138,11 +138,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       switch (widget.kind) {
         case QqTrackListKind.daily:
           tracks = await widget.api.daily();
-        case QqTrackListKind.radio:
-          tracks = await widget.api.radioBatch(
-            session: _session,
-            cancellation: _request = PcmCancellation(),
-          );
         case QqTrackListKind.heartRadar:
           tracks = await widget.api.heartRadar(
             session: _session,
@@ -196,9 +191,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
 
   void _play(int index) {
     if (!widget.api.sessions.isCurrent(_session) || _tracks.isEmpty) return;
-    // The playing queue outlives this route; never capture its State/widget
-    // in the continuation. Only the account snapshot and queue own future draws.
-    final api = widget.api, session = _session;
     unawaited(
       widget.playback.playQueue(
         _tracks,
@@ -206,13 +198,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
         allowLargeCatalog:
             widget.kind == QqTrackListKind.liked ||
             widget.kind == QqTrackListKind.playlist,
-        nextRecommendationBatch: widget.kind == QqTrackListKind.radio
-            ? (seen, owner) => api.radioBatch(
-                session: session,
-                existingMids: seen,
-                cancellation: owner,
-              )
-            : null,
       ),
     );
   }
@@ -253,7 +238,6 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     final radar = widget.kind == QqTrackListKind.heartRadar;
     final (coverIcon, subtitle) = switch (widget.kind) {
       QqTrackListKind.daily => (Icons.today_rounded, '每天为你精选'),
-      QqTrackListKind.radio => (Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
       QqTrackListKind.heartRadar => (Icons.favorite_rounded, '根据你的喜好推荐歌曲'),
       QqTrackListKind.liked => (Icons.favorite_rounded, 'QQ 音乐收藏的歌曲'),
       QqTrackListKind.playlist => (

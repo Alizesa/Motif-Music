@@ -387,8 +387,12 @@ class QqAccountApi {
       return outcome;
     }
 
+    // A silent radio preview shares account pacing, but a slow response must
+    // not hold up a playback ticket. Interactive draws keep normal priority.
     final runTransient = collectionPage
         ? _coordinator.runCollectionPage
+        : shape == _ResponseShape.radio && speculative != null
+        ? _coordinator.runOptional
         : _coordinator.runTransient;
     final first = cancellation == null
         ? await _coordinator.run<_RpcOutcome>(
@@ -702,7 +706,9 @@ class QqAccountApi {
   Future<List<QqTrack>> radio({
     QqSessionSnapshot? session,
     PcmCancellation? cancellation,
+    bool background = false,
   }) async {
+    final owner = cancellation ?? PcmCancellation();
     final data = await _call(
       'radio',
       'music.radioProxy.MbTrackRadioSvr',
@@ -717,8 +723,9 @@ class QqAccountApi {
       requestKey: 'songlist',
       comm: _Comm.personalized,
       shape: _ResponseShape.radio,
-      captured: session,
-      cancellation: cancellation ?? PcmCancellation(),
+      captured: session ?? (background ? sessions.snapshot : null),
+      cancellation: owner,
+      speculative: background ? owner : null,
     );
     return parseQqRadioTracks(data);
   }
@@ -729,7 +736,13 @@ class QqAccountApi {
     required QqSessionSnapshot session,
     required PcmCancellation cancellation,
     Set<String> existingMids = const {},
+    bool background = false,
   }) async {
+    // A playing queue can outlive a credential renewal, but never its login.
+    if (!sessions.isSameLogin(session)) {
+      throw const OnlineException(OnlineErrorKind.sessionChanged);
+    }
+    session = sessions.snapshot;
     final tracks = <String, QqTrack>{};
     for (
       var round = 0;
@@ -738,7 +751,11 @@ class QqAccountApi {
     ) {
       cancellation.check();
       _active(session);
-      final page = await radio(session: session, cancellation: cancellation);
+      final page = await radio(
+        session: session,
+        cancellation: cancellation,
+        background: background,
+      );
       cancellation.check();
       _active(session);
       if (page.isEmpty) break;

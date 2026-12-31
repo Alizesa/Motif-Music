@@ -13,6 +13,7 @@ import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
 import 'package:motif/features/home/qq_track_list_page.dart';
 import 'package:motif/features/player/catalog_playback_button.dart';
+import 'package:motif/features/player/catalog_player_widgets.dart';
 import 'package:motif/features/search/catalog_detail_scaffold.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
@@ -22,7 +23,7 @@ import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/network/qq_account_transport.dart'
-    show QqAccountResponse;
+    show QqAccountRequest, QqAccountResponse;
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
 import 'package:motif/online/qq/auth/qq_credential.dart';
 import 'package:motif/online/qq/auth/qq_login_protocol.dart'
@@ -100,6 +101,7 @@ void main() {
           engineFactory: () => engine,
           preferencesStore: MemoryPlaybackPreferencesStore(),
           sessionStore: sessionStore ?? MemorySessionStore(),
+          radioCache: null,
           desktopLyricStore: MemoryDesktopLyricStore(),
           saveDiagnosticReport: saveDiagnosticReport,
         ),
@@ -261,6 +263,7 @@ void main() {
     client = QqMusicClient(
       transport: transport,
       accountApi: account,
+      mediaOpen: client.mediaOpen,
       coordinator: clock.coordinator(),
       now: clock.now,
     );
@@ -921,8 +924,17 @@ void main() {
     });
   });
 
+  Map<String, Object?> homeRpc(QqAccountRequest r) =>
+      (r.jsonBody!['req_0'] ?? r.jsonBody!['songlist']) as Map<String, Object?>;
+
   Map<String, Object?> homeData(String module, int version) => switch (module) {
     'music.srfDissInfo.DissInfo' => {'songlist': <Object?>[]},
+    'music.radioProxy.MbTrackRadioSvr' => {
+      'tracks': [
+        for (var i = 0; i < 20; i++)
+          songJson(mid: 'radio$i')..['albummid'] = 'radioCover$i',
+      ],
+    },
     'music.recommend.RecommendFeed' => {
       'v_shelf': [
         {
@@ -997,7 +1009,7 @@ void main() {
           }
           return accountModuleResponse(
             r,
-            homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
+            homeData(homeRpc(r)['module'] as String, 1),
           );
         };
         await pumpHome(t, sessions: sessions, auth: auth);
@@ -1025,7 +1037,7 @@ void main() {
             ? accountResponse('', status: 403)
             : accountModuleResponse(
                 r,
-                homeData((r.jsonBody!['req_0'] as Map)['module'] as String, 1),
+                homeData(homeRpc(r)['module'] as String, 1),
               );
         transport.reply = (r) async {
           final slot = r.jsonBody!.entries.singleWhere((e) => e.key != 'comm');
@@ -1149,7 +1161,7 @@ void main() {
             songJson(mid: 'duplicate'),
             songJson(mid: 'otherSong')..['albummid'] = 'album002',
           ];
-        } else {
+        } else if (module == 'music.recommend.RecommendFeed') {
           data['v_shelf'] = [
             ...data['v_shelf'] as List,
             {
@@ -1178,11 +1190,11 @@ void main() {
       expect(cover(0)?.path, endsWith('album001.jpg'));
       await t.tap(find.byKey(const ValueKey('home-featured-dot-1')));
       await t.pumpAndSettle();
-      expect(cover(1).toString(), feedCover);
+      expect(cover(1)?.path, endsWith('radioCover0.jpg'));
       await t.tap(find.byKey(const ValueKey('home-featured-dot-2')));
       await t.pumpAndSettle();
       expect(cover(2)?.path, endsWith('album002.jpg'));
-      expect(catalog.requests, hasLength(2));
+      expect(catalog.requests, hasLength(3));
       await sessions.logout();
       await t.pumpAndSettle();
       expect(cover(2), isNull);
@@ -1208,6 +1220,7 @@ void main() {
           counts.keys,
           unorderedEquals([
             'music.srfDissInfo.DissInfo',
+            'music.radioProxy.MbTrackRadioSvr',
             'music.recommend.RecommendFeed',
           ]),
         );
@@ -1222,7 +1235,10 @@ void main() {
         await t.pump();
         await t.pump(const Duration(milliseconds: 400));
         await t.pumpAndSettle();
-        expect(counts.values, everyElement(2));
+        expect(counts['music.radioProxy.MbTrackRadioSvr'], 1);
+        expect(counts['music.srfDissInfo.DissInfo'], 2);
+        expect(counts['music.recommend.RecommendFeed'], 2);
+        final afterRefresh = Map.of(counts);
         await t.dragFrom(const Offset(90, 475), const Offset(0, -520));
         await t.pumpAndSettle();
         expect(find.text('推荐清单 2'), findsOneWidget);
@@ -1232,7 +1248,7 @@ void main() {
         expect(find.text('歌曲推荐'), findsNothing);
         expect(find.text('个性化歌单'), findsNothing);
         expect(find.text('推荐清单 2'), findsNothing);
-        expect(counts.values, everyElement(2));
+        expect(counts, afterRefresh);
       }, signedIn: true);
     },
   );
@@ -1356,7 +1372,10 @@ void main() {
       await withSearchAccount(t, (sessions, auth, catalog) async {
         var pages = 0;
         catalog.reply = (r) async {
-          final rpc = r.jsonBody!['req_0'] as Map;
+          final rpc = homeRpc(r);
+          if (r.jsonBody!.containsKey('songlist')) {
+            return accountModuleResponse(r, {'tracks': []});
+          }
           if (rpc['method'] == 'get_recommend_feed') {
             pages++;
             return accountModuleResponse(
@@ -1390,7 +1409,7 @@ void main() {
       setPhoneView(t, const Size(390, 800));
       await withSearchAccount(t, (sessions, auth, catalog) async {
         catalog.reply = (r) async {
-          final module = (r.jsonBody!['req_0'] as Map)['module'] as String;
+          final module = homeRpc(r)['module'] as String;
           final data = homeData(module, 1);
           if (data['v_shelf'] case final List shelves) {
             for (var i = 0; i < 8; i++) {
@@ -1474,7 +1493,7 @@ void main() {
     setPhoneView(t, const Size(390, 844));
     await withSearchAccount(t, (sessions, auth, catalog) async {
       catalog.reply = (r) async {
-        final rpc = r.jsonBody!['req_0'] as Map;
+        final rpc = homeRpc(r);
         if (rpc['method'] == 'CgiGetDiss') {
           return accountModuleResponse(r, {
             'songlist': [
@@ -1603,7 +1622,7 @@ void main() {
   );
 
   testWidgets(
-    'guess card opens the collected MusicOne radio list, not just the first five rows',
+    'guess card plays its own first track and batch directly and keeps drawing',
     (t) async {
       setPhoneView(t, const Size(390, 800));
       await withSearchAccount(t, (sessions, auth, catalog) async {
@@ -1618,30 +1637,58 @@ void main() {
               ],
             });
           }
+          if (r.jsonBody!['req_1'] case final Map rpc) {
+            final params = rpc['param'] as Map;
+            return accountModuleResponse(r, {
+              'midurlinfo': [
+                {
+                  'result': 0,
+                  'songmid': (params['songmid'] as List).first,
+                  'purl': (params['filename'] as List).first,
+                },
+              ],
+              'sip': ['https://audio.example/'],
+            });
+          }
           final rpc =
               r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
                   as Map;
           return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
         };
         await pumpHome(t, sessions: sessions, auth: auth);
-        expect(reads, 0);
+        expect(reads, 4);
         await t.drag(
           find.byKey(const Key('home-featured-carousel')),
           const Offset(-300, 0),
         );
         await t.pumpAndSettle();
-        expect(find.text('每批 20 首'), findsNothing);
-        await t.tap(find.byKey(const ValueKey('home-featured-1')));
+        final card = find.byKey(const ValueKey('home-featured-1'));
+        final preview = t.widget<FeaturedCard>(card);
+        expect(preview.action, '直接播放');
+        expect(preview.subtitle, '电台曲目 0 · Artist');
+        await t.tap(card);
         await t.pumpAndSettle();
+        expect(find.byType(QqTrackListPage), findsNothing);
         expect(reads, 4);
-        expect(find.text('已加载 20 首'), findsOneWidget);
-        await t.scrollUntilVisible(
-          find.text('电台曲目 19'),
-          360,
-          scrollable: find.byType(Scrollable).first,
-        );
-        expect(find.text('电台曲目 19'), findsOneWidget);
-        expect(engine.openCount, 0);
+        expect(engine.opened.single.title, '电台曲目 0');
+        final playback = t
+            .widget<CatalogMiniPlayer>(find.byType(CatalogMiniPlayer))
+            .playback;
+        expect(playback.currentTrack?.artwork, preview.cover);
+        expect(playback.queue.tracks.map((track) => track.mid), [
+          for (var i = 0; i < 20; i++) 'radio$i',
+        ]);
+        expect(playback.continuation.isActive, isTrue);
+        await playback.select(15);
+        await t.pumpAndSettle();
+        expect(reads, 8);
+        expect(playback.queue.tracks.last.mid, 'radio39');
+        expect(t.widget<FeaturedCard>(card).subtitle, preview.subtitle);
+        await t.tap(card);
+        await t.pumpAndSettle();
+        expect(reads, 8);
+        expect(playback.currentTrack?.mid, 'radio0');
+        expect(playback.queue.tracks, hasLength(20));
       }, signedIn: true);
     },
   );
@@ -1685,7 +1732,7 @@ void main() {
     },
   );
   testWidgets(
-    'leaving the radio list cancels a pending fill and does not request the next round',
+    'tapping during a radio fill joins it and logout cancels the pending play',
     (t) async {
       setPhoneView(t, const Size(390, 800));
       await withSearchAccount(t, (sessions, auth, catalog) async {
@@ -1714,7 +1761,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 400));
         expect(draws, 2);
         final stalled = catalog.requests.last;
-        await t.binding.handlePopRoute();
+        await sessions.logout();
         await t.pumpAndSettle();
         expect(stalled.cancellation!.cancelled, isTrue);
         gate.complete(

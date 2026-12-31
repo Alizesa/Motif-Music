@@ -101,8 +101,8 @@ class MotifHomeTab extends StatelessWidget {
   }
 }
 
-// Radio and Heart Radar load on tap. Use the songs already on the home page
-// for previews without drawing a new radio batch or querying recent playlists.
+// Preview the two list pages without querying recent playlists. Radio always
+// uses the first track of its own batch, even when that track has no cover.
 List<Uri> _featuredCovers(QqHomeController home) {
   final daily = home.daily.map((track) => track.artwork).whereType<Uri>();
   final covers = <Uri>{?daily.firstOrNull};
@@ -172,14 +172,39 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel>
             itemCount: _cards.length,
             itemBuilder: (context, index) {
               final (title, count, icon, subtitle) = _cards[index];
+              var description = subtitle;
+              var action = loggedIn ? '查看歌曲' : '登录后查看';
+              var cover = index == 0 ? covers.firstOrNull : covers.lastOrNull;
+              if (index == 1) {
+                final first = home?.radio.firstOrNull;
+                cover = first?.artwork;
+                if (!loggedIn) {
+                  action = '登录后播放';
+                } else if (first != null) {
+                  description = [
+                    first.title,
+                    if (first.artists.isNotEmpty) first.artists.join('、'),
+                  ].join(' · ');
+                  action = '直接播放';
+                } else if (home.loading('radio')) {
+                  description = '正在获取今日推荐…';
+                  action = '直接播放';
+                } else {
+                  description = home.error('radio') != null ? '推荐获取失败' : '暂无推荐';
+                  action = '重试并播放';
+                }
+              }
               return FeaturedCard(
                 key: ValueKey('home-featured-$index'),
                 title: title,
                 count: count,
                 icon: icon,
-                subtitle: subtitle,
-                action: loggedIn ? '查看歌曲' : '登录后查看',
-                cover: covers.isEmpty ? null : covers[index % covers.length],
+                subtitle: description,
+                action: action,
+                actionIcon: index == 1
+                    ? Icons.play_arrow_rounded
+                    : Icons.arrow_forward_rounded,
+                cover: cover,
                 onTap: actions[index],
               );
             },

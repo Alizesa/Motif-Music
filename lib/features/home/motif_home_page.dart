@@ -29,6 +29,7 @@ import '../../settings/file_online_playback_preferences_store.dart';
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
 import '../../settings/playback_session_store.dart';
+import '../../settings/qq_radio_cache.dart';
 import '../library/library_page.dart';
 import '../player/catalog_player_page.dart';
 import '../player/catalog_player_widgets.dart';
@@ -69,6 +70,7 @@ class MotifHomePage extends StatefulWidget {
     this.sessionStore = const FilePlaybackSessionStore(
       getApplicationSupportDirectory,
     ),
+    this.radioCache = const QqRadioCache(getApplicationCacheDirectory),
     this.desktopLyricStore,
     this.thirdPartySources = const [],
     this.sessions,
@@ -84,6 +86,7 @@ class MotifHomePage extends StatefulWidget {
   final AudioEngine Function()? engineFactory;
   final OnlinePlaybackPreferencesStore? preferencesStore;
   final PlaybackSessionStore sessionStore;
+  final QqRadioCache? radioCache;
   final DesktopLyricStore? desktopLyricStore;
   final List<MusicSourceRegistration> thirdPartySources;
   final QqSessionManager? sessions;
@@ -114,6 +117,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   int _selectedIndex = 0;
   final _playbackNotice = PlaybackErrorNotice();
   QqHomeController? _home;
+  bool _startingRadio = false;
   StreamSubscription<QqSessionStatus>? _sessionSubscription;
 
   bool get _useSideNavigation =>
@@ -213,8 +217,11 @@ class _MotifHomePageState extends State<MotifHomePage>
     final api = widget.accountApi ?? widget.qqMusic.accountApi;
     if (sessions != null && api != null) {
       api.verify = (challenge) => showQqVerification(context, challenge);
-      _home = QqHomeController(sessions: sessions, api: api)
-        ..addListener(_homeChanged);
+      _home = QqHomeController(
+        sessions: sessions,
+        api: api,
+        radioCache: widget.radioCache,
+      )..addListener(_homeChanged);
       var accountId = sessions.account?.id;
       _sessionSubscription = sessions.changes.listen((status) {
         if (!mounted) return;
@@ -263,6 +270,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     });
     if (state == AppLifecycleState.resumed) {
       unawaited(_desktopLyrics.onResume());
+      unawaited(_home?.refreshRadio());
       (widget.accountApi ?? widget.qqMusic.accountApi)?.likes.refreshIfStale();
     }
     final background =
@@ -385,7 +393,6 @@ class _MotifHomePageState extends State<MotifHomePage>
       QqTrackListPage(
         title: switch (kind) {
           QqTrackListKind.daily => '每日推荐',
-          QqTrackListKind.radio => '猜你喜欢',
           QqTrackListKind.heartRadar => '红心雷达',
           QqTrackListKind.liked => '我喜欢',
           QqTrackListKind.playlist => playlist!.title,
@@ -397,6 +404,42 @@ class _MotifHomePageState extends State<MotifHomePage>
         onDownload: _download,
       ),
     );
+  }
+
+  Future<void> _playRadio() async {
+    final home = _home;
+    if (home == null || _startingRadio) return;
+    final api = home.api;
+    final session = api.sessions.snapshot;
+    if (session.credential == null) return _openLogin();
+
+    _startingRadio = true;
+    try {
+      await home.refreshRadio(interactive: true);
+      if (!mounted ||
+          !api.sessions.isSameLogin(session) ||
+          _selectedIndex != 0 ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      final tracks = home.radio;
+      if (tracks.isEmpty) {
+        final message = home.error('radio') ?? '暂无推荐，请稍后重试。';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+        return;
+      }
+      await _playback.playQueue(
+        tracks,
+        nextRecommendationBatch: (seen, owner) => api.radioBatch(
+          session: session,
+          existingMids: seen,
+          cancellation: owner,
+        ),
+      );
+    } finally {
+      _startingRadio = false;
+    }
   }
 
   Future<void> _playRecommended(QqRecommendedSong song) async {
@@ -688,7 +731,7 @@ class _MotifHomePageState extends State<MotifHomePage>
         onOpenSearch: _openSearch,
         controller: _home,
         onDaily: () => _openList(QqTrackListKind.daily),
-        onRadio: () => _openList(QqTrackListKind.radio),
+        onRadio: _playRadio,
         onHeartRadar: () => _openList(QqTrackListKind.heartRadar),
         onPlaylist: (playlist) =>
             _openList(QqTrackListKind.playlist, playlist: playlist),

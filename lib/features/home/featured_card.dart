@@ -12,6 +12,7 @@ class FeaturedCard extends StatelessWidget {
     required this.icon,
     required this.subtitle,
     required this.action,
+    this.actionIcon = Icons.arrow_forward_rounded,
     required this.cover,
     required this.onTap,
   });
@@ -19,6 +20,7 @@ class FeaturedCard extends StatelessWidget {
   final String title, subtitle, action;
   final String? count;
   final IconData icon;
+  final IconData actionIcon;
   final Uri? cover;
   final VoidCallback? onTap;
 
@@ -108,7 +110,7 @@ class FeaturedCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            Icon(Icons.arrow_forward_rounded, size: 16, color: ink),
+            Icon(actionIcon, size: 16, color: ink),
           ],
         ),
       ],

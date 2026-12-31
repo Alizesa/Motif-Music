@@ -24,7 +24,7 @@ Map<String, Object?> shelf(String id, List<Map<String, Object?>> cards) => {
   ],
 };
 Map<String, Object?> rpc(QqAccountRequest r) =>
-    r.jsonBody!['req_0'] as Map<String, Object?>;
+    (r.jsonBody!['req_0'] ?? r.jsonBody!['songlist']) as Map<String, Object?>;
 int pageOf(QqAccountRequest r) => (rpc(r)['param'] as Map)['page'] as int;
 void main() {
   late QqHomeController home;
@@ -40,6 +40,9 @@ void main() {
       ..reply = (r) async {
         final module = rpc(r)['module'];
         if (module == _module) return feedResponse(r);
+        if (module == 'music.radioProxy.MbTrackRadioSvr') {
+          return accountModuleResponse(r, {'tracks': []});
+        }
         if (module == 'music.srfDissInfo.DissInfo') {
           return accountModuleResponse(r, {'songlist': []});
         }
@@ -92,7 +95,12 @@ void main() {
     await home.initialize();
     expect(
       http.requests.map((r) => rpc(r)['module']),
-      unorderedEquals(['music.srfDissInfo.DissInfo', _module, _module]),
+      unorderedEquals([
+        'music.srfDissInfo.DissInfo',
+        'music.radioProxy.MbTrackRadioSvr',
+        _module,
+        _module,
+      ]),
     );
     final pages = feedCalls();
     expect(pages.map(pageOf), [1, 2]);
@@ -232,7 +240,7 @@ void main() {
       feedResponse = (r) async => accountModuleResponse(r, {'v_shelf': []});
       await home.initialize();
       expect(feedCalls(), hasLength(1));
-      expect(http.requests, hasLength(2));
+      expect(http.requests, hasLength(3));
       expect(home.playlists, isEmpty);
       expect(home.error('feed'), isNull);
       expect(home.feed!.hasMore, isFalse);
