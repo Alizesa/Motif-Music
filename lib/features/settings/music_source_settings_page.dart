@@ -117,6 +117,14 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
     if (mounted && confirmed == true) await manager.remove(source.id);
   }
 
+  Future<void> _importUrl(LxSourceManager manager) async {
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => const _SourceUrlDialog(),
+    );
+    if (mounted && value != null) await manager.importUrl(value);
+  }
+
   Widget _scriptOptions(LxSourceManager manager) {
     final canEdit = manager.ready && !manager.busy && !_picking;
     return SettingsSection(
@@ -127,10 +135,25 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              OutlinedButton.icon(
-                onPressed: canEdit ? () => unawaited(_import(manager)) : null,
-                icon: const Icon(Icons.file_upload_outlined),
-                label: const Text('导入音源'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: canEdit
+                        ? () => unawaited(_import(manager))
+                        : null,
+                    icon: const Icon(Icons.file_upload_outlined),
+                    label: const Text('导入音源'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: canEdit
+                        ? () => unawaited(_importUrl(manager))
+                        : null,
+                    icon: const Icon(Icons.link),
+                    label: const Text('网络导入'),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               const SettingsDescription(
@@ -495,5 +518,51 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
       animation: Listenable.merge([widget.settings, widget.managed]),
       builder: (context, _) => _sourceList(context),
     ),
+  );
+}
+
+class _SourceUrlDialog extends StatefulWidget {
+  const _SourceUrlDialog();
+
+  @override
+  State<_SourceUrlDialog> createState() => _SourceUrlDialogState();
+}
+
+class _SourceUrlDialogState extends State<_SourceUrlDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('网络导入'),
+    content: SizedBox(
+      width: 440,
+      child: TextField(
+        key: const ValueKey('source-url'),
+        controller: _controller,
+        autofocus: true,
+        keyboardType: TextInputType.url,
+        decoration: const InputDecoration(
+          labelText: '音源下载地址',
+          hintText: 'https://…/source.js',
+        ),
+        onSubmitted: (value) => Navigator.pop(context, value),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text),
+        child: const Text('导入'),
+      ),
+    ],
   );
 }

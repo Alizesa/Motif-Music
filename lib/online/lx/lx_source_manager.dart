@@ -24,7 +24,8 @@ import 'lx_request_error.dart';
 import 'lx_address_resolver.dart';
 import 'lx_backend_selection.dart';
 import 'lx_source_store.dart';
-import 'lx_script_file.dart' show LxScriptFileError;
+import 'lx_source_remote.dart';
+import 'lx_script_file.dart' show LxScriptFileError, lxScriptLimit;
 import 'lx_music_platform.dart';
 import 'lx_platform_catalog.dart';
 
@@ -47,6 +48,7 @@ final class LxSourceManager extends ChangeNotifier {
     required this.registry,
     LxRun? run,
     LxFetch? fetch,
+    LxSourceFetch? sourceFetch,
     this._open,
     this._download,
     this._mediaOpen,
@@ -54,12 +56,14 @@ final class LxSourceManager extends ChangeNotifier {
     LxPlatformCatalog? catalog,
   }) : _catalog = catalog ?? LxPlatformCatalog(),
        _run = run ?? const LxNativeWorker().run,
+       _sourceFetch = sourceFetch ?? const LxSourceHttpClient().fetch,
        _fetch = fetch ?? const LxScriptHttpTransport().api;
 
   final LxSourceStore store;
   final MusicSourceRegistry registry;
   final LxRun _run;
   final LxFetch _fetch;
+  final LxSourceFetch _sourceFetch;
   final LxOpen? _open;
   final LxDownload? _download;
   final LxMediaOpen? _mediaOpen;
@@ -143,40 +147,62 @@ final class LxSourceManager extends ChangeNotifier {
     }
   }
 
-  Future<bool> import(Uint8List bytes, {String? replaceId}) => _change(
-    () async {
-      final document = await LxScriptDocument.verify(bytes);
-      _closing.check();
-      final previous = replaceId == null ? null : _byId(replaceId);
-      if (_sources.any((item) => item.digest == document.digest)) {
-        throw const _SourceChangeError('已导入相同内容的脚本。');
-      }
-      if (previous == null && _sources.length >= lxSourceCountLimit) {
-        throw const _SourceChangeError('音源数量已达上限。');
-      }
-      // Import is the user's action to use this version. Validate without
-      // networking before changing any existing source or playback lease.
-      final capabilities = await _capabilities(document);
-      _closing.check();
-      final pin = previous?.platform;
-      if (pin != null && !capabilities.byPlatform.containsKey(pin)) {
-        throw const _SourceChangeError('新脚本不支持当前固定通道。请先选“自动换源”，或作为新音源导入。');
-      }
-      final source = LxStoredSource.newScript(document, capabilities, previous);
-      await store.import(document);
-      try {
-        await _save([
-          for (final item in _sources)
-            if (item.id == replaceId) source else item,
-          if (previous == null) source,
-        ], revoke: previous);
-      } catch (_) {
-        await _discard(document.digest);
-        rethrow;
-      }
-      if (previous != null) await _discard(previous.digest);
-    },
-  );
+  Future<bool> import(Uint8List bytes, {String? replaceId}) =>
+      _change(() => _import(bytes, replaceId: replaceId));
+
+  Future<bool> importUrl(String value, {String? replaceId}) =>
+      _change(() async {
+        final uri = parseLxSourceUri(value);
+        final bytes = await _sourceFetch(
+          uri,
+          cancellation: _closing,
+          maximum: lxScriptLimit,
+        );
+        _closing.check();
+        await _import(bytes, replaceId: replaceId, origin: uri);
+      });
+
+  Future<void> _import(
+    Uint8List bytes, {
+    String? replaceId,
+    Uri? origin,
+  }) async {
+    final document = await LxScriptDocument.verify(bytes);
+    _closing.check();
+    final previous = replaceId == null ? null : _byId(replaceId);
+    if (_sources.any((item) => item.digest == document.digest)) {
+      throw const _SourceChangeError('已导入相同内容的脚本。');
+    }
+    if (previous == null && _sources.length >= lxSourceCountLimit) {
+      throw const _SourceChangeError('音源数量已达上限。');
+    }
+    // Import is the user's action to use this version. Validate without
+    // networking before changing any existing source or playback lease.
+    final capabilities = await _capabilities(document);
+    _closing.check();
+    final pin = previous?.platform;
+    if (pin != null && !capabilities.byPlatform.containsKey(pin)) {
+      throw const _SourceChangeError('新脚本不支持当前固定通道。请先选“自动换源”，或作为新音源导入。');
+    }
+    final source = LxStoredSource.newScript(
+      document,
+      capabilities,
+      previous: previous,
+      origin: origin,
+    );
+    await store.import(document);
+    try {
+      await _save([
+        for (final item in _sources)
+          if (item.id == replaceId) source else item,
+        if (previous == null) source,
+      ], revoke: previous);
+    } catch (_) {
+      await _discard(document.digest);
+      rethrow;
+    }
+    if (previous != null) await _discard(previous.digest);
+  }
 
   Future<bool> configure(String id, {required bool enable}) =>
       _change(() async {
@@ -275,6 +301,9 @@ final class LxSourceManager extends ChangeNotifier {
       _error = error.message;
       return false;
     } on LxScriptFileError catch (error) {
+      _error = error.message;
+      return false;
+    } on LxSourceRemoteError catch (error) {
       _error = error.message;
       return false;
     } on FormatException {

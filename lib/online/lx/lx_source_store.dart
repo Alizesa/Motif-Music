@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart';
 import '../domain/playback_source.dart';
 import 'lx_script_file.dart';
 import 'lx_music_platform.dart';
+import 'lx_source_remote.dart';
 import 'lx_url_cache.dart';
 
 export 'lx_script_file.dart' show readLxScript;
@@ -84,13 +85,15 @@ final class LxStoredSource {
     required this.capabilities,
     this.needsProbe = false,
     this.platform,
+    this.origin,
   });
 
   factory LxStoredSource.newScript(
     LxScriptDocument document,
-    LxMusicCapabilities capabilities, [
+    LxMusicCapabilities capabilities, {
     LxStoredSource? previous,
-  ]) {
+    Uri? origin,
+  }) {
     final random = Random.secure();
     final id =
         previous?.id ??
@@ -103,6 +106,7 @@ final class LxStoredSource {
       enabled: true,
       capabilities: capabilities,
       platform: previous?.platform,
+      origin: origin ?? previous?.origin,
     );
   }
 
@@ -113,6 +117,7 @@ final class LxStoredSource {
   final bool enabled;
   final LxMusicCapabilities capabilities;
   final bool needsProbe;
+  final Uri? origin;
 
   /// Null means automatic. An explicit pin must never widen to other channels.
   final LxPlatform? platform;
@@ -145,6 +150,7 @@ final class LxStoredSource {
     needsProbe: needsProbe,
     enabled: enabled,
     capabilities: capabilities,
+    origin: origin,
   );
 
   Map<String, Object?> toJson() => {
@@ -152,6 +158,7 @@ final class LxStoredSource {
     'digest': digest,
     'version': version,
     'enabled': enabled,
+    if (origin != null) 'origin': origin.toString(),
     if (platform != null) 'platform': platform!.name,
     if (needsProbe)
       'qualities': qualities.map((quality) => quality.lxValue).toList()
@@ -234,6 +241,9 @@ final class LxSourceStore {
             platform: pin,
             needsProbe: legacy,
             capabilities: capabilities,
+            origin: entry['origin'] == null
+                ? null
+                : parseLxSourceUri(entry['origin'] as String),
           ),
         );
       } catch (_) {
