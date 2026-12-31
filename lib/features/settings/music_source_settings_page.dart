@@ -14,6 +14,7 @@ import '../../online/lx/lx_source_manager.dart';
 import '../../online/lx/lx_source_store.dart' show LxStoredSource;
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
+import 'settings_layout.dart';
 
 class MusicSourceSettingsPage extends StatefulWidget {
   const MusicSourceSettingsPage({
@@ -116,35 +117,44 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
     if (mounted && confirmed == true) await manager.remove(source.id);
   }
 
-  List<Widget> _scriptOptions(LxSourceManager manager) {
+  Widget _scriptOptions(LxSourceManager manager) {
     final canEdit = manager.ready && !manager.busy && !_picking;
-    return [
-      const SizedBox(height: 24),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: canEdit ? () => unawaited(_import(manager)) : null,
-          icon: const Icon(Icons.file_upload_outlined),
-          label: const Text('导入音源'),
+    return SettingsSection(
+      title: '脚本音源',
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              OutlinedButton.icon(
+                onPressed: canEdit ? () => unawaited(_import(manager)) : null,
+                icon: const Icon(Icons.file_upload_outlined),
+                label: const Text('导入音源'),
+              ),
+              const SizedBox(height: 8),
+              const SettingsDescription(
+                '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。'
+                '请只导入可信音源：脚本提供的 HTTP 地址按明文连接。',
+              ),
+            ],
+          ),
         ),
-      ),
-      Text(
-        '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。'
-        '请只导入可信音源：脚本提供的 HTTP 地址按明文连接。',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
-      if (manager.busy || !manager.ready && manager.error == null)
-        const LinearProgressIndicator(),
-      if (manager.sources.isNotEmpty)
-        ExpansionTile(
-          key: const PageStorageKey('manage-scripts'),
-          tilePadding: EdgeInsets.zero,
-          title: Text('管理已导入的音源（${manager.sources.length}）'),
-          children: [
-            for (final source in manager.sources)
-              Card(
-                child: Column(
+        if (manager.busy || !manager.ready && manager.error == null)
+          const LinearProgressIndicator(),
+        if (manager.sources.isNotEmpty)
+          ExpansionTile(
+            key: const PageStorageKey('manage-scripts'),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            title: Text('管理已导入的音源（${manager.sources.length}）'),
+            children: [
+              for (final source in manager.sources)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     SwitchListTile(
                       key: ValueKey('source-${source.id}'),
                       title: Text(source.name),
@@ -167,45 +177,72 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                     ),
                     if (source.capabilities.byPlatform.length > 1 ||
                         source.platform != null)
-                      ListTile(
-                        title: const Text('取址通道'),
-                        subtitle: const Text('固定后不再尝试此脚本的其他平台。更改会停止此音源的当前任务。'),
-                        trailing: DropdownButton<String>(
-                          key: ValueKey('platform-${source.id}'),
-                          value: source.platform?.name ?? 'auto',
-                          items: [
-                            const DropdownMenuItem(
-                              value: 'auto',
-                              child: Text('自动换源'),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '取址通道',
+                              style: Theme.of(context).textTheme.titleSmall,
                             ),
-                            for (final p in LxPlatform.values)
-                              if (source.capabilities.byPlatform.containsKey(
-                                    p,
-                                  ) ||
-                                  source.platform == p)
-                                DropdownMenuItem(
-                                  value: p.name,
-                                  child: Text('仅用${p.label}'),
+                            const SizedBox(height: 4),
+                            const SettingsDescription(
+                              '固定后不再尝试此脚本的其他平台。更改会停止此音源的当前任务。',
+                            ),
+                            const SizedBox(height: 8),
+                            InputDecorator(
+                              decoration: const InputDecoration(
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12,
                                 ),
-                          ],
-                          onChanged: !canEdit
-                              ? null
-                              : (value) {
-                                  if (value == null) return;
-                                  unawaited(
-                                    manager.selectPlatform(
-                                      source.id,
-                                      value == 'auto'
-                                          ? null
-                                          : LxPlatform.values.byName(value),
+                              ),
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  key: ValueKey('platform-${source.id}'),
+                                  value: source.platform?.name ?? 'auto',
+                                  isExpanded: true,
+                                  items: [
+                                    const DropdownMenuItem(
+                                      value: 'auto',
+                                      child: Text('自动换源'),
                                     ),
-                                  );
-                                },
+                                    for (final p in LxPlatform.values)
+                                      if (source.capabilities.byPlatform
+                                              .containsKey(p) ||
+                                          source.platform == p)
+                                        DropdownMenuItem(
+                                          value: p.name,
+                                          child: Text('仅用${p.label}'),
+                                        ),
+                                  ],
+                                  onChanged: !canEdit
+                                      ? null
+                                      : (value) {
+                                          if (value == null) return;
+                                          unawaited(
+                                            manager.selectPlatform(
+                                              source.id,
+                                              value == 'auto'
+                                                  ? null
+                                                  : LxPlatform.values.byName(
+                                                      value,
+                                                    ),
+                                            ),
+                                          );
+                                        },
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: Wrap(
+                        spacing: 8,
                         children: [
                           TextButton(
                             onPressed: canEdit
@@ -224,18 +261,25 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                     ),
                   ],
                 ),
-              ),
-          ],
-        ),
-      if (manager.error case final error?) ...[
-        Text(error),
-        if (!manager.ready)
-          TextButton(
-            onPressed: () => unawaited(manager.initialize()),
-            child: const Text('重试'),
+            ],
+          ),
+        if (manager.error case final error?)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SettingsDescription(error, isError: true),
+                if (!manager.ready)
+                  TextButton(
+                    onPressed: () => unawaited(manager.initialize()),
+                    child: const Text('重试'),
+                  ),
+              ],
+            ),
           ),
       ],
-    ];
+    );
   }
 
   Widget _sourceList(BuildContext context) {
@@ -272,7 +316,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
     Widget choice(String id, bool selected) => CheckboxListTile(
       key: ValueKey('backup-$id'),
       controlAffinity: ListTileControlAffinity.leading,
-      contentPadding: EdgeInsets.zero,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
       title: Text(names[id]!, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: active.containsKey(id) ? null : const Text('已停用，尝试时跳过'),
       value: selected,
@@ -288,70 +332,79 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
             ),
     );
     return ReorderableListView(
-      padding: const EdgeInsets.all(20),
+      padding: settingsContentPadding(context),
       buildDefaultDragHandles: false,
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (settings.isLoading) const LinearProgressIndicator(),
           if (settings.isReady) ...[
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: '优先播放来源',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  key: const ValueKey('primary-source'),
-                  value: primary != null && names.containsKey(primary)
-                      ? primary
-                      : null,
-                  hint: Text(primary == null ? '选择优先来源' : '原优先来源不可用，请重选'),
-                  isExpanded: true,
-                  isDense: true,
-                  items: [
-                    if (primary != null &&
-                        names.containsKey(primary) &&
-                        !active.containsKey(primary))
-                      DropdownMenuItem(
-                        value: primary,
-                        enabled: false,
-                        child: Text(
-                          '${names[primary]}（已停用）',
+            SettingsSection(
+              title: '播放来源',
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: '优先播放来源',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        key: const ValueKey('primary-source'),
+                        value: primary != null && names.containsKey(primary)
+                            ? primary
+                            : null,
+                        hint: Text(
+                          primary == null ? '选择优先来源' : '原优先来源不可用，请重选',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        isExpanded: true,
+                        isDense: true,
+                        items: [
+                          if (primary != null &&
+                              names.containsKey(primary) &&
+                              !active.containsKey(primary))
+                            DropdownMenuItem(
+                              value: primary,
+                              enabled: false,
+                              child: Text(
+                                '${names[primary]}（已停用）',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          for (final e in active.entries)
+                            DropdownMenuItem(
+                              value: e.key,
+                              child: Text(
+                                e.value,
+                                key: ValueKey('primary-option-${e.key}'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: !canEdit
+                            ? null
+                            : (id) {
+                                if (id != null && id != primary) {
+                                  unawaited(_select(id, checked));
+                                }
+                              },
                       ),
-                    for (final e in active.entries)
-                      DropdownMenuItem(
-                        value: e.key,
-                        child: Text(
-                          e.value,
-                          key: ValueKey('primary-option-${e.key}'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: !canEdit
-                      ? null
-                      : (id) {
-                          if (id != null && id != primary) {
-                            unawaited(_select(id, checked));
-                          }
-                        },
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(height: 24),
-            Text('备用来源', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(
-              checked.isEmpty && unchecked.isEmpty
+            SettingsSectionHeading(
+              title: '备用来源',
+              description: checked.isEmpty && unchecked.isEmpty
                   ? '暂无其他可选音源。'
                   : '勾选后从上到下尝试，拖动手柄可调整顺序。',
-              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
         ],
@@ -374,67 +427,73 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (settings.isReady)
-            for (final id in unchecked) choice(id, false),
+            for (final id in unchecked)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: SettingsCard(children: [choice(id, false)]),
+              ),
           if (settings.isSaving) const LinearProgressIndicator(),
           if (settings.error case final error?) ...[
-            Text(error),
+            SettingsDescription(error, isError: true),
             if (!settings.isReady)
               TextButton(
                 onPressed: () => unawaited(settings.initialize()),
                 child: const Text('重试'),
               ),
           ],
-          if (manager != null) ..._scriptOptions(manager),
+          if (manager != null) ...[
+            const SizedBox(height: 16),
+            _scriptOptions(manager),
+          ],
         ],
       ),
       children: [
         if (settings.isReady)
           for (final (i, id) in checked.indexed)
-            Row(
+            Padding(
               key: ValueKey('backup-row-$id'),
-              children: [
-                Expanded(child: choice(id, true)),
-                if (checked.length > 1)
-                  ReorderableDragStartListener(
-                    key: ValueKey('drag-$id'),
-                    index: i,
-                    enabled: canEdit,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.grab,
-                      child: Tooltip(
-                        message: '拖动排序',
-                        child: SizedBox.square(
-                          dimension: 48,
-                          child: Icon(
-                            Icons.drag_handle,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
+              padding: const EdgeInsets.only(bottom: 4),
+              child: SettingsCard(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: choice(id, true)),
+                      if (checked.length > 1)
+                        ReorderableDragStartListener(
+                          key: ValueKey('drag-$id'),
+                          index: i,
+                          enabled: canEdit,
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.grab,
+                            child: Tooltip(
+                              message: '拖动排序',
+                              child: SizedBox.square(
+                                dimension: 48,
+                                child: Icon(
+                                  Icons.drag_handle,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
+                    ],
                   ),
-              ],
+                ],
+              ),
             ),
       ],
     );
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('音源管理')),
-    body: SafeArea(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: AnimatedBuilder(
-            animation: Listenable.merge([widget.settings, widget.managed]),
-            builder: (context, _) => _sourceList(context),
-          ),
-        ),
-      ),
+  Widget build(BuildContext context) => SettingsScaffold(
+    title: '音源管理',
+    child: AnimatedBuilder(
+      animation: Listenable.merge([widget.settings, widget.managed]),
+      builder: (context, _) => _sourceList(context),
     ),
   );
 }

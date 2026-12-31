@@ -437,4 +437,55 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  for (final brightness in Brightness.values) {
+    for (final (size, platform, scale) in [
+      (const Size(320, 720), TargetPlatform.android, 1.8),
+      (const Size(1280, 800), TargetPlatform.windows, 1.2),
+    ]) {
+      testWidgets(
+        'lyric style controls work on ${platform.name} in ${brightness.name} theme',
+        (t) async {
+          t.view.physicalSize = size;
+          t.view.devicePixelRatio = 1;
+          addTearDown(t.view.reset);
+          await c.initialize();
+          await t.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(brightness: brightness, platform: platform),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: DesktopLyricSettingsPage(controller: c),
+            ),
+          );
+          final direction = find.text('竖排');
+          await t.scrollUntilVisible(direction, 180);
+          await t.pumpAndSettle();
+          await t.tap(direction);
+          await t.pumpAndSettle();
+          expect(store.saved.vertical, isTrue);
+          final initialSize = store.saved.fontSize;
+          final fontSize = find.byType(Slider).first;
+          await t.scrollUntilVisible(fontSize, 180);
+          await t.pumpAndSettle();
+          await t.drag(fontSize, const Offset(40, 0));
+          await t.pumpAndSettle();
+          expect(store.saved.fontSize, isNot(initialSize));
+          final initialOpacity = store.saved.opacity;
+          final opacity = find.byType(Slider).last;
+          await t.scrollUntilVisible(opacity, 180);
+          await t.pumpAndSettle();
+          await t.drag(opacity, const Offset(-40, 0));
+          await t.pumpAndSettle();
+          expect(store.saved.opacity, isNot(initialOpacity));
+          expect(host.permissions, isEmpty);
+          expect(t.takeException(), isNull);
+          await t.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
 }

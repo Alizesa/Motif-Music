@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:motif/features/settings/playback_settings_page.dart';
 import 'package:motif/library/data/library_database.dart';
 import 'package:motif/online/application/preload_disk_cache.dart';
+import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'package:motif/settings/playback_quality_repository.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
@@ -46,14 +47,24 @@ void main() {
   Future<void> open(
     WidgetTester tester, {
     double scale = 1,
+    Brightness brightness = Brightness.light,
+    TargetPlatform platform = TargetPlatform.android,
     OnlinePlaybackSettingsController? online,
     PreloadDiskCache? cache,
     Future<void> Function()? clear,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
-        builder: (_, child) => MediaQuery(
-          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xFF91C8B0),
+            brightness: brightness,
+          ),
+          platform: platform,
+        ),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
         home: PlaybackSettingsPage(
@@ -79,6 +90,7 @@ void main() {
     await open(tester, online: settings);
     final option = find.widgetWithText(SwitchListTile, '记忆歌曲播放位置');
     await tester.scrollUntilVisible(option, 160);
+    await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(option).value, isTrue);
     await tester.tap(option);
     await tester.pumpAndSettle();
@@ -98,6 +110,7 @@ void main() {
       await open(tester, online: first);
       final toggle = find.byKey(const ValueKey('preload-next-track'));
       await tester.scrollUntilVisible(toggle, 180);
+      await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       store.saveError = StateError('fixture failure');
       await tester.tap(toggle);
@@ -110,6 +123,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await open(tester, online: reopened);
       await tester.scrollUntilVisible(toggle, 180);
+      await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       expect(tester.takeException(), isNull);
     },
@@ -149,6 +163,7 @@ void main() {
       expect(settings.value.preloadCacheMiB, 32);
       final clearButton = find.byKey(const ValueKey('clear-preload-cache'));
       await tester.scrollUntilVisible(clearButton, 150);
+      await tester.pumpAndSettle();
       await tester.tap(clearButton);
       await tester.pumpAndSettle();
       expect(clears, 1);
@@ -160,7 +175,7 @@ void main() {
   );
 
   testWidgets(
-    'full size rows select via subtitle and persist after reopening',
+    'compact rows keep full touch targets and persist subtitle selections',
     (tester) async {
       await open(tester);
       expect(tile(tester, 'followOnline').selected, isTrue);
@@ -168,7 +183,7 @@ void main() {
         tester
             .getSize(find.byKey(const ValueKey('quality-highestLocal')))
             .height,
-        greaterThanOrEqualTo(80),
+        greaterThanOrEqualTo(48),
       );
       await tester.tap(find.text('优先选择能够确认音质最高的本地版本。'));
       await tester.pumpAndSettle();
@@ -234,4 +249,76 @@ void main() {
       expect(tile(tester, 'highestLocal').selected, isTrue);
     },
   );
+
+  for (final brightness in Brightness.values) {
+    for (final (size, platform, scale) in [
+      (const Size(320, 720), TargetPlatform.android, 1.8),
+      (const Size(1280, 800), TargetPlatform.windows, 1.2),
+    ]) {
+      testWidgets(
+        'playback controls work on ${platform.name} in ${brightness.name} theme',
+        (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          final store = MemoryPlaybackPreferencesStore();
+          final settings = OnlinePlaybackSettingsController(store);
+          final cache = PreloadDiskCache(
+            () async => throw StateError('No disk during this UI test'),
+          );
+          addTearDown(settings.dispose);
+          addTearDown(cache.close);
+          await open(
+            tester,
+            online: settings,
+            cache: cache,
+            brightness: brightness,
+            platform: platform,
+            scale: scale,
+            clear: () async {},
+          );
+          final quality = OnlineQuality.values.last;
+          final online = find.byKey(ValueKey('online-quality-${quality.name}'));
+          await tester.scrollUntilVisible(online, 180);
+          await tester.pumpAndSettle();
+          await tester.tap(online);
+          await tester.pumpAndSettle();
+          expect(store.value.quality, quality);
+          final local = find.byKey(const ValueKey('quality-highestLocal'));
+          await tester.scrollUntilVisible(local, 180);
+          await tester.pumpAndSettle();
+          await tester.tap(local);
+          await tester.pumpAndSettle();
+          expect(await repository.loadMode(), PlaybackQualityMode.highestLocal);
+          final remember = find.byKey(
+            const ValueKey('remember-playback-position'),
+          );
+          await tester.scrollUntilVisible(remember, 180);
+          await tester.pumpAndSettle();
+          await tester.tap(remember);
+          await tester.pumpAndSettle();
+          expect(store.value.rememberPosition, isFalse);
+          final preload = find.byKey(const ValueKey('preload-next-track'));
+          await tester.scrollUntilVisible(preload, 180);
+          await tester.pumpAndSettle();
+          await tester.tap(preload);
+          await tester.pumpAndSettle();
+          expect(store.value.preloadNext, isFalse);
+          final capacity = find.byKey(const ValueKey('preload-cache-capacity'));
+          await tester.scrollUntilVisible(capacity, 180);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<DropdownButton<int>>(capacity).onChanged,
+            isNull,
+          );
+          final clear = find.byKey(const ValueKey('clear-preload-cache'));
+          await tester.scrollUntilVisible(clear, 180);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(clear).right, lessThanOrEqualTo(size.width));
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
+  }
 }

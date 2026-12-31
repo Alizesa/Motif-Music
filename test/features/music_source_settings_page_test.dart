@@ -142,108 +142,132 @@ void main() {
     },
   );
 
-  testWidgets(
-    'an imported source is selectable immediately without a domain form',
-    (tester) async {
-      final root = (await tester.runAsync(
-        () => Directory.systemTemp.createTemp('motif-source-ui-'),
-      ))!;
-      final store = MemoryPlaybackPreferencesStore();
-      final settings = OnlinePlaybackSettingsController(store);
-      final sources = MusicSourceRegistry(qq: FakePlaybackSource('qq'));
-      final managed = LxSourceManager(
-        store: LxSourceStore(() async => root),
-        registry: sources,
-        run:
-            (
-              _, {
-              required info,
-              event,
-              required onRequest,
-              required cancellation,
-            }) async => {
-              'capabilities': {
-                'sources': {
-                  'kg': {
-                    'type': 'music',
-                    'actions': ['musicUrl'],
-                    'qualitys': ['flac'],
-                  },
-                  'tx': {
-                    'type': 'music',
-                    'actions': ['musicUrl'],
-                    'qualitys': ['128k'],
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'imported source controls fit a narrow ${brightness.name} page with large text',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final root = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('motif-source-ui-'),
+        ))!;
+        final store = MemoryPlaybackPreferencesStore();
+        final settings = OnlinePlaybackSettingsController(store);
+        final sources = MusicSourceRegistry(qq: FakePlaybackSource('qq'));
+        final managed = LxSourceManager(
+          store: LxSourceStore(() async => root),
+          registry: sources,
+          run:
+              (
+                _, {
+                required info,
+                event,
+                required onRequest,
+                required cancellation,
+              }) async => {
+                'capabilities': {
+                  'sources': {
+                    'kg': {
+                      'type': 'music',
+                      'actions': ['musicUrl'],
+                      'qualitys': ['flac'],
+                    },
+                    'tx': {
+                      'type': 'music',
+                      'actions': ['musicUrl'],
+                      'qualitys': ['128k'],
+                    },
                   },
                 },
               },
-            },
-      );
-      try {
-        expect(
-          await tester.runAsync(
-            () => managed.import(utf8.encode('/*! @name Ready source */')),
-          ),
-          isTrue,
         );
-        expect(managed.sources.single.enabled, isTrue);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: MusicSourceSettingsPage(
-              sources: sources,
-              settings: settings,
-              managed: managed,
+        try {
+          expect(
+            await tester.runAsync(
+              () => managed.import(
+                utf8.encode(
+                  '/*\n * @name 测试用的较长音源名称与多平台支持\n * @version 2026.12.31\n */',
+                ),
+              ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.textContaining('最大 8 MiB'), findsOneWidget);
-        final id = managed.sources.single.id;
-        await _choosePrimary(tester, id);
-        await tester.pumpAndSettle();
-        expect(store.value.preferredSourceId, id);
-        expect(find.byType(AlertDialog), findsNothing);
-        expect(find.byType(TextField), findsNothing);
-        expect(find.text('域名授权'), findsNothing);
-        final channel = find.byKey(ValueKey('platform-$id'));
-        expect(channel, findsNothing);
-        await tester.tap(find.byKey(const PageStorageKey('manage-scripts')));
-        await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(
-          channel,
-          200,
-          scrollable: find.byType(Scrollable).first,
-        );
-        final select = tester.widget<DropdownButton<String>>(channel);
-        expect(select.items!.map((item) => item.value), ['auto', 'tx', 'kg']);
-        // The menu callback commits a real file: invoke it on the real async
-        // clock, not from a route animation waiting for the next fake frame.
-        await tester.runAsync(() async {
-          final saved = Completer<void>();
-          void onChanged() {
-            if (!managed.busy && !saved.isCompleted) saved.complete();
-          }
+            isTrue,
+          );
+          expect(managed.sources.single.enabled, isTrue);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(
+                brightness: brightness,
+                platform: TargetPlatform.android,
+              ),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(1.8)),
+                child: child!,
+              ),
+              home: MusicSourceSettingsPage(
+                sources: sources,
+                settings: settings,
+                managed: managed,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('最大 8 MiB'), findsOneWidget);
+          final id = managed.sources.single.id;
+          await _choosePrimary(tester, id);
+          await tester.pumpAndSettle();
+          expect(store.value.preferredSourceId, id);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(find.byType(TextField), findsNothing);
+          expect(find.text('域名授权'), findsNothing);
+          final channel = find.byKey(ValueKey('platform-$id'));
+          expect(channel, findsNothing);
+          final management = find.byKey(const PageStorageKey('manage-scripts'));
+          await tester.scrollUntilVisible(management, 180);
+          await tester.pumpAndSettle();
+          await tester.tap(management);
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            channel,
+            200,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.pumpAndSettle();
+          final select = tester.widget<DropdownButton<String>>(channel);
+          expect(select.items!.map((item) => item.value), ['auto', 'tx', 'kg']);
+          // The menu callback commits a real file: invoke it on the real async
+          // clock, not from a route animation waiting for the next fake frame.
+          await tester.runAsync(() async {
+            final saved = Completer<void>();
+            void onChanged() {
+              if (!managed.busy && !saved.isCompleted) saved.complete();
+            }
 
-          managed.addListener(onChanged);
-          try {
-            select.onChanged!('kg');
-            await saved.future.timeout(const Duration(seconds: 4));
-          } finally {
-            managed.removeListener(onChanged);
-          }
-        });
-        await tester.pumpAndSettle();
-        expect(tester.widget<DropdownButton<String>>(channel).value, 'kg');
-        expect(managed.sources.single.platform?.name, 'kg');
-        expect(store.value.preferredSourceId, id);
-      } finally {
-        await tester.pumpWidget(const SizedBox.shrink());
-        managed.dispose();
-        settings.dispose();
-        sources.close();
-        await tester.runAsync(() => root.delete(recursive: true));
-      }
-    },
-  );
+            managed.addListener(onChanged);
+            try {
+              select.onChanged!('kg');
+              await saved.future.timeout(const Duration(seconds: 4));
+            } finally {
+              managed.removeListener(onChanged);
+            }
+          });
+          await tester.pumpAndSettle();
+          expect(tester.widget<DropdownButton<String>>(channel).value, 'kg');
+          expect(managed.sources.single.platform?.name, 'kg');
+          expect(store.value.preferredSourceId, id);
+          expect(tester.getRect(channel).right, lessThanOrEqualTo(320));
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          managed.dispose();
+          settings.dispose();
+          sources.close();
+          await tester.runAsync(() => root.delete(recursive: true));
+        }
+      },
+    );
+  }
 
   testWidgets('registered sources can be selected as primary and fallback', (
     tester,

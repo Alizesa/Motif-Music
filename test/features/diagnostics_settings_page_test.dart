@@ -7,6 +7,57 @@ import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 
 void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'report actions wrap on a narrow ${brightness.name} page with large text',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final recorder = DiagnosticRecorder();
+        addTearDown(recorder.dispose);
+        var exports = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(1.8)),
+              child: child!,
+            ),
+            home: DiagnosticsSettingsPage(
+              recorder: recorder,
+              snapshot: () => {},
+              save: (_) async {
+                exports++;
+                return true;
+              },
+            ),
+          ),
+        );
+        await tester.tap(find.byType(SwitchListTile));
+        await tester.pumpAndSettle();
+        expect(recorder.enabled, isTrue);
+        final export = find.widgetWithText(FilledButton, '导出诊断报告');
+        await tester.scrollUntilVisible(export, 180);
+        await tester.pumpAndSettle();
+        await tester.tap(export);
+        await tester.pumpAndSettle();
+        expect(exports, 1);
+        final clear = find.widgetWithText(TextButton, '清空本次记录');
+        await tester.scrollUntilVisible(clear, 180);
+        await tester.pumpAndSettle();
+        await tester.tap(clear);
+        await tester.pumpAndSettle();
+        expect(find.text('已清空本次记录。'), findsOneWidget);
+        expect(recorder.enabled, isTrue);
+        expect(tester.getRect(clear).right, lessThanOrEqualTo(320));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets(
     'clear and manual snapshot export work even if recording was never enabled',
     (t) async {
