@@ -401,6 +401,56 @@ void main() {
     },
   );
 
+  testPage(
+    'popping the player after failed preload suppresses verification during the transition',
+    (t) async {
+      // The page under the player has no interest in the favorites read.
+      http.reply = (r) async => accountModuleResponse(r, {'songlist': []});
+      await open(t, playlist: playlist);
+      await playback.playQueue(songs);
+      http.reply = (_) async => accountResponse({}, status: 502);
+      api.likes.startPreloading();
+      await t.pump();
+      expect(api.likes.error, isNotNull);
+
+      var prompts = 0;
+      api.verify = (_) async {
+        prompts++;
+        return null;
+      };
+      final pending = Completer<QqAccountResponse>();
+      http.reply = (_) => pending.future;
+      await showPlayer(t, aboveList: true, settle: false);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(http.requests, hasLength(3));
+      final retry = http.requests.last;
+      expect(retry.cancellation!.cancelled, isFalse);
+
+      await t.binding.handlePopRoute();
+      await t.pump();
+      expect(find.byType(CatalogPlayerPage), findsOneWidget);
+      pending.complete(
+        accountModuleResponse(retry, {
+          'feedbackURL': 'https://ssl.captcha.qq.com/verify',
+        }, code: 2001),
+      );
+      await t.pump();
+      expect(prompts, 0);
+      expect(retry.cancellation!.cancelled, isTrue);
+      expect(api.likes.loading, isFalse);
+
+      // A track change can replace the button before the route is disposed.
+      await playback.next();
+      await t.pumpAndSettle();
+      expect(http.requests, hasLength(3));
+      http.reply = (r) async => accountModuleResponse(r, {'songlist': []});
+      await showPlayer(t, aboveList: true);
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(http.requests, hasLength(4));
+    },
+  );
+
   testPage('a tap during background refresh wins over its late response', (
     t,
   ) async {

@@ -112,9 +112,9 @@ class PlayerFavoriteButton extends StatelessWidget {
     if (song == null) return button('仅支持收藏 QQ 音乐歌曲', null);
     if (account == null) return button('添加到我喜欢', () => _login(context));
     final likes = account.likes;
-    return StreamBuilder<void>(
-      stream: likes.changes,
-      builder: (context, _) {
+    return _FavoriteStatusBuilder(
+      likes: likes,
+      builder: (context) {
         final session = account.sessions.snapshot;
         if (account.sessions.status == QqSessionStatus.loading) {
           return button('正在读取账号', null, busy: true);
@@ -142,4 +142,43 @@ class PlayerFavoriteButton extends StatelessWidget {
       },
     );
   }
+}
+
+// A cold subscription can start an interactive retry. Release it as soon as
+// the player pops so a late response cannot open verification on the way out.
+class _FavoriteStatusBuilder extends StatefulWidget {
+  _FavoriteStatusBuilder({required this.likes, required this.builder})
+    : super(key: ObjectKey(likes));
+
+  final QqLikedSongs likes;
+  final WidgetBuilder builder;
+
+  @override
+  State<_FavoriteStatusBuilder> createState() => _FavoriteStatusBuilderState();
+}
+
+class _FavoriteStatusBuilderState extends State<_FavoriteStatusBuilder> {
+  StreamSubscription<void>? _subscription;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A track change can rebuild the button during the reverse transition.
+    if (ModalRoute.of(context)?.isActive == false) return;
+    _subscription ??= widget.likes.changes.listen((_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_subscription?.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    onPopInvokedWithResult: (didPop, _) {
+      if (didPop) unawaited(_subscription?.cancel());
+    },
+    child: widget.builder(context),
+  );
 }
