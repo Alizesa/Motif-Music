@@ -26,7 +26,8 @@ import 'lx_backend_selection.dart';
 import 'lx_source_store.dart';
 import 'lx_source_remote.dart';
 import 'lx_source_identity.dart';
-import 'lx_script_file.dart' show LxScriptFileError, lxScriptLimit;
+import 'lx_github_release.dart';
+import 'lx_script_file.dart' show LxScriptFileError;
 import 'lx_music_platform.dart';
 import 'lx_platform_catalog.dart';
 
@@ -50,6 +51,7 @@ final class LxSourceManager extends ChangeNotifier {
     LxRun? run,
     LxFetch? fetch,
     LxSourceFetch? sourceFetch,
+    this.automaticUpdates = true,
     this._open,
     this._download,
     this._mediaOpen,
@@ -57,14 +59,21 @@ final class LxSourceManager extends ChangeNotifier {
     LxPlatformCatalog? catalog,
   }) : _catalog = catalog ?? LxPlatformCatalog(),
        _run = run ?? const LxNativeWorker().run,
-       _sourceFetch = sourceFetch ?? const LxSourceHttpClient().fetch,
+       _releases = LxGitHubReleaseClient(
+         sourceFetch ?? const LxSourceHttpClient().fetch,
+       ),
        _fetch = fetch ?? const LxScriptHttpTransport().api;
 
   final LxSourceStore store;
   final MusicSourceRegistry registry;
   final LxRun _run;
   final LxFetch _fetch;
-  final LxSourceFetch _sourceFetch;
+  final LxGitHubReleaseClient _releases;
+  final bool automaticUpdates;
+  Timer? _autoUpdateTimer;
+  bool _checkingUpdates = false;
+  final _updateMessages = <String, String>{};
+  String? updateMessage(String id) => _updateMessages[id];
   final LxOpen? _open;
   final LxDownload? _download;
   final LxMediaOpen? _mediaOpen;
@@ -156,19 +165,22 @@ final class LxSourceManager extends ChangeNotifier {
   Future<bool> importUrl(String value, {String? replaceId}) =>
       _change(() async {
         final uri = parseLxSourceUri(value);
-        final bytes = await _sourceFetch(
-          uri,
-          cancellation: _closing,
-          maximum: lxScriptLimit,
-        );
+        final remote = await _releases.download(uri, _closing);
         _closing.check();
-        await _import(bytes, replaceId: replaceId, origin: uri);
+        await _import(
+          remote.bytes,
+          replaceId: replaceId,
+          origin: remote.origin,
+          github: remote.github,
+        );
       });
 
   Future<void> _import(
     Uint8List bytes, {
     String? replaceId,
     Uri? origin,
+    LxGitHubSource? github,
+    bool updating = false,
   }) async {
     final document = await LxScriptDocument.verify(bytes);
     _closing.check();
@@ -183,7 +195,35 @@ final class LxSourceManager extends ChangeNotifier {
       throw const _SourceChangeError('匹配到多个同源音源，请在详情中选择要替换的音源。');
     }
     final previous = matches.firstOrNull;
+    if (updating && previous != null) {
+      if (!matchesLxSource(previous, document, origin: previous.origin)) {
+        throw const _SourceChangeError('新版脚本的音源标识不匹配，已保留旧版。');
+      }
+      final order = compareLxVersions(
+        document.info['version']!,
+        previous.info['version']!,
+      );
+      if (order != null && order < 0) {
+        throw const _SourceChangeError('下载的脚本版本较旧，已保留旧版。');
+      }
+    }
     if (_sources.any((item) => item.digest == document.digest)) {
+      if (previous?.digest == document.digest &&
+          origin != null &&
+          (previous!.origin != origin ||
+              github != null && previous.github?.assetId != github.assetId)) {
+        await _save(
+          _replace(previous.withRemote(origin: origin, github: github)),
+        );
+        _notice = updating
+            ? '已同步 Release ${github?.tag ?? ''}，脚本内容未变化。'
+            : '脚本已存在，已关联下载地址。';
+        return;
+      }
+      if (updating && previous?.digest == document.digest) {
+        _notice = '已是最新版本。';
+        return;
+      }
       throw const _SourceChangeError('已导入相同内容的脚本。');
     }
     if (previous == null && _sources.length >= lxSourceCountLimit) {
@@ -202,6 +242,10 @@ final class LxSourceManager extends ChangeNotifier {
       capabilities,
       previous: previous,
       origin: origin,
+      github: github,
+      preserveRemote:
+          previous == null ||
+          matchesLxSource(previous, document, origin: origin),
     );
     await store.import(document);
     try {
@@ -268,7 +312,97 @@ final class LxSourceManager extends ChangeNotifier {
       revoke: current,
     );
     await _discard(current.digest);
+    _updateMessages.remove(id);
   });
+
+  Future<bool> setAutoUpdate(String id, bool enabled) => _change(() async {
+    final current = _byId(id);
+    await _save(_replace(current.withRemote(autoUpdate: enabled)));
+  });
+
+  Future<bool> checkForUpdates({String? id, bool automatic = false}) async {
+    if (_busy || _closing.cancelled) return false;
+    _autoUpdateTimer?.cancel();
+    _autoUpdateTimer = null;
+    _checkingUpdates = true;
+    var succeeded = true;
+    try {
+      final completed = await _change(() async {
+        final targets = _sources
+            .where(
+              (source) =>
+                  source.releaseSource != null &&
+                  (id == null || source.id == id) &&
+                  (!automatic || source.autoUpdate && source.enabled),
+            )
+            .toList();
+        for (final source in targets) {
+          _updateMessages[source.id] = '正在检查更新…';
+          _notify();
+          try {
+            final remote = await _releases.update(
+              source.releaseSource!,
+              _closing,
+            );
+            _closing.check();
+            if (remote == null) {
+              _updateMessages[source.id] = '已是最新版本。';
+              continue;
+            }
+            await _import(
+              remote.bytes,
+              replaceId: source.id,
+              origin: remote.origin,
+              github: remote.github,
+              updating: true,
+            );
+            _updateMessages[source.id] = _notice ?? '更新完成。';
+          } catch (error) {
+            _closing.check();
+            succeeded = false;
+            final detail = error is LxSourceRemoteError
+                ? error.message
+                : error is _SourceChangeError
+                ? error.message
+                : error is LxScriptFileError
+                ? error.message
+                : error is FormatException
+                ? '脚本格式有误。'
+                : '请稍后重试。';
+            _updateMessages[source.id] = '更新失败，保留旧版。$detail';
+          }
+          _notify();
+        }
+        if (!succeeded && !automatic) _error = '部分音源更新失败，旧版已保留，可在详情中重试。';
+        if (succeeded) _notice ??= '已是最新版本。';
+      });
+      return completed && succeeded;
+    } finally {
+      _checkingUpdates = false;
+      _scheduleUpdates(const Duration(hours: 12));
+    }
+  }
+
+  void _scheduleUpdates([Duration delay = const Duration(seconds: 3)]) {
+    if (!automaticUpdates ||
+        _closing.cancelled ||
+        !_sources.any(
+          (s) => s.releaseSource != null && s.autoUpdate && s.enabled,
+        )) {
+      _autoUpdateTimer?.cancel();
+      _autoUpdateTimer = null;
+      return;
+    }
+    if (_checkingUpdates) return;
+    _autoUpdateTimer ??= Timer(delay, () {
+      _autoUpdateTimer = null;
+      if (_busy) {
+        _scheduleUpdates(const Duration(seconds: 30));
+      } else {
+        unawaited(checkForUpdates(automatic: true));
+      }
+    });
+  }
 
   Future<void> _discard(String digest) async {
     try {
@@ -356,7 +490,13 @@ final class LxSourceManager extends ChangeNotifier {
 
   void _apply(List<LxStoredSource> next) {
     for (final source in _sources) {
-      if (!next.any((item) => identical(item, source))) {
+      if (!next.any(
+        (item) =>
+            identical(item, source) ||
+            item.id == source.id &&
+                item.version == source.version &&
+                item.digest == source.digest,
+      )) {
         registry.revokeManaged(source.id);
       }
     }
@@ -364,6 +504,7 @@ final class LxSourceManager extends ChangeNotifier {
     for (final source in next) {
       if (source.enabled && !registry.contains(source.id)) _register(source);
     }
+    _scheduleUpdates();
   }
 
   void _register(LxStoredSource source) => registry.registerManaged(
@@ -391,6 +532,7 @@ final class LxSourceManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    _autoUpdateTimer?.cancel();
     _closing.cancel();
     for (final source in _sources) {
       registry.revokeManaged(source.id);

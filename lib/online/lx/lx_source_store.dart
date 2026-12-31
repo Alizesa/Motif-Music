@@ -10,6 +10,7 @@ import '../domain/playback_source.dart';
 import 'lx_script_file.dart';
 import 'lx_music_platform.dart';
 import 'lx_source_remote.dart';
+import 'lx_github_release.dart';
 import 'lx_url_cache.dart';
 
 export 'lx_script_file.dart' show readLxScript;
@@ -94,6 +95,8 @@ final class LxStoredSource {
     this.needsProbe = false,
     this.platform,
     this.origin,
+    this.github,
+    this.autoUpdate = true,
   });
 
   factory LxStoredSource.newScript(
@@ -101,6 +104,8 @@ final class LxStoredSource {
     LxMusicCapabilities capabilities, {
     LxStoredSource? previous,
     Uri? origin,
+    LxGitHubSource? github,
+    bool preserveRemote = true,
   }) {
     final random = Random.secure();
     final id =
@@ -115,7 +120,9 @@ final class LxStoredSource {
       enabled: previous?.enabled ?? true,
       capabilities: capabilities,
       platform: previous?.platform,
-      origin: origin ?? previous?.origin,
+      origin: origin ?? (preserveRemote ? previous?.origin : null),
+      github: github ?? (preserveRemote ? previous?.github : null),
+      autoUpdate: previous?.autoUpdate ?? true,
     );
   }
 
@@ -128,6 +135,9 @@ final class LxStoredSource {
   final LxMusicCapabilities capabilities;
   final bool needsProbe;
   final Uri? origin;
+  final LxGitHubSource? github;
+  final bool autoUpdate;
+  LxGitHubSource? get releaseSource => github ?? LxGitHubSource.fromUri(origin);
 
   /// Null means automatic. An explicit pin must never widen to other channels.
   final LxPlatform? platform;
@@ -162,6 +172,28 @@ final class LxStoredSource {
     enabled: enabled,
     capabilities: capabilities,
     origin: origin,
+    github: github,
+    autoUpdate: autoUpdate,
+  );
+
+  /// Remote tracking and preferences do not change the playback generation.
+  LxStoredSource withRemote({
+    Uri? origin,
+    LxGitHubSource? github,
+    bool? autoUpdate,
+  }) => LxStoredSource(
+    id: id,
+    digest: digest,
+    info: info,
+    identity: identity,
+    version: version,
+    enabled: enabled,
+    capabilities: capabilities,
+    platform: platform,
+    needsProbe: needsProbe,
+    origin: origin ?? this.origin,
+    github: github ?? this.github,
+    autoUpdate: autoUpdate ?? this.autoUpdate,
   );
 
   Map<String, Object?> toJson() => {
@@ -170,6 +202,8 @@ final class LxStoredSource {
     'version': version,
     'enabled': enabled,
     if (origin != null) 'origin': origin.toString(),
+    if (github != null) 'github': github!.toJson(),
+    'autoUpdate': autoUpdate,
     if (platform != null) 'platform': platform!.name,
     if (needsProbe)
       'qualities': qualities.map((quality) => quality.lxValue).toList()
@@ -256,6 +290,10 @@ final class LxSourceStore {
             origin: entry['origin'] == null
                 ? null
                 : parseLxSourceUri(entry['origin'] as String),
+            github: entry['github'] == null
+                ? null
+                : LxGitHubSource.fromJson(entry['github']),
+            autoUpdate: entry['autoUpdate'] != false,
           ),
         );
       } catch (_) {

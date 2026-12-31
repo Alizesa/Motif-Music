@@ -163,6 +163,18 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                     icon: const Icon(Icons.link),
                     label: const Text('网络导入'),
                   ),
+                  if (manager.sources.any((s) => s.releaseSource != null))
+                    OutlinedButton.icon(
+                      onPressed: canEdit
+                          ? () async {
+                              if (await manager.checkForUpdates()) {
+                                _importNotice(manager);
+                              }
+                            }
+                          : null,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('检查更新'),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -272,11 +284,43 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                           ],
                         ),
                       ),
+                    if (source.releaseSource != null)
+                      SwitchListTile(
+                        title: const Text('自动更新'),
+                        subtitle: const Text('启动后检查 GitHub Releases'),
+                        value: source.autoUpdate,
+                        onChanged: canEdit
+                            ? (value) => unawaited(
+                                manager.setAutoUpdate(source.id, value),
+                              )
+                            : null,
+                      ),
+                    if (manager.updateMessage(source.id) case final message?)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: SettingsDescription(
+                          message,
+                          isError: message.startsWith('更新失败'),
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: Wrap(
                         spacing: 8,
                         children: [
+                          if (source.releaseSource != null)
+                            TextButton(
+                              onPressed: canEdit
+                                  ? () async {
+                                      if (await manager.checkForUpdates(
+                                        id: source.id,
+                                      )) {
+                                        _importNotice(manager);
+                                      }
+                                    }
+                                  : null,
+                              child: const Text('检查新版'),
+                            ),
                           TextButton(
                             onPressed: canEdit
                                 ? () => unawaited(_import(manager, source.id))

@@ -73,6 +73,9 @@ final class LxSourceHttpClient {
       request.followRedirects = false;
       request.headers.set(HttpHeaders.userAgentHeader, 'Motif-Music');
       request.headers.set(HttpHeaders.acceptHeader, accept ?? '*/*');
+      if (uri.host == 'api.github.com') {
+        request.headers.set('X-GitHub-Api-Version', '2022-11-28');
+      }
       final response = await request.close();
       if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         final location = response.headers.value(HttpHeaders.locationHeader);
