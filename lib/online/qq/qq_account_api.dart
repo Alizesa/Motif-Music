@@ -345,6 +345,7 @@ class QqAccountApi {
     String requestKey = 'req_0',
     _Comm comm = _Comm.playback,
     _ResponseShape shape = _ResponseShape.standard,
+    bool collectionPage = false,
     Duration ttl = const Duration(minutes: 5),
     bool refresh = false,
     QqSessionSnapshot? captured,
@@ -386,6 +387,9 @@ class QqAccountApi {
       return outcome;
     }
 
+    final runTransient = collectionPage
+        ? _coordinator.runCollectionPage
+        : _coordinator.runTransient;
     final first = cancellation == null
         ? await _coordinator.run<_RpcOutcome>(
             cacheKey,
@@ -394,10 +398,7 @@ class QqAccountApi {
             speculative: speculative,
             request: send,
           )
-        : await _coordinator.runTransient(
-            cancellation: cancellation,
-            request: send,
-          );
+        : await runTransient(cancellation: cancellation, request: send);
     observer?.check();
     cancellation?.check();
     _active(snapshot);
@@ -435,7 +436,7 @@ class QqAccountApi {
             ttl: Duration.zero,
             request: () => send(cookie: cookie),
           )
-        : await _coordinator.runTransient(
+        : await runTransient(
             cancellation: cancellation,
             request: () => send(cookie: cookie),
           );
@@ -799,6 +800,7 @@ class QqAccountApi {
   Future<List<QqTrack>> likedSongs({
     required QqSessionSnapshot session,
     required PcmCancellation cancellation,
+    bool background = false,
   }) async {
     session = await _prepareLikes(session, cancellation);
     final tracks = <String, QqTrack>{};
@@ -816,6 +818,9 @@ class QqAccountApi {
         comm: _Comm.playlist,
         session: session,
         cancellation: cancellation,
+        // An unattended refresh must not open a verification dialog or
+        // invalidate the login on a speculative response.
+        speculative: background ? cancellation : null,
       );
       cancellation.check();
       _active(session);
@@ -997,6 +1002,7 @@ class QqAccountApi {
     required _Comm comm,
     QqSessionSnapshot? session,
     PcmCancellation? cancellation,
+    PcmCancellation? speculative,
   }) async {
     final data = await _call(
       'playlist:$dissId:$dirId:$offset:$size',
@@ -1005,8 +1011,10 @@ class QqAccountApi {
       qqDissParameters(dissId, dirId, offset, size),
       requestKey: 'playlist',
       comm: comm,
+      collectionPage: dissId == 0 && dirId == 201,
       captured: session,
       cancellation: cancellation,
+      speculative: speculative,
     );
     return parseQqPlaylistPage(data, offset: offset, size: size);
   }

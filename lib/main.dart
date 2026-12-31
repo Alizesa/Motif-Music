@@ -128,6 +128,7 @@ class _MotifAppState extends State<MotifApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     unawaited(_library.initialize());
     unawaited(_sessions.initialize());
+    _accountApi.likes.startPreloading();
   }
 
   @override

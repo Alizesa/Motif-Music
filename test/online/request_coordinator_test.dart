@@ -133,6 +133,69 @@ void main() {
     },
   );
 
+  test(
+    'only one collection page may run alongside playback and prefetch',
+    () async {
+      final clock = TestClock();
+      final gate = clock.coordinator(maxPendingRequests: 1);
+      addTearDown(gate.close);
+      final page = Completer<int>();
+      final read = gate.runCollectionPage(
+        cancellation: PcmCancellation(),
+        request: () => page.future,
+      );
+      await expectLater(
+        gate.runCollectionPage<int>(
+          cancellation: PcmCancellation(),
+          request: () async => fail('concurrent page'),
+        ),
+        throwsA(kind(OnlineErrorKind.queueFull)),
+      );
+      expect(
+        await gate.run('play', ttl: Duration.zero, request: () async => 1),
+        1,
+      );
+      expect(
+        await gate.run(
+          'next',
+          ttl: Duration.zero,
+          speculative: PcmCancellation(),
+          request: () async => 2,
+        ),
+        2,
+      );
+      expect(clock.waits, [gate.minimumInterval]);
+      page.complete(3);
+      expect(await read, 3);
+    },
+  );
+
+  for (final collectionFirst in [true, false]) {
+    test(
+      'collection and playback share cooldowns, collectionFirst=$collectionFirst',
+      () async {
+        final gate = TestClock().coordinator();
+        addTearDown(gate.close);
+        var calls = 0;
+        Future<int> send() async {
+          calls++;
+          throw const OnlineException(OnlineErrorKind.rateLimited);
+        }
+
+        Future<int> read(bool collection) => collection
+            ? gate.runCollectionPage(
+                cancellation: PcmCancellation(),
+                request: send,
+              )
+            : gate.run('play', ttl: Duration.zero, request: send);
+        final limited = throwsA(kind(OnlineErrorKind.rateLimited));
+        await expectLater(read(collectionFirst), limited);
+        await expectLater(read(!collectionFirst), limited);
+        expect(calls, 1);
+      },
+    );
+  }
+
   test('different keys are serial and respect minimum spacing', () async {
     final clock = TestClock();
     final gate = clock.coordinator();

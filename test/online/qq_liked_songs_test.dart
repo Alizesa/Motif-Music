@@ -12,16 +12,19 @@ import 'online_fakes.dart';
 import 'qq_auth_fakes.dart';
 
 void main() {
+  late TestClock clock;
   late QqSessionManager sessions;
   late FakeQqAccountTransport http;
   late QqAccountApi api;
   setUp(() async {
+    clock = TestClock();
     sessions = await signedSession(MemoryQqVault());
     http = FakeQqAccountTransport();
     api = QqAccountApi(
       sessions: sessions,
       transport: http,
-      coordinator: TestClock().coordinator(),
+      coordinator: clock.coordinator(),
+      now: clock.now,
     );
   });
   tearDown(() async {
@@ -56,6 +59,100 @@ void main() {
     await api.likes.refresh();
     expect(api.likes.tracks, isEmpty);
   }
+
+  test('preloading once per login retains aliases through renewal but not re-login', () async {
+    await sessions.logout();
+    api.likes.startPreloading();
+    await Future<void>.delayed(Duration.zero);
+    expect(http.requests, isEmpty);
+
+    http.reply = (r) async => accountModuleResponse(r, {
+      'songlist': [songJson(mid: 'alias')..['id'] = song.songId],
+    });
+    await sessions.completeLogin(await sessions.beginLogin(), testCredential());
+    await Future<void>.delayed(Duration.zero);
+    expect(api.likes.isLiked(song), isTrue);
+    expect(http.requests, hasLength(1));
+    await sessions.renew(sessions.snapshot, testCredential(key: 'renewed'));
+    api.likes.refreshIfStale();
+    expect(api.likes.isLiked(song), isTrue);
+    expect(http.requests, hasLength(1));
+
+    final response = Completer<QqAccountResponse>();
+    http.reply = (_) => response.future;
+    await sessions.completeLogin(await sessions.beginLogin(), testCredential());
+    await Future<void>.delayed(Duration.zero);
+    expect(api.likes.tracks, isNull);
+    expect(api.likes.isLiked(song), isFalse);
+    expect(http.requests, hasLength(2));
+    response.complete(
+      accountModuleResponse(http.requests.last, {'songlist': []}),
+    );
+    await api.likes.refresh();
+    expect(api.likes.tracks, isEmpty);
+    expect(http.requests, hasLength(2));
+  });
+
+  test(
+    'a cold 1,000-song preload reads ten serial pages without fixed waits',
+    () async {
+      var active = 0, peak = 0;
+      http.reply = (r) async {
+        final offset = params(r)['song_begin'] as int;
+        active++;
+        if (active > peak) peak = active;
+        clock.advance(const Duration(milliseconds: 100));
+        await Future<void>.delayed(Duration.zero);
+        active--;
+        return accountModuleResponse(r, {
+          'total_song_num': 1000,
+          'songlist': [
+            for (var i = offset; i < offset + 100; i++)
+              songJson(mid: 's$i')..['id'] = 1000 + i,
+          ],
+        });
+      };
+      final start = clock.now();
+      api.likes.startPreloading();
+      await api.likes.refresh();
+      expect(api.likes.tracks, hasLength(1000));
+      expect(peak, 1);
+      expect(clock.now().difference(start), const Duration(seconds: 1));
+      expect(clock.waits, isEmpty);
+      expect(
+        api.likes.isLiked(
+          QqTrack(mid: 's999', title: '', artists: [], album: ''),
+        ),
+        isTrue,
+      );
+      expect(api.likes.isLiked(song), isFalse);
+      expect(http.requests, hasLength(10));
+    },
+  );
+
+  test(
+    'background reads leave challenges and login expiry to an explicit request',
+    () async {
+      var prompts = 0;
+      api.verify = (_) async {
+        prompts++;
+        return null;
+      };
+      http.reply = (r) async => accountModuleResponse(r, {
+        'feedbackURL': 'https://ssl.captcha.qq.com/verify',
+      }, code: 2001);
+      api.likes.startPreloading();
+      await api.likes.refresh();
+      expect(prompts, 0);
+      expect(api.likes.tracks, isNull);
+      http.reply = (r) async => accountModuleResponse(r, {}, code: 1000);
+      await api.likes.refresh(background: true);
+      expect(sessions.status, QqSessionStatus.signedIn);
+      await api.likes.refresh();
+      expect(sessions.status, QqSessionStatus.expired);
+      expect(http.requests, hasLength(3));
+    },
+  );
 
   test('mobile favorite writes send the exact directory and never reuse a cached add', () async {
     await loadEmpty();

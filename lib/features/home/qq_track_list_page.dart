@@ -85,13 +85,19 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           return;
         }
         final tracks = likes.tracks;
-        if (identical(_tracks, tracks)) return;
-        final error = likes.error;
+        final error = _likedError(likes.error);
+        if (identical(_tracks, tracks) && _error == error) return;
         setState(() {
           _tracks = tracks ?? const [];
-          _error = error == null ? null : _likedError(error);
+          _error = error;
         });
       });
+      if (likes.tracks case final cached?) {
+        _tracks = cached;
+        likes.refreshIfStale();
+        _error = _likedError(likes.error);
+        return;
+      }
     }
     unawaited(_load());
   }
@@ -105,9 +111,11 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     super.dispose();
   }
 
-  String _likedError(Object error) => switch (error) {
+  String? _likedError(Object? error) => switch (error) {
+    null => null,
     OnlineException(kind: OnlineErrorKind.authenticationRequired) =>
       '请先登录 QQ 音乐后查看「我喜欢」。',
+    _ when widget.api.likes.tracks != null => '「我喜欢」刷新失败，正在显示上次同步的结果。',
     OnlineException() => '「我喜欢」加载失败：$error',
     _ => '「我喜欢」加载失败，请稍后重试。',
   };
@@ -370,7 +378,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       slivers: [
         if (_loading && _tracks.isEmpty)
           const SliverToBoxAdapter(child: LinearProgressIndicator()),
-        if (_error case final error? when _tracks.isEmpty)
+        if (_error case final error? when liked || _tracks.isEmpty)
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(16),

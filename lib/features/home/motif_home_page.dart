@@ -105,6 +105,7 @@ class _MotifHomePageState extends State<MotifHomePage>
   late final OnlinePlaybackSettingsController _settings;
   late final PreloadDiskCache _preloadCache;
   late final OnlinePlaybackController _playback;
+  QqTrack? _lastTrack;
   static const _androidPlayback = MethodChannel('motif/playback');
   bool _playbackActive = false;
   ModalBottomSheetRoute<LocalPlaybackChoice>? _versionPicker;
@@ -193,6 +194,7 @@ class _MotifHomePageState extends State<MotifHomePage>
           !Platform.isAndroid ||
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     )..addListener(_showPlaybackError);
+    _playback.addListener(_syncFavorites);
     if (Platform.isAndroid) _playback.addListener(_syncAndroidPlayback);
     _desktopLyrics = DesktopLyricController(
       lyricDisplay: _lyricDisplay,
@@ -234,6 +236,15 @@ class _MotifHomePageState extends State<MotifHomePage>
   Future<AppExitResponse> didRequestAppExit() async {
     await Future.wait([_playback.flushSession(), _downloads.close()]);
     return AppExitResponse.exit;
+  }
+
+  void _syncFavorites() {
+    final track = _playback.currentTrack;
+    if (identical(_lastTrack, track)) return;
+    _lastTrack = track;
+    if (track != null) {
+      (widget.accountApi ?? widget.qqMusic.accountApi)?.likes.refreshIfStale();
+    }
   }
 
   void _syncAndroidPlayback() {
@@ -283,6 +294,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     unawaited(_sessionSubscription?.cancel() ?? Future.value());
     (widget.accountApi ?? widget.qqMusic.accountApi)?.verify = null;
     _playback.removeListener(_showPlaybackError);
+    _playback.removeListener(_syncFavorites);
     if (Platform.isAndroid) {
       _playback.removeListener(_syncAndroidPlayback);
       if (_playbackActive) {

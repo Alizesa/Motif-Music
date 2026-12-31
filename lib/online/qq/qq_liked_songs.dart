@@ -1,26 +1,33 @@
 part of 'qq_account_api.dart';
 
-/// The player and the account page observe one complete collection per login.
-/// Only reads belong to the visible routes. An accepted tap survives a pop.
+/// One complete collection per login, shared by the player and the list.
 class QqLikedSongs {
   QqLikedSongs._(this._api) : _session = _api.sessions.snapshot;
 
   final QqAccountApi _api;
   QqSessionSnapshot _session;
-  late final _changes = StreamController<void>.broadcast(onCancel: _cancelRead);
-  // Each new view checks freshness, even with another route still listening.
+  bool _keepWarm = false;
+  late final _changes = StreamController<void>.broadcast(
+    onCancel: () {
+      if (!_keepWarm) _cancelRead();
+    },
+  );
+  // A cold view can join the preload or retry a failed initial read. Opening
+  // the player with a complete snapshot never starts a network request.
   late final Stream<void> changes = Stream.multi((events) {
     final subscription = _changes.stream.listen(
       events.addSync,
       onDone: events.closeSync,
     );
     events.onCancel = subscription.cancel;
-    refreshIfStale();
+    if (tracks == null) refreshIfStale();
   }, isBroadcast: true);
   PcmCancellation? _read;
   Future<void>? _pending;
   PcmCancellation? _write;
   List<QqTrack>? _tracks;
+  final _byMid = <String, QqTrack>{};
+  final _byId = <int, QqTrack>{};
   DateTime? _updated;
   Object? _error;
 
@@ -33,12 +40,31 @@ class QqLikedSongs {
   static bool _matches(QqTrack a, QqTrack b) =>
       a.mid == b.mid || (a.songId ?? 0) > 0 && a.songId == b.songId;
 
-  bool isLiked(QqTrack track) =>
-      tracks?.any((item) => _matches(item, track)) ?? false;
+  void _publish(List<QqTrack>? tracks) {
+    _tracks = tracks;
+    _byMid.clear();
+    _byId.clear();
+    if (tracks == null) return;
+    for (final track in tracks) {
+      _byMid[track.mid] = track;
+      final id = track.songId;
+      if (id != null && id > 0) _byId.putIfAbsent(id, () => track);
+    }
+  }
 
-  /// Retry failed reads on the next entry or resume, never on every rebuild.
+  QqTrack? _match(QqTrack track) => _byMid[track.mid] ?? _byId[track.songId];
+
+  bool isLiked(QqTrack track) => tracks != null && _match(track) != null;
+
+  /// The app owns the preload across route changes, including future logins.
+  void startPreloading() {
+    _keepWarm = true;
+    refreshIfStale();
+  }
+
+  /// Check freshness on playback changes, resume and opening the collection.
   void refreshIfStale() {
-    if (!_changes.hasListener || _api._closed) return;
+    if (_api._closed || (!_keepWarm && !_changes.hasListener)) return;
     if (!_api.sessions.isReady) {
       unawaited(_api.sessions.initialize());
       return;
@@ -46,7 +72,7 @@ class QqLikedSongs {
     final last = _updated;
     if (last == null ||
         _api._now().difference(last) >= const Duration(minutes: 2)) {
-      unawaited(refresh());
+      unawaited(refresh(background: !_changes.hasListener || tracks != null));
     }
   }
 
@@ -64,14 +90,14 @@ class QqLikedSongs {
     _write?.cancel();
     _write = null;
     _session = sessions.snapshot;
-    _tracks = null;
+    _publish(null);
     _updated = null;
     _error = null;
     _changes.add(null);
-    if (_changes.hasListener) unawaited(refresh());
+    refreshIfStale();
   }
 
-  Future<void> refresh() {
+  Future<void> refresh({bool background = false}) {
     if (_api._closed || saving || _api.sessions.account == null) {
       return Future.value();
     }
@@ -79,23 +105,23 @@ class QqLikedSongs {
     final owner = _read = PcmCancellation();
     _error = null;
     _changes.add(null);
-    return _pending = _load(owner);
+    return _pending = _load(owner, background: background);
   }
 
-  Future<void> _load(PcmCancellation owner) async {
+  Future<void> _load(PcmCancellation owner, {required bool background}) async {
     final session = _api.sessions.snapshot;
     try {
       final result = await _api.likedSongs(
         session: session,
         cancellation: owner,
+        background: background,
       );
       if (owner.cancelled || !_api.sessions.isSameLogin(session)) return;
-      _tracks = result;
+      _publish(result);
       _updated = _api._now();
     } catch (error) {
       if (owner.cancelled || !_api.sessions.isSameLogin(session)) return;
-      _tracks = null;
-      _updated = null;
+      // Never replace a complete snapshot with a failed or partial read.
       _error = error;
     } finally {
       if (_read == owner) {
@@ -118,9 +144,11 @@ class QqLikedSongs {
       throw const OnlineException(OnlineErrorKind.sessionChanged);
     }
     final current = tracks;
-    if (current == null || loading || saving) return;
-    final match = current.where((item) => _matches(item, track)).firstOrNull;
+    if (current == null || saving) return;
+    final match = _match(track);
     if (liked == (match != null)) return;
+    // A refresh started before this tap must not overwrite a successful write.
+    _cancelRead();
     final owner = _write = PcmCancellation();
     _changes.add(null);
     try {
@@ -133,11 +161,13 @@ class QqLikedSongs {
       );
       owner.check();
       if (!_api.sessions.isSameLogin(session)) return;
-      _tracks = List.unmodifiable([
-        if (liked) saved,
-        for (final item in current)
-          if (!_matches(item, saved)) item,
-      ]);
+      _publish(
+        List.unmodifiable([
+          if (liked) saved,
+          for (final item in current)
+            if (!_matches(item, saved)) item,
+        ]),
+      );
     } finally {
       if (_write == owner) {
         _write = null;

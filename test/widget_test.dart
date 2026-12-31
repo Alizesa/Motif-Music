@@ -9,15 +9,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/library/application/library_controller.dart';
 import 'package:motif/library/data/library_database.dart';
 import 'package:motif/main.dart';
+import 'package:motif/online/qq/auth/qq_session_manager.dart';
+import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
 import 'package:motif/settings/theme_store.dart';
 
-import 'support/desktop_lyric_store.dart';
-import 'support/library_fixtures.dart';
+import 'online/online_fakes.dart';
 import 'online/playback_fakes.dart';
 import 'online/qq_auth_fakes.dart';
-
-import 'package:motif/online/qq/auth/qq_session_manager.dart';
+import 'support/desktop_lyric_store.dart';
+import 'support/library_fixtures.dart';
 
 class _MemoryThemeStore implements ThemeStore {
   ThemeMode mode = ThemeMode.dark;
@@ -53,6 +54,55 @@ void main() {
     libraryCreations = 0;
     themes = _MemoryThemeStore();
   });
+
+  testWidgets(
+    'restoring a signed-in app preloads likes before either route opens',
+    (t) async {
+      final vault = MemoryQqVault();
+      await (await signedSession(vault)).close();
+      final clock = TestClock();
+      final http = FakeQqAccountTransport();
+      var reads = 0;
+      http.reply = (r) async {
+        if (r.jsonBody == null) return accountResponse('', status: 403);
+        if (r.jsonBody!.containsKey('playlist')) {
+          reads++;
+          return accountModuleResponse(r, {
+            'songlist': [songJson()..['name'] = 'Preloaded song'],
+          });
+        }
+        return accountModuleResponse(r, {'songlist': [], 'v_shelf': []});
+      };
+      try {
+        await t.pumpWidget(
+          MotifApp(
+            libraryControllerFactory: () => library,
+            engineFactory: () => engine,
+            qqSessionFactory: () => QqSessionManager(vault: vault),
+            qqAccountApiFactory: (sessions, _) => QqAccountApi(
+              sessions: sessions,
+              transport: http,
+              now: clock.now,
+              coordinator: clock.coordinator(),
+            ),
+            onlinePreferencesStore: MemoryPlaybackPreferencesStore(),
+            desktopLyricStore: MemoryDesktopLyricStore(),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(reads, 1);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('my-liked-songs')));
+        await t.pumpAndSettle();
+        expect(find.text('Preloaded song'), findsOneWidget);
+        expect(reads, 1);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        await library.close();
+      }
+    },
+  );
 
   void testAppWidgets(
     String description,

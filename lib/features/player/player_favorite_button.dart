@@ -123,7 +123,7 @@ class PlayerFavoriteButton extends StatelessWidget {
           return button('添加到我喜欢', () => _login(context));
         }
         final liked = likes.isLiked(song);
-        if (likes.loading || likes.saving) {
+        if (likes.saving || (likes.loading && likes.tracks == null)) {
           return button('正在同步「我喜欢」', null, liked: liked, busy: true);
         }
         if (likes.tracks == null) {

@@ -70,7 +70,7 @@ class RequestCoordinator {
     if (speculative != null) {
       // Background work doesn't displace an existing user request or join a
       // transport with a different cancellation owner.
-      if (_pending.isNotEmpty) {
+      if (_pending.values.any((job) => job.lane != _Lane.collection)) {
         return Future.error(const OnlineException(OnlineErrorKind.queueFull));
       }
     } else {
@@ -98,26 +98,38 @@ class RequestCoordinator {
   }) => _runTransient(
     cancellation: cancellation,
     request: request,
-    optional: true,
+    lane: _Lane.optional,
+  );
+
+  /// One cursor-driven collection sync can progress alongside playback. Its
+  /// pages are strictly serial and share account cooldowns and invalidation,
+  /// without taking a paced playback slot for every 100 rows.
+  Future<T> runCollectionPage<T extends Object>({
+    required PcmCancellation cancellation,
+    required Future<T> Function() request,
+  }) => _runTransient(
+    cancellation: cancellation,
+    request: request,
+    lane: _Lane.collection,
   );
 
   Future<T> _runTransient<T extends Object>({
     required PcmCancellation cancellation,
     required Future<T> Function() request,
-    bool optional = false,
+    _Lane lane = _Lane.foreground,
   }) {
     if (_closed) {
       return Future.error(const OnlineException(OnlineErrorKind.closed));
     }
     if (cancellation.cancelled) return Future.error(const PcmCancelled());
     if (_isBlocked) return Future.error(_blockedError);
-    _preemptSpeculation();
+    if (lane != _Lane.collection) _preemptSpeculation();
     return _enqueue(
       Object(),
       Duration.zero,
       request,
       owner: cancellation,
-      optional: optional,
+      lane: lane,
     );
   }
 
@@ -127,11 +139,11 @@ class RequestCoordinator {
     Future<T> Function() request, {
     PcmCancellation? speculative,
     PcmCancellation? owner,
-    bool optional = false,
+    _Lane lane = _Lane.foreground,
   }) {
     if (_isBlocked) return Future.error(_blockedError);
-    if (_pending.values.where((job) => job.optional == optional).length >=
-        maxPendingRequests) {
+    final limit = lane == _Lane.collection ? 1 : maxPendingRequests;
+    if (_pending.values.where((job) => job.lane == lane).length >= limit) {
       return Future.error(const OnlineException(OnlineErrorKind.queueFull));
     }
     final job = _Request(
@@ -141,17 +153,21 @@ class RequestCoordinator {
       _generation,
       speculative,
       owner,
-      optional,
+      lane,
     );
     _pending[key] = job;
-    _queue.add(job);
     final detach = owner?.listen(() {
       _queue.remove(job);
       _pending.remove(job.key);
       if (!job.done.isCompleted) job.done.completeError(const PcmCancelled());
     });
     final result = job.done.future.then((value) => value as T);
-    if (!_draining) {
+    if (lane == _Lane.collection) {
+      scheduleMicrotask(() => unawaited(_run(job, null)));
+    } else {
+      _queue.add(job);
+    }
+    if (!_draining && _queue.isNotEmpty) {
       _draining = true;
       scheduleMicrotask(() => unawaited(_drain()));
     }
@@ -202,7 +218,8 @@ class RequestCoordinator {
       final scope = job.speculative ?? job.owner;
       scope?.check();
       if (_isBlocked) throw _blockedError;
-      if (_lastStarted != null) {
+      final paced = job.lane != _Lane.collection;
+      if (paced && _lastStarted != null) {
         final delay = _lastStarted!.add(minimumInterval).difference(_now());
         if (delay > Duration.zero) {
           final waiting = _wait(delay);
@@ -212,7 +229,7 @@ class RequestCoordinator {
       if (_closed || job.generation != _generation) return;
       if (_isBlocked) throw _blockedError;
       scope?.check();
-      _lastStarted = _now();
+      if (paced) _lastStarted = _now();
       final pending = job.request();
       started?.complete();
       final value = await (scope?.until(pending) ?? pending);
@@ -319,6 +336,8 @@ class RequestCoordinator {
   }
 }
 
+enum _Lane { foreground, optional, collection }
+
 class _Request {
   _Request(
     this.key,
@@ -327,14 +346,15 @@ class _Request {
     this.generation,
     this.speculative,
     this.owner,
-    this.optional,
+    this.lane,
   );
   final Object key;
   final Duration ttl;
   final Future<Object> Function() request;
   final int generation;
   final PcmCancellation? speculative, owner;
-  final bool optional;
+  final _Lane lane;
+  bool get optional => lane == _Lane.optional;
   final done = Completer<Object>();
 }
 

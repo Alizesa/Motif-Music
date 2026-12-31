@@ -160,6 +160,7 @@ void main() {
   Future<void> showPlayer(
     WidgetTester t, {
     bool aboveList = false,
+    bool settle = true,
     VoidCallback? login,
   }) async {
     final display = LyricDisplayController();
@@ -181,7 +182,7 @@ void main() {
     } else {
       await t.pumpWidget(MaterialApp(home: page));
     }
-    await t.pumpAndSettle();
+    if (settle) await t.pumpAndSettle();
   }
 
   for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
@@ -332,7 +333,69 @@ void main() {
   );
 
   testPage(
-    'reopening the player checks freshness while the likes list stays open',
+    'the app preload survives a skip and a closed player and feeds both routes',
+    (t) async {
+      final response = Completer<QqAccountResponse>();
+      http.reply = (_) => response.future;
+      api.likes.startPreloading();
+      await t.pump();
+      final request = http.requests.single;
+      await playback.playQueue(songs);
+      await showPlayer(t, settle: false);
+      await playback.next();
+      await t.pump();
+      expect(find.byTooltip('正在同步「我喜欢」'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+      expect(request.cancellation!.cancelled, isFalse);
+      response.complete(
+        accountModuleResponse(request, {
+          'songlist': [
+            songJson(mid: 'song43')..addAll({'id': 43, 'name': 'Warm'}),
+          ],
+        }),
+      );
+      await t.pump();
+      await open(t);
+      expect(find.text('Warm'), findsOneWidget);
+      await showPlayer(t, aboveList: true);
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      expect(http.requests, hasLength(1));
+    },
+  );
+
+  testPage('a tap during background refresh wins over its late response', (
+    t,
+  ) async {
+    await playback.playQueue(songs);
+    http.reply = (r) async => accountModuleResponse(r, {
+      'songlist': [songJson(mid: 'song42')],
+    });
+    await showPlayer(t);
+    final pending = Completer<QqAccountResponse>();
+    http.reply = (r) async => r.jsonBody!.containsKey('playlist')
+        ? pending.future
+        : accountModuleResponse(r, {'retCode': 0});
+    clock.advance(const Duration(minutes: 2));
+    api.likes.refreshIfStale();
+    await t.pump();
+    final stale = http.requests.last;
+    expect(find.byTooltip('取消喜欢'), findsOneWidget);
+    await t.tap(heart);
+    await t.pumpAndSettle();
+    expect(stale.cancellation!.cancelled, isTrue);
+    pending.complete(
+      accountModuleResponse(stale, {
+        'songlist': [songJson(mid: 'song42')],
+      }),
+    );
+    await t.pumpAndSettle();
+    expect(api.likes.tracks, isEmpty);
+    expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+    expect(http.requests, hasLength(3));
+  });
+
+  testPage(
+    'a warm player opens locally even when stale and stays usable during refresh',
     (t) async {
       await playback.playQueue(songs);
       http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
@@ -344,11 +407,21 @@ void main() {
       await t.pumpAndSettle();
 
       clock.advance(const Duration(minutes: 2));
-      http.reply = (r) async => accountModuleResponse(r, {
-        'songlist': [songJson(mid: 'song42')..['name'] = 'Added elsewhere'],
-      });
+      final refresh = Completer<QqAccountResponse>();
+      http.reply = (_) => refresh.future;
       await showPlayer(t, aboveList: true);
+      expect(http.requests, hasLength(1));
+      api.likes.refreshIfStale();
+      await t.pump();
       expect(http.requests.map(offset), [0, 0]);
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(t.widget<IconButton>(heart).onPressed, isNotNull);
+      refresh.complete(
+        accountModuleResponse(http.requests.last, {
+          'songlist': [songJson(mid: 'song42')..['name'] = 'Added elsewhere'],
+        }),
+      );
+      await t.pumpAndSettle();
       expect(find.byTooltip('取消喜欢'), findsOneWidget);
       await t.pageBack();
       await t.pumpAndSettle();
@@ -357,7 +430,7 @@ void main() {
   );
 
   testPage(
-    'a failed foreground refresh clears stale rows and retries on resume',
+    'a failed refresh keeps the complete collection and retries on resume',
     (t) async {
       http.reply = (r) async => accountModuleResponse(r, {
         'songlist': [songJson()..['name'] = 'Old favorite'],
@@ -369,9 +442,9 @@ void main() {
       http.reply = (r) async => accountModuleResponse(r, {}, code: -300);
       api.likes.refreshIfStale();
       await t.pumpAndSettle();
-      expect(api.likes.tracks, isNull);
-      expect(find.text('Old favorite'), findsNothing);
-      expect(find.textContaining('「我喜欢」加载失败'), findsOneWidget);
+      expect(api.likes.isLiked(songs.first), isTrue);
+      expect(find.text('Old favorite'), findsOneWidget);
+      expect(find.textContaining('正在显示上次同步的结果'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
       expect(http.requests, hasLength(2));
 
@@ -381,6 +454,7 @@ void main() {
       api.likes.refreshIfStale();
       await t.pumpAndSettle();
       expect(http.requests.map(offset), [0, 0, 0]);
+      expect(find.text('Old favorite'), findsNothing);
       expect(find.text('New favorite'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
     },
