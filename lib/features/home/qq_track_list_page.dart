@@ -55,9 +55,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     _session = sessions.snapshot;
     _subscription = sessions.changes.listen((_) {
       if (!mounted || sessions.isCurrent(_session)) return;
-      if ((widget.kind == QqTrackListKind.playlist ||
-              widget.kind == QqTrackListKind.liked) &&
-          sessions.isSameLogin(_session)) {
+      if (sessions.isSameLogin(_session)) {
         _session = sessions.snapshot;
         return;
       }
@@ -121,9 +119,11 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   };
 
   Future<void> _load() async {
+    final sessions = widget.api.sessions;
+    final session = _session;
     if (_loading ||
         _playlistPage?.hasMore == false ||
-        !widget.api.sessions.isCurrent(_session)) {
+        !sessions.isCurrent(session)) {
       return;
     }
     final generation = ++_generation;
@@ -140,7 +140,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           tracks = await widget.api.daily();
         case QqTrackListKind.heartRadar:
           tracks = await widget.api.heartRadar(
-            session: _session,
+            session: session,
             cancellation: _request = PcmCancellation(),
           );
         case QqTrackListKind.liked:
@@ -156,7 +156,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           final page = await widget.api.playlistPage(
             widget.playlist!,
             offset: _playlistPage?.nextOffset ?? 0,
-            session: _session,
+            session: session,
             cancellation: _request = PcmCancellation(),
           );
           playlistPage = appendTrackPage(_playlistPage, page);
@@ -164,7 +164,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       }
       if (!mounted ||
           generation != _generation ||
-          !widget.api.sessions.isCurrent(_session)) {
+          !sessions.isCurrent(_session)) {
         return;
       }
       setState(() {
@@ -173,6 +173,16 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       });
     } catch (error) {
       if (mounted && generation == _generation) {
+        // Renewal invalidates reads sent with the previous credential. Only
+        // restart an interrupted read, never a list that already loaded.
+        if (error is OnlineException &&
+            error.kind == OnlineErrorKind.sessionChanged &&
+            !sessions.isCurrent(session) &&
+            sessions.isSameLogin(session)) {
+          _session = sessions.snapshot;
+          _loading = false;
+          return _load();
+        }
         setState(
           () => _error = widget.kind == QqTrackListKind.liked
               ? _likedError(error)

@@ -643,6 +643,80 @@ void main() {
     },
   );
 
+  for (final kind in [QqTrackListKind.daily, QqTrackListKind.heartRadar]) {
+    for (final pending in [false, true]) {
+      testPage(
+        'background favorites renewal preserves ${kind.name} ${pending ? 'while loading' : 'after loading'}',
+        (t) async {
+          await signInWithExpiringKey();
+          final login = sessions.snapshot;
+          authHttp.reply = (r) async => accountModuleResponse(r, {
+            'musickey': 'renewed-key',
+            'expired_at': expiresInOneHour(),
+          });
+          final first = Completer<void>();
+          var reads = 0;
+          http.reply = (r) async {
+            final rpc =
+                (r.jsonBody!['req_0'] ?? r.jsonBody!['playlist']) as Map;
+            if (rpc['method'] == 'GetPlayRecentlyInfo') {
+              return accountModuleResponse(r, {
+                'geDanList': [
+                  {'id': 737, 'name': '红心雷达'},
+                ],
+              });
+            }
+            if ((rpc['param'] as Map)['dirid'] == 201) {
+              return accountModuleResponse(r, {'songlist': []});
+            }
+            final stalled = ++reads == 1 && pending;
+            if (stalled) await first.future;
+            return accountModuleResponse(r, {
+              'songlist': [songJson()..['name'] = stalled ? '旧响应' : '推荐曲'],
+            });
+          };
+          await t.pumpWidget(
+            MaterialApp(
+              home: QqTrackListPage(
+                title: kind.name,
+                kind: kind,
+                api: api,
+                playback: playback,
+              ),
+            ),
+          );
+          await t.pump();
+          expect(reads, 1);
+          if (!pending) expect(find.text('推荐曲'), findsOneWidget);
+
+          clock.advance(const Duration(hours: 2));
+          api.likes.startPreloading();
+          await t.pump();
+          expect(sessions.isSameLogin(login), isTrue);
+          expect(sessions.isCurrent(login), isFalse);
+          first.complete();
+          await t.pumpAndSettle();
+          expect(api.likes.tracks, isEmpty);
+          expect(find.textContaining('账号已变化'), findsNothing);
+          expect(find.text('旧响应'), findsNothing);
+          expect(reads, pending ? 2 : 1);
+          await t.tap(find.text('推荐曲'));
+          await t.pumpAndSettle();
+          expect(playback.currentTrack?.title, '推荐曲');
+
+          // A fresh login, even to the same account, must clear the list.
+          await sessions.completeLogin(
+            await sessions.beginLogin(),
+            testCredential(),
+          );
+          await t.pumpAndSettle();
+          expect(find.text('推荐曲'), findsNothing);
+          expect(find.textContaining('账号已变化'), findsOneWidget);
+        },
+      );
+    }
+  }
+
   for (final onOpen in [true, false]) {
     testPage(
       'playlist renews after idle before ${onOpen ? 'opening' : 'loading more'}',
