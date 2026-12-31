@@ -184,6 +184,11 @@ void main() {
     await t.pump();
   }
 
+  Future<void> openQueue(WidgetTester t) async {
+    await t.tap(find.byKey(const Key('catalog-open-queue')));
+    await t.pumpAndSettle();
+  }
+
   bool selected(WidgetTester t, int ms) => t
       .widget<Semantics>(find.byKey(ValueKey('lyric-line-$ms')))
       .properties
@@ -355,6 +360,31 @@ void main() {
       expect(find.text('QQ 音乐 · 标准音质'), findsNothing);
     },
   );
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('queue rows fit both lines at text scale $scale', (t) async {
+      await mount(t, catalog: false, scale: scale);
+      await player.playLocal(playbackFile(1));
+      player.append([tracks.last]);
+      await t.pumpAndSettle();
+      await openQueue(t);
+      final rows = find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(ListTile),
+      );
+      expect(rows, findsNWidgets(2));
+      for (final row in [rows.first, rows.last]) {
+        final tile = t.widget<ListTile>(row);
+        final rect = t.getRect(row);
+        final title = t.getRect(find.byWidget(tile.title!));
+        final artist = t.getRect(find.byWidget(tile.subtitle!));
+        expect(rect.height, scale == 1 ? equals(60) : greaterThan(60));
+        expect(title.top, greaterThan(rect.top));
+        expect(artist.top, greaterThanOrEqualTo(title.bottom));
+        expect(artist.bottom, lessThan(rect.bottom));
+      }
+    });
+  }
 
   testWidgets(
     'detail transport is mode, previous, play, next, queue with no text tabs or dividers',

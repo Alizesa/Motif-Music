@@ -238,6 +238,35 @@ class CatalogMiniPlayer extends StatelessWidget {
   );
 }
 
+Widget _queueRow(OnlinePlaybackController playback, int index) {
+  final local = playback.localQueueTrack;
+  final catalogIndex = index - (local == null ? 0 : 1);
+  final track = catalogIndex < 0 ? null : playback.queue.tracks[catalogIndex];
+  final selected =
+      track == null || track.identity == playback.currentTrack?.identity;
+  return ListTile(
+    key: track == null ? null : ValueKey('queue-${track.identity}'),
+    minTileHeight: 60,
+    selected: selected,
+    leading: selected
+        ? const Icon(Icons.graphic_eq_rounded)
+        : Text('${index + 1}'),
+    title: Text(
+      track?.title ?? local!.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+    subtitle: Text(
+      track?.artists.join('、') ?? local?.artist ?? '本地音乐',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+    onTap: track == null || playback.isLoading
+        ? null
+        : () => unawaited(playback.select(catalogIndex)),
+  );
+}
+
 Future<void> showCatalogQueue(
   BuildContext context,
   OnlinePlaybackController playback,
@@ -295,44 +324,7 @@ Future<void> showCatalogQueue(
                       itemCount:
                           playback.queue.tracks.length +
                           (playback.localQueueTrack == null ? 0 : 1),
-                      itemBuilder: (context, index) {
-                        if (playback.localQueueTrack case final local?) {
-                          if (index == 0) {
-                            return ListTile(
-                              selected: true,
-                              leading: const Icon(Icons.graphic_eq_rounded),
-                              title: Text(local.title),
-                              subtitle: Text(local.artist ?? '本地音乐'),
-                            );
-                          }
-                        }
-                        final catalogIndex = playback.localQueueTrack == null
-                            ? index
-                            : index - 1;
-                        final track = playback.queue.tracks[catalogIndex];
-                        final selected =
-                            track.identity == playback.currentTrack?.identity;
-                        return ListTile(
-                          key: ValueKey('queue-${track.identity}'),
-                          selected: selected,
-                          leading: selected
-                              ? const Icon(Icons.graphic_eq_rounded)
-                              : Text('${index + 1}'),
-                          title: Text(
-                            track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            track.artists.join('、'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: playback.isLoading
-                              ? null
-                              : () => unawaited(playback.select(catalogIndex)),
-                        );
-                      },
+                      itemBuilder: (_, index) => _queueRow(playback, index),
                     ),
             ),
           ],
