@@ -206,6 +206,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool _playing = false;
   bool _completed = false;
   int _generation = 0;
+  int _queueRequest = 0;
   int? _openingGeneration;
   Duration? _openingDuration;
   bool _openingEnded = false;
@@ -548,6 +549,15 @@ class OnlinePlaybackController extends ChangeNotifier {
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
     _preloader.onEligibleProgress(next, _preloadPreferences);
+  }
+
+  /// Claim the next queue while its tracks are still being fetched. A newer
+  /// request or a selection already entering playback supersedes this one.
+  bool Function() beginQueueRequest() {
+    final request = ++_queueRequest;
+    final generation = _generation;
+    return () =>
+        !_closed && request == _queueRequest && generation == _generation;
   }
 
   Future<bool> playQueue(

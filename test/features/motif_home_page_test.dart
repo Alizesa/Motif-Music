@@ -1621,6 +1621,20 @@ void main() {
     },
   );
 
+  QqAccountResponse playbackTicket(QqAccountRequest r) {
+    final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+    return accountModuleResponse(r, {
+      'midurlinfo': [
+        {
+          'result': 0,
+          'songmid': (params['songmid'] as List).first,
+          'purl': (params['filename'] as List).first,
+        },
+      ],
+      'sip': ['https://audio.example/'],
+    });
+  }
+
   testWidgets(
     'guess card plays its own first track and batch directly and keeps drawing',
     (t) async {
@@ -1637,19 +1651,7 @@ void main() {
               ],
             });
           }
-          if (r.jsonBody!['req_1'] case final Map rpc) {
-            final params = rpc['param'] as Map;
-            return accountModuleResponse(r, {
-              'midurlinfo': [
-                {
-                  'result': 0,
-                  'songmid': (params['songmid'] as List).first,
-                  'purl': (params['filename'] as List).first,
-                },
-              ],
-              'sip': ['https://audio.example/'],
-            });
-          }
+          if (r.jsonBody!.containsKey('req_1')) return playbackTicket(r);
           final rpc =
               r.jsonBody!.entries.firstWhere((e) => e.key != 'comm').value
                   as Map;
@@ -1692,6 +1694,91 @@ void main() {
       }, signedIn: true);
     },
   );
+
+  for (final fromQueue in [true, false]) {
+    testWidgets(
+      'a late radio batch cannot replace a newer ${fromQueue ? 'queue' : 'home song'} selection',
+      (t) async {
+        setPhoneView(t, const Size(390, 844));
+        await withSearchAccount(t, (sessions, auth, catalog) async {
+          final radio = Completer<void>();
+          final detail = Completer<void>();
+          catalog.reply = (r) async {
+            if (r.jsonBody!.containsKey('songlist')) await radio.future;
+            if (r.jsonBody!['req_1'] case final Map rpc) {
+              if (rpc['method'] != 'get_song_detail_yqq') {
+                return playbackTicket(r);
+              }
+              await detail.future;
+              return accountModuleResponse(r, {
+                'track_info': songJson(mid: 'chosen'),
+              });
+            }
+            final data = homeData(homeRpc(r)['module'] as String, 1);
+            if (data['v_shelf'] case final List shelves) {
+              shelves.add({
+                'id': 'songs',
+                'v_niche': [
+                  {
+                    'v_card': [
+                      {'type': 200, 'id': 42, 'title': '点选歌曲'},
+                    ],
+                  },
+                ],
+              });
+            }
+            return accountModuleResponse(r, data);
+          };
+          final store = MemorySessionStore()
+            ..value = PlaybackSession(
+              tracks: [playbackTrack(1), playbackTrack(2)],
+              currentIndex: 0,
+            );
+          await pumpHome(
+            t,
+            sessions: sessions,
+            auth: auth,
+            sessionStore: store,
+          );
+          final playback = t
+              .widget<CatalogMiniPlayer>(find.byType(CatalogMiniPlayer))
+              .playback;
+          await t.tap(find.byKey(const ValueKey('home-featured-dot-1')));
+          await t.pumpAndSettle();
+          await t.tap(find.byKey(const ValueKey('home-featured-1')));
+          await t.pump();
+          if (fromQueue) {
+            await t.tap(find.byTooltip('播放队列'));
+            await t.pumpAndSettle();
+            await t.tap(find.text('Song 2'));
+            await t.pumpAndSettle();
+            await t.tap(find.byTooltip('关闭队列'));
+            await t.pumpAndSettle();
+            expect(playback.currentTrack?.mid, 'songMid2');
+          } else {
+            await t.tap(find.text('点选歌曲'));
+            await t.pump();
+          }
+          radio.complete();
+          await t.pump();
+          if (!fromQueue) {
+            // The new tap owns playback even before song detail resolves.
+            expect(playback.isLoading, isFalse);
+            detail.complete();
+          }
+          await t.pumpAndSettle();
+          expect(engine.openCount, 1);
+          expect(find.text('Song · Artist'), findsOneWidget);
+          expect(playback.currentTrack?.mid, fromQueue ? 'songMid2' : 'chosen');
+          expect(
+            playback.queue.tracks.map((track) => track.mid),
+            fromQueue ? ['songMid1', 'songMid2'] : ['chosen'],
+          );
+          expect(playback.continuation.isActive, isFalse);
+        }, signedIn: true);
+      },
+    );
+  }
 
   testWidgets(
     'Windows mouse drag refreshes the homepage without a toolbar refresh button',

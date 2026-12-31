@@ -413,22 +413,24 @@ class _MotifHomePageState extends State<MotifHomePage>
     final session = api.sessions.snapshot;
     if (session.credential == null) return _openLogin();
 
+    final canPlay = _playback.beginQueueRequest();
+    await home.refreshRadio(interactive: true);
+    if (!mounted ||
+        !canPlay() ||
+        !api.sessions.isSameLogin(session) ||
+        _selectedIndex != 0 ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
+    final tracks = home.radio;
+    if (tracks.isEmpty) {
+      final message = home.error('radio') ?? '暂无推荐，请稍后重试。';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+      return;
+    }
     _startingRadio = true;
     try {
-      await home.refreshRadio(interactive: true);
-      if (!mounted ||
-          !api.sessions.isSameLogin(session) ||
-          _selectedIndex != 0 ||
-          ModalRoute.isCurrentOf(context) != true) {
-        return;
-      }
-      final tracks = home.radio;
-      if (tracks.isEmpty) {
-        final message = home.error('radio') ?? '暂无推荐，请稍后重试。';
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
-        return;
-      }
       await _playback.playQueue(
         tracks,
         nextRecommendationBatch: (seen, owner) => api.radioBatch(
@@ -446,13 +448,14 @@ class _MotifHomePageState extends State<MotifHomePage>
     final api = widget.accountApi ?? widget.qqMusic.accountApi;
     if (api == null) return;
     final snapshot = api.sessions.snapshot;
+    final canPlay = _playback.beginQueueRequest();
     try {
       final track = await api.songDetail(song);
-      if (mounted && api.sessions.isCurrent(snapshot)) {
+      if (mounted && canPlay() && api.sessions.isCurrent(snapshot)) {
         await _playback.playQueue([track]);
       }
     } catch (error) {
-      if (mounted && api.sessions.isCurrent(snapshot)) {
+      if (mounted && canPlay() && api.sessions.isCurrent(snapshot)) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('歌曲信息获取失败，请重试。')));
       }
