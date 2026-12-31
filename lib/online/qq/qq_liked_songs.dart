@@ -7,11 +7,16 @@ class QqLikedSongs {
 
   final QqAccountApi _api;
   QqSessionSnapshot _session;
-  late final _changes = StreamController<void>.broadcast(
-    onListen: _connect,
-    onCancel: _cancelRead,
-  );
-  Stream<void> get changes => _changes.stream;
+  late final _changes = StreamController<void>.broadcast(onCancel: _cancelRead);
+  // Each new view checks freshness, even with another route still listening.
+  late final Stream<void> changes = Stream.multi((events) {
+    final subscription = _changes.stream.listen(
+      events.addSync,
+      onDone: events.closeSync,
+    );
+    events.onCancel = subscription.cancel;
+    refreshIfStale();
+  }, isBroadcast: true);
   PcmCancellation? _read;
   Future<void>? _pending;
   PcmCancellation? _write;
@@ -31,23 +36,15 @@ class QqLikedSongs {
   bool isLiked(QqTrack track) =>
       tracks?.any((item) => _matches(item, track)) ?? false;
 
-  void _connect() {
+  /// Retry failed reads on the next entry or resume, never on every rebuild.
+  void refreshIfStale() {
+    if (!_changes.hasListener || _api._closed) return;
     if (!_api.sessions.isReady) {
       unawaited(_api.sessions.initialize());
       return;
     }
-    if (_updated == null) {
-      unawaited(refresh());
-    } else {
-      refreshIfStale();
-    }
-  }
-
-  /// Check for edits on another device when an observed view resumes.
-  void refreshIfStale() {
     final last = _updated;
-    if (_changes.hasListener &&
-        last != null &&
+    if (last == null ||
         _api._now().difference(last) >= const Duration(minutes: 2)) {
       unawaited(refresh());
     }

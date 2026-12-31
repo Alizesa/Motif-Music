@@ -301,6 +301,92 @@ void main() {
   );
 
   testPage(
+    'a rejected favorite names the original song after an immediate skip',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await showPlayer(t);
+      final response = Completer<QqAccountResponse>();
+      http.reply = (_) => response.future;
+      await t.tap(heart);
+      await t.pump();
+      final write = http.requests.last;
+      await playback.next();
+      await t.pump();
+      expect(playback.currentTrack, songs.last);
+
+      response.complete(accountModuleResponse(write, {'retCode': -300}));
+      await t.pumpAndSettle();
+      expect(find.textContaining('添加到「我喜欢」失败'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.textContaining('Title 42'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(api.likes.tracks, isEmpty);
+      expect(http.requests, hasLength(2));
+    },
+  );
+
+  testPage(
+    'reopening the player checks freshness while the likes list stays open',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await open(t);
+      await showPlayer(t, aboveList: true);
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(http.requests, hasLength(1));
+      await t.pageBack();
+      await t.pumpAndSettle();
+
+      clock.advance(const Duration(minutes: 2));
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson(mid: 'song42')..['name'] = 'Added elsewhere'],
+      });
+      await showPlayer(t, aboveList: true);
+      expect(http.requests.map(offset), [0, 0]);
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Added elsewhere'), findsOneWidget);
+    },
+  );
+
+  testPage(
+    'a failed foreground refresh clears stale rows and retries on resume',
+    (t) async {
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson()..['name'] = 'Old favorite'],
+      });
+      await open(t);
+      expect(find.text('Old favorite'), findsOneWidget);
+
+      clock.advance(const Duration(minutes: 3));
+      http.reply = (r) async => accountModuleResponse(r, {}, code: -300);
+      api.likes.refreshIfStale();
+      await t.pumpAndSettle();
+      expect(api.likes.tracks, isNull);
+      expect(find.text('Old favorite'), findsNothing);
+      expect(find.textContaining('「我喜欢」加载失败'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(http.requests, hasLength(2));
+
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson(mid: 'new')..['name'] = 'New favorite'],
+      });
+      api.likes.refreshIfStale();
+      await t.pumpAndSettle();
+      expect(http.requests.map(offset), [0, 0, 0]);
+      expect(find.text('New favorite'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+    },
+  );
+
+  testPage(
     'visible favorites pick up remote changes after idle and stop reading on exit',
     (t) async {
       await playback.playQueue(songs);

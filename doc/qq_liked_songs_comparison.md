@@ -24,7 +24,7 @@
 
 | 行为 | MusicOne 原文 | Motif 原文 |
 | --- | --- | --- |
-| 逐页读取后按 MID 或正整数歌曲编号识别 | `QqLibraryClient.kt:41` `return full.tracks.flatMapTo(hashSetOf()) { it.qqFavoriteIdentityIds() }` | `qq_liked_songs.dart:29` `a.mid == b.mid || (a.songId ?? 0) > 0 && a.songId == b.songId;` |
+| 逐页读取后按 MID 或正整数歌曲编号识别 | `QqLibraryClient.kt:41` `return full.tracks.flatMapTo(hashSetOf()) { it.qqFavoriteIdentityIds() }` | `qq_liked_songs.dart:34` `a.mid == b.mid || (a.songId ?? 0) > 0 && a.songId == b.songId;` |
 | 使用移动端认证参数写入 | `QqFavoriteProtocol.kt:32` `val comm = qqPlaybackComm(cookie)` | `qq_account_api.dart:474` `_Comm.playback || _Comm.playlist => qqPlaybackComm(credential),` |
 | 选择增删操作 | `QqFavoriteProtocol.kt:38` `.put("method", if (mutation.liked) "AddSonglist" else "DelSonglist")` | `qq_account_api.dart:881` `liked ? 'AddSonglist' : 'DelSonglist',` |
 | 写入固定目录 | `QqFavoriteProtocol.kt:40` `.put("dirId", 201)` | `qq_account_api.dart:883` `'dirId': 201,` |
@@ -32,6 +32,8 @@
 
 请求使用 `req_0` 和 `music.musicasset.PlaylistDetailWrite`。只有顶层、模块和 `data.retCode` 均成功才更新红心与已打开的列表。缺少数字编号时按 MID 补查匹配的歌曲详情。纯本地文件禁用红心。没有登录时提供登录提示。
 
-打开「我喜欢」会重新拉取完整列表。播放页复用同一登录下的列表，重新进入或恢复前台时，距上次完整加载已满两分钟才刷新。最后一位订阅者离开后取消未完成的读取。已发起的写入可在退出播放页后完成，退出账号或重新登录会隔离旧请求。
+打开「我喜欢」会重新拉取完整列表。每次进入播放页或恢复前台时，即使列表页仍打开，也会检查上次完整加载时间，满两分钟就刷新。刷新失败会清空旧列表并显示重试入口，下次进入播放页或恢复前台会自动重试。最后一位订阅者离开后取消未完成的读取。
 
-`test/online/qq_liked_songs_test.dart` 核对请求体、状态码、重复点击和登录隔离。`test/features/qq_liked_songs_page_test.dart` 覆盖双端组件、列表联动、续期和切歌。测试使用模拟传输，未连接真实 QQ 账号。
+同一次登录下，收藏同步触发的凭据续期不会中断正在播放的 QQ 歌曲。切歌后写入失败，播放页会提示原歌名。已发起的写入可在退出播放页后完成，退出账号或重新登录会隔离旧请求。
+
+`test/online/qq_liked_songs_test.dart` 核对请求体、状态码、重复点击和登录隔离。`test/features/qq_liked_songs_page_test.dart` 覆盖双端组件、列表联动、刷新重试和切歌。`test/online/qq_preload_test.dart` 验证收藏读写触发续期后音频仍可读取。测试使用模拟传输，未连接真实 QQ 账号。

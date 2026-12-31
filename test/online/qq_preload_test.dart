@@ -14,6 +14,8 @@ import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/auth/qq_auth_client.dart';
+import 'package:motif/online/qq/auth/qq_credential.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
@@ -69,6 +71,7 @@ void main() {
 
   Future<QqMusicClient> open({
     bool loggedIn = false,
+    QqAuthClient? renewClient,
     Map<String, List<String>> mediaOverrides = const {},
   }) async {
     if (loggedIn) {
@@ -76,6 +79,8 @@ void main() {
       account = QqAccountApi(
         sessions: sessions!,
         transport: signed,
+        renewClient: renewClient,
+        now: clock.now,
         coordinator: clock.coordinator(),
       );
     }
@@ -516,6 +521,60 @@ void main() {
     reader.close();
     result.input.close();
   });
+
+  test(
+    'favorite renewals keep playing audio alive until a new login',
+    () async {
+      int expiry() =>
+          clock.now().add(const Duration(minutes: 6)).millisecondsSinceEpoch ~/
+          1000;
+      final authHttp = FakeQqAccountTransport();
+      authHttp.reply = (r) async => accountModuleResponse(r, {
+        'musickey': 'renewed${authHttp.requests.length}',
+        'expired_at': expiry(),
+      });
+      final auth = QqAuthClient(transport: authHttp, now: clock.now);
+      addTearDown(auth.close);
+      final source = await open(loggedIn: true, renewClient: auth);
+      final login = sessions!;
+      await login.completeLogin(
+        await login.beginLogin(),
+        QqCredential.fromLoginData({...loginData(), 'expired_at': expiry()}),
+      );
+      final stream = await source.resolve(
+        track,
+        OnlineQuality.standard,
+      ) as ControlledOnlineStream;
+      addTearDown(stream.input.close);
+      final reader = await (stream.input as ControlledEncodedInput).openAt(
+        0,
+        PcmCancellation(),
+      );
+      addTearDown(reader.close);
+      expect(await reader.read(512), isNotEmpty);
+
+      final likes = account!.likes;
+      clock.advance(const Duration(minutes: 2));
+      signed.reply = (r) async =>
+          accountModuleResponse(r, {'total_song_num': 0});
+      await likes.refresh();
+      expect(signed.requests.last.cookie, contains('musickey=renewed1'));
+      expect(stream.owner.cancelled, isFalse);
+      expect(await reader.read(512), isNotEmpty);
+
+      clock.advance(const Duration(minutes: 2));
+      signed.reply = (r) async => accountModuleResponse(r, {'retCode': 0});
+      await likes.setLiked(track, liked: true, session: login.snapshot);
+      expect(signed.requests.last.cookie, contains('musickey=renewed2'));
+      expect(likes.isLiked(track), isTrue);
+      expect(stream.owner.cancelled, isFalse);
+      expect(await reader.read(512), isNotEmpty);
+
+      await login.completeLogin(await login.beginLogin(), testCredential());
+      await Future<void>.delayed(Duration.zero);
+      expect(stream.owner.cancelled, isTrue);
+    },
+  );
 
   test('a signed prefetch does not send credentials to the CDN and revokes on logout', () async {
     final source = await open(loggedIn: true);

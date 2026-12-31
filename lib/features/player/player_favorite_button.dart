@@ -45,16 +45,19 @@ class PlayerFavoriteButton extends StatelessWidget {
     QqSessionSnapshot session,
     bool liked,
   ) async {
-    final account = api!;
+    // Changing tracks replaces the button while the player stays mounted.
+    final player = Scaffold.of(context);
+    final account = api!, song = track!;
     try {
-      await account.likes.setLiked(track!, liked: liked, session: session);
+      await account.likes.setLiked(song, liked: liked, session: session);
     } catch (error) {
-      if (!context.mounted) return;
+      if (!player.mounted) return;
       if (account.sessions.status == QqSessionStatus.expired) {
-        _login(context);
+        _login(player.context);
       } else if (account.sessions.isSameLogin(session)) {
         final reason = error is OnlineException ? error.toString() : '请稍后重试。';
-        _notice(context, liked ? '添加到「我喜欢」失败：$reason' : '取消喜欢失败：$reason');
+        final failure = liked ? '添加到「我喜欢」失败' : '取消喜欢失败';
+        _notice(player.context, '《${song.title}》$failure：$reason');
       }
     }
   }

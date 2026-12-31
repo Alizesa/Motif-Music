@@ -544,6 +544,7 @@ class QqMusicClient
     final removeLifetime = _lifetime.listen(owner.cancel);
     StreamSubscription<QqSessionStatus>? subscription;
     QqSessionSnapshot? session;
+    var accepted = false;
     void watch(QqSessionSnapshot? value) {
       if (sessions == null || value == null) return;
       session = value;
@@ -551,7 +552,10 @@ class QqMusicClient
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
       subscription ??= sessions.changes.listen((_) {
-        if (!sessions.isCurrent(value)) owner.cancel();
+        // In-flight requests require the exact credential. Once handed to the
+        // player, the audio stream can outlive renewal within the same login.
+        if (sessions.isCurrent(value)) return;
+        if (!accepted || !sessions.isSameLogin(value)) owner.cancel();
       });
     }
 
@@ -569,7 +573,6 @@ class QqMusicClient
       work.check();
     }
 
-    var accepted = false;
     ControlledAudioInput? input;
     Timer? timeout;
     try {

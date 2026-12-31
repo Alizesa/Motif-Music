@@ -78,12 +78,18 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     if (widget.kind == QqTrackListKind.liked) {
       final likes = widget.api.likes;
       _likesSubscription = likes.changes.listen((_) {
-        if (!mounted || _loading || !sessions.isSameLogin(_session)) return;
+        if (!mounted ||
+            _loading ||
+            likes.loading ||
+            !sessions.isSameLogin(_session)) {
+          return;
+        }
         final tracks = likes.tracks;
-        if (tracks == null || identical(_tracks, tracks)) return;
+        if (identical(_tracks, tracks)) return;
+        final error = likes.error;
         setState(() {
-          _tracks = tracks;
-          _error = null;
+          _tracks = tracks ?? const [];
+          _error = error == null ? null : _likedError(error);
         });
       });
     }
@@ -98,6 +104,13 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     unawaited(_subscription.cancel());
     super.dispose();
   }
+
+  String _likedError(Object error) => switch (error) {
+    OnlineException(kind: OnlineErrorKind.authenticationRequired) =>
+      '请先登录 QQ 音乐后查看「我喜欢」。',
+    OnlineException() => '「我喜欢」加载失败：$error',
+    _ => '「我喜欢」加载失败，请稍后重试。',
+  };
 
   Future<void> _load() async {
     if (_loading ||
@@ -159,14 +172,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
       if (mounted && generation == _generation) {
         setState(
           () => _error = widget.kind == QqTrackListKind.liked
-              ? switch (error) {
-                  OnlineException(
-                    kind: OnlineErrorKind.authenticationRequired,
-                  ) =>
-                    '请先登录 QQ 音乐后查看「我喜欢」。',
-                  OnlineException() => '「我喜欢」加载失败：$error',
-                  _ => '「我喜欢」加载失败，请稍后重试。',
-                }
+              ? _likedError(error)
               : error is OnlineException
               ? error.toString()
               : '曲目获取失败，请重试。',
