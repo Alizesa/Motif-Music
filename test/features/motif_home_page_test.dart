@@ -13,6 +13,7 @@ import 'package:motif/features/home/featured_card.dart';
 import 'package:motif/features/home/motif_home_page.dart';
 import 'package:motif/features/home/qq_track_list_page.dart';
 import 'package:motif/features/player/catalog_playback_button.dart';
+import 'package:motif/features/search/catalog_detail_scaffold.dart';
 import 'package:motif/features/settings/diagnostics_settings_page.dart';
 import 'package:motif/library/application/library_controller.dart';
 import 'package:motif/library/data/library_database.dart';
@@ -1467,6 +1468,40 @@ void main() {
     },
   );
 
+  testWidgets('daily picks use the playlist header and first available cover', (
+    t,
+  ) async {
+    setPhoneView(t, const Size(390, 844));
+    await withSearchAccount(t, (sessions, auth, catalog) async {
+      catalog.reply = (r) async {
+        final rpc = r.jsonBody!['req_0'] as Map;
+        if (rpc['method'] == 'CgiGetDiss') {
+          return accountModuleResponse(r, {
+            'songlist': [
+              songJson(mid: 'noCover')..remove('album'),
+              songJson(mid: 'daily2')..['name'] = '今日推荐曲',
+            ],
+          });
+        }
+        return accountModuleResponse(r, homeData(rpc['module'] as String, 1));
+      };
+      await pumpHome(t, sessions: sessions, auth: auth);
+      await t.tap(find.byKey(const ValueKey('home-featured-0')));
+      await t.pumpAndSettle();
+      final detail = t.widget<CatalogDetailScaffold>(
+        find.byType(CatalogDetailScaffold),
+      );
+      expect(detail.title, '每日推荐');
+      expect(detail.cover?.path, endsWith('album001.jpg'));
+      expect(find.text('已加载 2 首'), findsOneWidget);
+      expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
+      await checkDownloadMenu(t, '今日推荐曲');
+      await t.tap(find.text('加入队列'));
+      await t.pumpAndSettle();
+      expect(find.text('已加入 2 首'), findsOneWidget);
+    }, signedIn: true);
+  });
+
   Future<void> openRadar(WidgetTester t) async {
     await t.tap(find.byKey(const ValueKey('home-featured-dot-2')));
     await t.pumpAndSettle();
@@ -1552,6 +1587,11 @@ void main() {
           'CgiGetDiss',
         ]);
         expect(find.text('雷达推荐曲'), findsOneWidget);
+        final detail = t.widget<CatalogDetailScaffold>(
+          find.byType(CatalogDetailScaffold),
+        );
+        expect(detail.title, '红心雷达');
+        expect(detail.cover?.path, endsWith('album001.jpg'));
         expect(find.text('已加载 1 首'), findsOneWidget);
         expect(find.byType(CatalogPlaybackButton), findsNWidgets(2));
         await t.tap(find.text('加入队列'));

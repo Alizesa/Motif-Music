@@ -235,114 +235,32 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.kind == QqTrackListKind.liked) {
-      return PopScope(
-        onPopInvokedWithResult: (didPop, _) {
-          // Release interactive reads before the reverse transition finishes.
-          if (didPop) unawaited(_likesSubscription?.cancel());
-        },
-        child: _buildPlaylist(context),
-      );
-    }
-    if (widget.kind == QqTrackListKind.playlist) return _buildPlaylist(context);
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (_loading) const LinearProgressIndicator(),
-            if (widget.kind != QqTrackListKind.heartRadar || _tracks.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 10,
-                  children: [
-                    CatalogPlaybackButton.play(
-                      onPressed: _loading || _tracks.isEmpty
-                          ? null
-                          : () => _play(0),
-                    ),
-                    CatalogPlaybackButton.queue(
-                      onPressed: _loading || _tracks.isEmpty
-                          ? null
-                          : () {
-                              final count = widget.playback.append(_tracks);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('已加入 $count 首')),
-                              );
-                            },
-                    ),
-                  ],
-                ),
-              ),
-            if ((widget.kind == QqTrackListKind.radio ||
-                    widget.kind == QqTrackListKind.heartRadar) &&
-                !_loading &&
-                _error == null &&
-                _tracks.isNotEmpty)
-              Text(
-                '已加载 ${_tracks.length} 首',
-                style: Theme.of(context).textTheme.labelMedium,
-              ),
-            if (_error case final error?)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Text(error),
-                    TextButton(
-                      onPressed: _loading ? null : () => unawaited(_load()),
-                      child: const Text('重试'),
-                    ),
-                  ],
-                ),
-              ),
-            Expanded(
-              child: _tracks.isEmpty
-                  ? _emptyState()
-                  : ListView.separated(
-                      itemCount: _tracks.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final track = _tracks[index];
-                        return ListTile(
-                          leading: SongArtwork(track: track),
-                          title: Text(
-                            track.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            track.artists.join('、'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: () => _play(index),
-                          trailing: widget.onDownload == null
-                              ? null
-                              : TrackActionMenu(
-                                  onDownload: () {
-                                    if (widget.api.sessions.isCurrent(
-                                      _session,
-                                    )) {
-                                      widget.onDownload?.call(track);
-                                    }
-                                  },
-                                ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
+    final detail = _buildPlaylist(context);
+    if (widget.kind != QqTrackListKind.liked) return detail;
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        // Release interactive reads before the reverse transition finishes.
+        if (didPop) unawaited(_likesSubscription?.cancel());
+      },
+      child: detail,
     );
   }
 
   Widget _buildPlaylist(BuildContext context) {
     final playlist = widget.playlist;
     final liked = widget.kind == QqTrackListKind.liked;
+    final paged = widget.kind == QqTrackListKind.playlist;
+    final radar = widget.kind == QqTrackListKind.heartRadar;
+    final (coverIcon, subtitle) = switch (widget.kind) {
+      QqTrackListKind.daily => (Icons.today_rounded, '每天为你精选'),
+      QqTrackListKind.radio => (Icons.auto_awesome_rounded, '让喜欢的旋律继续'),
+      QqTrackListKind.heartRadar => (Icons.favorite_rounded, '根据你的喜好推荐歌曲'),
+      QqTrackListKind.liked => (Icons.favorite_rounded, 'QQ 音乐收藏的歌曲'),
+      QqTrackListKind.playlist => (
+        Icons.queue_music_rounded,
+        playlist?.subtitle,
+      ),
+    };
     final canRetry =
         widget.api.sessions.isCurrent(_session) &&
         (!liked || _session.credential != null);
@@ -357,7 +275,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
             : () {
                 final count = widget.playback.append(
                   _tracks,
-                  allowLargeCatalog: true,
+                  allowLargeCatalog: paged || liked,
                 );
                 ScaffoldMessenger.of(context)
                     .showSnackBar(SnackBar(content: Text('已加入 $count 首')));
@@ -366,21 +284,22 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     ];
     return CatalogDetailScaffold(
       title: widget.title,
-      cover: liked ? _tracks.firstOrNull?.artwork : playlist?.artwork,
-      coverIcon: liked ? Icons.favorite_rounded : Icons.queue_music_rounded,
+      cover: switch (widget.kind) {
+        QqTrackListKind.playlist => playlist?.artwork,
+        QqTrackListKind.liked => _tracks.firstOrNull?.artwork,
+        _ => _tracks.map((track) => track.artwork).nonNulls.firstOrNull,
+      },
+      coverIcon: coverIcon,
       description: _playlistPage?.description,
-      subtitle: liked
-          ? 'QQ 音乐收藏的歌曲'
-          : playlist == null || playlist.subtitle.isEmpty
-          ? null
-          : playlist.subtitle,
+      subtitle: subtitle,
       metadata: [
-        '歌单',
+        if (paged || liked) '歌单',
         if (liked && !_loading && _error == null) '${_tracks.length} 首',
-        if (!liked && playlist?.count != null) '${playlist!.count} 首',
+        if (paged && playlist?.count != null) '${playlist!.count} 首',
+        if (!paged && !liked && _tracks.isNotEmpty) '已加载 ${_tracks.length} 首',
       ],
-      actions: actions,
-      scrollKey: ValueKey(liked ? 'liked-track-list' : 'playlist-track-list'),
+      actions: radar && _tracks.isEmpty ? const [] : actions,
+      scrollKey: ValueKey('${widget.kind.name}-track-list'),
       slivers: [
         if (_loading && _tracks.isEmpty)
           const SliverToBoxAdapter(child: LinearProgressIndicator()),
@@ -421,7 +340,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverList.builder(
-              itemCount: _tracks.length + (liked ? 0 : 1),
+              itemCount: _tracks.length + (paged ? 1 : 0),
               itemBuilder: (context, index) {
                 if (index == _tracks.length) {
                   return PaginationFooter(
