@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/audio/audio_engine.dart';
@@ -218,7 +219,7 @@ void main() {
   );
 
   testWidgets(
-    'refocus restores the original pivot after it has scrolled out of the lazy list',
+    'idle return restores a paused line outside the lazy list without seeking',
     (t) async {
       await mount(t);
       await tab(t, '歌词');
@@ -229,13 +230,121 @@ void main() {
       await t.drag(find.byType(CustomScrollView), const Offset(0, -1800));
       await t.pumpAndSettle();
       expect(original, findsNothing);
-      await t.tap(find.byKey(const Key('lyric-refocus')));
+      expect(find.text('回到当前句'), findsNothing);
+      await t.pump(const Duration(seconds: 3));
       await t.pumpAndSettle();
       expectReadingPosition(t, original);
       expect(engine.seeks, isEmpty);
       expect(player.isPlaying, isFalse);
     },
   );
+
+  testWidgets(
+    'lyrics wait through repeated drags and return to the latest line',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      final view = find.byType(CustomScrollView);
+      final scroll = t.widget<CustomScrollView>(view).controller!;
+      await t.drag(view, const Offset(0, -300));
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 2));
+      final held = scroll.offset;
+      final drag = await t.startGesture(t.getCenter(view));
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(scroll.offset, held);
+      await drag.moveBy(const Offset(0, -140));
+      await drag.moveBy(const Offset(0, -60));
+      await t.pump();
+      final offset = scroll.offset;
+      expect(offset, greaterThan(held));
+      engine.clock.add(const Duration(seconds: 60));
+      await t.pump();
+      await t.pump(const Duration(seconds: 4));
+      expect(scroll.offset, offset);
+      await drag.up();
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 2));
+      engine.clock.add(const Duration(seconds: 61));
+      await t.pump();
+      expect(scroll.offset, offset);
+      expect(find.byKey(const ValueKey('lyric-line-61000')), findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(selected(t, 61000), isTrue);
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+      expect(engine.seeks, isEmpty);
+      engine.clock.add(const Duration(seconds: 62));
+      await t.pumpAndSettle();
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+    },
+  );
+
+  testWidgets('lyrics restart the idle delay after each wheel scroll', (
+    t,
+  ) async {
+    await mount(t);
+    await tab(t, '歌词');
+    final view = find.byType(CustomScrollView);
+    final scroll = t.widget<CustomScrollView>(view).controller!;
+    for (var i = 0; i < 2; i++) {
+      final before = scroll.offset;
+      await t.sendEventToBinding(
+        PointerScrollEvent(
+          position: t.getCenter(view),
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(scroll.offset, closeTo(before + 120, .1));
+    }
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+  });
+
+  testWidgets(
+    'leaving lyrics cancels browsing and reopening follows playback',
+    (t) async {
+      await mount(t);
+      await tab(t, '歌词');
+      final view = find.byType(CustomScrollView);
+      await t.drag(view, const Offset(0, -400));
+      await t.pumpAndSettle();
+      await tab(t, '封面');
+      engine.clock.add(const Duration(seconds: 70));
+      await tab(t, '歌词');
+      await t.pumpAndSettle();
+      expect(selected(t, 70000), isTrue);
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+      await t.drag(view, const Offset(0, -200));
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('lyrics start the idle delay only after a fling settles', (
+    t,
+  ) async {
+    await mount(t);
+    await tab(t, '歌词');
+    final view = find.byType(CustomScrollView);
+    final scroll = t.widget<CustomScrollView>(view).controller!;
+    await t.fling(view, const Offset(0, -280), 3000);
+    await t.pump();
+    expect(scroll.position.isScrollingNotifier.value, isTrue);
+    await t.pumpAndSettle();
+    final stopped = scroll.offset;
+    await t.pump(const Duration(milliseconds: 2700));
+    await t.pump();
+    expect(scroll.offset, stopped);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+  });
 
   testWidgets(
     'two-line header shows live metadata and fits long names at large text size',
@@ -609,7 +718,7 @@ void main() {
     },
   );
   testWidgets(
-    'paused deep entry, manual browse, distant seek, refocus and exact tap without resuming',
+    'paused deep entry, manual browse, distant seek, idle return and exact tap',
     (t) async {
       await mount(t);
       await engine.pause();
@@ -626,21 +735,24 @@ void main() {
       final view = find.byType(CustomScrollView);
       await t.drag(view, const Offset(0, -230));
       await t.pumpAndSettle();
-      expect(find.byKey(const Key('lyric-refocus')), findsOneWidget);
+      expect(find.byKey(const Key('lyric-refocus')), findsNothing);
       expect(engine.seeks, isEmpty);
       engine.clock.add(const Duration(seconds: 2));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('lyric-line-2000')), findsNothing);
-      await t.tap(find.byKey(const Key('lyric-refocus')));
+      await t.pump(const Duration(seconds: 3));
       await t.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('lyric-line-2000')).hitTestable(),
         findsOneWidget,
       );
       expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
+      await t.drag(view, const Offset(0, -120));
+      await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('lyric-line-3000')));
       await t.pumpAndSettle();
       expect(engine.seeks, [const Duration(seconds: 3)]);
+      expectReadingPosition(t, find.byKey(const Key('active-lyric-words')));
       expect(player.isPlaying, isFalse);
     },
   );

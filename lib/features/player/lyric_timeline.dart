@@ -31,10 +31,13 @@ class LyricTimeline extends StatefulWidget {
 
 class _LyricTimelineState extends State<LyricTimeline> {
   static const _anchor = .37;
+  static const _resumeDelay = Duration(seconds: 3);
   final _scroll = ScrollController(keepScrollOffset: false);
   final _originals = <int, GlobalKey>{};
   GlobalKey _center = GlobalKey();
   (Size, TextScaler)? _viewport;
+  Timer? _resumeTimer;
+  int _pointersDown = 0;
   int _pivot = 0, _generation = 0, _line = -1;
   bool _manual = false, _scheduled = false, _animate = false, _seekable = false;
   @override
@@ -72,6 +75,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
   void didUpdateWidget(LyricTimeline old) {
     super.didUpdateWidget(old);
     if (old.playback != widget.playback || old.active != widget.active) {
+      _resetManual();
       if (old.active) old.playback.removeListener(_tick);
       if (widget.active) {
         widget.playback.addListener(_tick);
@@ -141,15 +145,48 @@ class _LyricTimelineState extends State<LyricTimeline> {
     });
   }
 
+  void _resetManual() {
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
+    _manual = false;
+  }
+
+  void _scheduleResume() {
+    if (!_manual || _pointersDown != 0) return;
+    _resumeTimer?.cancel();
+    _resumeTimer = Timer(_resumeDelay, () {
+      _resumeTimer = null;
+      if (!_scroll.hasClients || _scroll.position.isScrollingNotifier.value) {
+        return;
+      }
+      // Schedule a frame even when paused, and use the latest playback time.
+      setState(() {
+        _manual = false;
+        _readPosition();
+      });
+      _focus(animate: true);
+    });
+  }
+
   bool _onScroll(ScrollNotification event) {
-    if (event.depth == 0 &&
-        !_manual &&
-        ((event is ScrollStartNotification && event.dragDetails != null) ||
-            (event is UserScrollNotification &&
-                event.direction != ScrollDirection.idle))) {
-      setState(() => _manual = true);
+    if (event.depth != 0 || !widget.active) return false;
+    if ((event is ScrollStartNotification && event.dragDetails != null) ||
+        (event is UserScrollNotification &&
+            event.direction != ScrollDirection.idle)) {
+      _resumeTimer?.cancel();
+      _manual = true;
+    } else if (event is ScrollEndNotification) {
+      // A fling ends after the finger lifts. Wait for the list to settle.
+      _scheduleResume();
     }
     return false;
+  }
+
+  void _pointerReleased(PointerEvent _) {
+    _pointersDown--;
+    if (_scroll.hasClients && !_scroll.position.isScrollingNotifier.value) {
+      _scheduleResume();
+    }
   }
 
   void _seek(int index, LyricLine line) {
@@ -160,7 +197,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
         line.startMs > p.duration.inMilliseconds) {
       return;
     }
-    if (_manual) setState(() => _manual = false);
+    _resetManual();
     unawaited(p.seek(Duration(milliseconds: line.startMs)));
     if (index == _line) _focus();
   }
@@ -225,6 +262,7 @@ class _LyricTimelineState extends State<LyricTimeline> {
   );
   @override
   void dispose() {
+    _resumeTimer?.cancel();
     widget.playback.removeListener(_tick);
     _scroll.dispose();
     super.dispose();
@@ -237,50 +275,40 @@ class _LyricTimelineState extends State<LyricTimeline> {
       final viewport = (box.biggest, MediaQuery.textScalerOf(context));
       if (_viewport != viewport) _focus();
       _viewport = viewport;
-      return Stack(
-        children: [
-          NotificationListener<ScrollNotification>(
-            onNotification: _onScroll,
-            child: CustomScrollView(
-              key: ValueKey('lyric-view-$_generation'),
-              controller: _scroll,
-              primary: false,
-              center: _center,
-              anchor: _anchor,
-              slivers: [
-                SliverToBoxAdapter(
-                  child: SizedBox(height: box.maxHeight * _anchor),
-                ),
-                SliverList.builder(
-                  itemCount: _pivot,
-                  itemBuilder: (_, i) => _row(_pivot - 1 - i, ink),
-                ),
-                SliverList.builder(
-                  key: _center,
-                  itemCount: widget.lyrics.lines.length - _pivot,
-                  itemBuilder: (_, i) => _row(_pivot + i, ink),
-                ),
-                SliverToBoxAdapter(
-                  child: SizedBox(height: box.maxHeight * (1 - _anchor)),
-                ),
-              ],
-            ),
-          ),
-          if (_manual)
-            PositionedDirectional(
-              end: 16,
-              bottom: 8,
-              child: FilledButton.tonalIcon(
-                key: const Key('lyric-refocus'),
-                onPressed: () {
-                  setState(() => _manual = false);
-                  _focus();
-                },
-                icon: const Icon(Icons.my_location_rounded, size: 18),
-                label: const Text('回到当前句'),
+      return Listener(
+        onPointerDown: (_) {
+          _pointersDown++;
+          _resumeTimer?.cancel();
+        },
+        onPointerUp: _pointerReleased,
+        onPointerCancel: _pointerReleased,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _onScroll,
+          child: CustomScrollView(
+            key: ValueKey('lyric-view-$_generation'),
+            controller: _scroll,
+            primary: false,
+            center: _center,
+            anchor: _anchor,
+            slivers: [
+              SliverToBoxAdapter(
+                child: SizedBox(height: box.maxHeight * _anchor),
               ),
-            ),
-        ],
+              SliverList.builder(
+                itemCount: _pivot,
+                itemBuilder: (_, i) => _row(_pivot - 1 - i, ink),
+              ),
+              SliverList.builder(
+                key: _center,
+                itemCount: widget.lyrics.lines.length - _pivot,
+                itemBuilder: (_, i) => _row(_pivot + i, ink),
+              ),
+              SliverToBoxAdapter(
+                child: SizedBox(height: box.maxHeight * (1 - _anchor)),
+              ),
+            ],
+          ),
+        ),
       );
     },
   );
