@@ -82,7 +82,9 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
             : await readLxScript(file.readAsByteStream());
       }
       if (!mounted || bytes == null) return;
-      await manager.import(bytes, replaceId: replace);
+      if (await manager.import(bytes, replaceId: replace)) {
+        _importNotice(manager);
+      }
     } catch (error) {
       if (mounted) {
         final failure = error is LxScriptFileError
@@ -122,7 +124,15 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
       context: context,
       builder: (_) => const _SourceUrlDialog(),
     );
-    if (mounted && value != null) await manager.importUrl(value);
+    if (mounted && value != null && await manager.importUrl(value)) {
+      _importNotice(manager);
+    }
+  }
+
+  void _importNotice(LxSourceManager manager) {
+    if (!mounted || manager.notice == null) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(manager.notice!)));
   }
 
   Widget _scriptOptions(LxSourceManager manager) {

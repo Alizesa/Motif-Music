@@ -25,6 +25,7 @@ import 'lx_address_resolver.dart';
 import 'lx_backend_selection.dart';
 import 'lx_source_store.dart';
 import 'lx_source_remote.dart';
+import 'lx_source_identity.dart';
 import 'lx_script_file.dart' show LxScriptFileError, lxScriptLimit;
 import 'lx_music_platform.dart';
 import 'lx_platform_catalog.dart';
@@ -79,6 +80,8 @@ final class LxSourceManager extends ChangeNotifier {
   bool get busy => _busy;
   String? _error;
   String? get error => _error;
+  String? _notice;
+  String? get notice => _notice;
 
   Future<void> initialize() {
     if (_ready || _closing.cancelled) return Future.value();
@@ -169,7 +172,17 @@ final class LxSourceManager extends ChangeNotifier {
   }) async {
     final document = await LxScriptDocument.verify(bytes);
     _closing.check();
-    final previous = replaceId == null ? null : _byId(replaceId);
+    final matches = replaceId == null
+        ? _sources
+              .where(
+                (source) => matchesLxSource(source, document, origin: origin),
+              )
+              .toList()
+        : <LxStoredSource>[_byId(replaceId)];
+    if (matches.length > 1) {
+      throw const _SourceChangeError('匹配到多个同源音源，请在详情中选择要替换的音源。');
+    }
+    final previous = matches.firstOrNull;
     if (_sources.any((item) => item.digest == document.digest)) {
       throw const _SourceChangeError('已导入相同内容的脚本。');
     }
@@ -194,7 +207,7 @@ final class LxSourceManager extends ChangeNotifier {
     try {
       await _save([
         for (final item in _sources)
-          if (item.id == replaceId) source else item,
+          if (item.id == previous?.id) source else item,
         if (previous == null) source,
       ], revoke: previous);
     } catch (_) {
@@ -202,6 +215,13 @@ final class LxSourceManager extends ChangeNotifier {
       rethrow;
     }
     if (previous != null) await _discard(previous.digest);
+    final version = source.info['version']!;
+    final oldVersion = previous?.info['version'] ?? '';
+    _notice = previous == null
+        ? '已导入「${source.name}」${version.isEmpty ? '' : '（$version）'}。'
+        : version != oldVersion
+        ? '已更新「${source.name}」：${oldVersion.isEmpty ? '未标注版本' : oldVersion} → ${version.isEmpty ? '未标注版本' : version}。'
+        : '已更新「${source.name}」的脚本内容（${version.isEmpty ? '未标注版本' : version}）。';
   }
 
   Future<bool> configure(String id, {required bool enable}) =>
@@ -290,6 +310,7 @@ final class LxSourceManager extends ChangeNotifier {
     if (_busy || _closing.cancelled) return false;
     _busy = true;
     _error = null;
+    _notice = null;
     _notify();
     try {
       await initialize();

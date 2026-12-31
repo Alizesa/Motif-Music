@@ -18,19 +18,23 @@ const lxSourceCountLimit = 12;
 final _digestPattern = RegExp(r'^[0-9a-f]{64}$');
 final _idPattern = RegExp(r'^lx-[0-9a-f]{32}$');
 const _metadataLimits = {
-  'name': 24,
-  'description': 36,
-  'version': 36,
-  'author': 56,
-  'homepage': 1024,
+  'name': 256,
+  'description': 2048,
+  'version': 128,
+  'author': 256,
+  'homepage': 2048,
+  'id': 256,
+  'updateUrl': 2048,
 };
 
 final class LxScriptDocument {
-  LxScriptDocument._(this.bytes, this.digest, this.info);
+  LxScriptDocument._(this.bytes, this.digest, this.info, this.identity);
 
   final Uint8List bytes;
   final String digest;
   final Map<String, String> info;
+  // Keep the complete bounded header values for identity, before display limits.
+  final Map<String, String> identity;
 
   factory LxScriptDocument.parse(Uint8List bytes) {
     checkLxScriptSize(bytes.length);
@@ -54,6 +58,7 @@ final class LxScriptDocument {
     final info = <String, String>{
       for (final key in _metadataLimits.keys) key: '',
     };
+    final identity = <String, String>{};
     for (final line in script.substring(0, end).split('\n')) {
       final match = RegExp(r'^\s*\*\s*@(\w+)[ \t]+(.*)$')
           .firstMatch(line.trimRight());
@@ -62,6 +67,7 @@ final class LxScriptDocument {
       final limit = _metadataLimits[key];
       if (limit == null) continue;
       final value = match[2]!.trim();
+      identity[key] = value;
       final chars = value.runes.take(limit).toList();
       info[key] =
           String.fromCharCodes(chars) + (value.runes.length > limit ? '…' : '');
@@ -71,6 +77,7 @@ final class LxScriptDocument {
       bytes,
       sha256.convert(bytes).toString(),
       Map.unmodifiable(info),
+      Map.unmodifiable(identity),
     );
   }
 }
@@ -80,6 +87,7 @@ final class LxStoredSource {
     required this.id,
     required this.digest,
     required this.info,
+    required this.identity,
     required this.version,
     required this.enabled,
     required this.capabilities,
@@ -102,8 +110,9 @@ final class LxStoredSource {
       id: id,
       digest: document.digest,
       info: document.info,
+      identity: document.identity,
       version: (previous?.version ?? 0) + 1,
-      enabled: true,
+      enabled: previous?.enabled ?? true,
       capabilities: capabilities,
       platform: previous?.platform,
       origin: origin ?? previous?.origin,
@@ -113,6 +122,7 @@ final class LxStoredSource {
   final String id;
   final String digest;
   final Map<String, String> info;
+  final Map<String, String> identity;
   final int version;
   final bool enabled;
   final LxMusicCapabilities capabilities;
@@ -145,6 +155,7 @@ final class LxStoredSource {
     id: id,
     digest: digest,
     info: info,
+    identity: identity,
     version: bumpVersion ? version + 1 : version,
     platform: platform,
     needsProbe: needsProbe,
@@ -235,6 +246,7 @@ final class LxSourceStore {
             id: entry['id'] as String,
             digest: digest,
             info: script.info,
+            identity: script.identity,
             version: entry['version'] as int,
             enabled:
                 entry['enabled'] == true && capabilities.qualities.isNotEmpty,
