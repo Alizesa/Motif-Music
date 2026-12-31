@@ -2100,7 +2100,7 @@ void main() {
         await t.pumpAndSettle();
         checkDock();
         for (final entry in [
-          find.text('播放音质'),
+          find.text('播放设置'),
           find.text('桌面歌词'),
           find.byKey(const Key('settings-source-management')),
           find.byKey(const Key('settings-diagnostics')),

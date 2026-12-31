@@ -339,7 +339,7 @@ void main() {
     (tester) async {
       await tester.tap(find.byKey(const Key('my-settings')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('播放音质'));
+      await tester.tap(find.text('播放设置'));
       await tester.pumpAndSettle();
       expect(find.text('播放设置'), findsOneWidget);
       await tester.ensureVisible(
@@ -354,7 +354,7 @@ void main() {
       );
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('播放音质'));
+      await tester.tap(find.text('播放设置'));
       await tester.pumpAndSettle();
       expect(
         tester
