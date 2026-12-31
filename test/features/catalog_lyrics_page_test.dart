@@ -386,6 +386,102 @@ void main() {
     });
   }
 
+  Finder queueRow(QqTrack track) =>
+      find.byKey(ValueKey('queue-${track.identity}'));
+
+  final queueList = find.descendant(
+    of: find.byType(BottomSheet),
+    matching: find.byType(ListView),
+  );
+
+  testWidgets('queue opens on a distant song and locates it again on demand', (
+    t,
+  ) async {
+    await mount(t, catalog: false);
+    final songs = List.generate(10000, playbackTrack);
+    await player.playQueue(songs, startIndex: 8750, allowLargeCatalog: true);
+    await t.pumpAndSettle();
+    await openQueue(t);
+    final current = queueRow(songs[8750]);
+    final top = t.getTopLeft(queueList).dy;
+    expect(t.getTopLeft(current).dy, closeTo(top, .1));
+    expect(t.widget<ListTile>(current).selected, isTrue);
+    expect(queueRow(songs.first), findsNothing);
+
+    await t.drag(queueList, const Offset(0, -1200));
+    await t.pumpAndSettle();
+    engine.clock.add(const Duration(seconds: 12));
+    await t.pumpAndSettle();
+    expect(current, findsNothing);
+    await t.tap(find.byTooltip('定位当前歌曲'));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(current).dy, closeTo(top, .1));
+
+    final next = queueRow(songs[8752]);
+    final before = t.getRect(next);
+    await t.tap(next);
+    await t.pumpAndSettle();
+    expect(player.currentTrack, songs[8752]);
+    expect(t.getRect(next), before);
+    await t.tap(find.byTooltip('定位当前歌曲'));
+    await t.pumpAndSettle();
+    expect(t.getRect(next), before);
+    await t.tap(find.byTooltip('关闭队列'));
+    await t.pumpAndSettle();
+    await openQueue(t);
+    expect(t.getTopLeft(next).dy, closeTo(top, .1));
+  });
+
+  testWidgets('queue clamps the last song to the viewport at large text size', (
+    t,
+  ) async {
+    await mount(t, scale: 2);
+    final songs = List.generate(80, playbackTrack);
+    await player.playQueue(songs, startIndex: songs.length - 1);
+    await t.pumpAndSettle();
+    await openQueue(t);
+    final last = queueRow(songs.last);
+    final bottom = t.getBottomLeft(queueList).dy;
+    expect(t.getBottomLeft(last).dy, closeTo(bottom, .1));
+    await t.drag(queueList, const Offset(0, 1000));
+    await t.pumpAndSettle();
+    expect(last.hitTestable(), findsNothing);
+    await t.tap(find.byTooltip('定位当前歌曲'));
+    await t.pumpAndSettle();
+    expect(t.getBottomLeft(last).dy, closeTo(bottom, .1));
+  });
+
+  testWidgets(
+    'queue locator requires a current song and handles the local first row',
+    (t) async {
+      await mount(t, catalog: false);
+      await openQueue(t);
+      final locate = find.widgetWithIcon(IconButton, Icons.my_location_rounded);
+      expect(t.widget<IconButton>(locate).onPressed, isNull);
+      player.append(tracks);
+      await t.pumpAndSettle();
+      expect(t.widget<IconButton>(locate).onPressed, isNull);
+      expect(t.widget<ListTile>(queueRow(tracks.first)).selected, isFalse);
+      await player.playLocal(playbackFile(1));
+      player.append(List.generate(40, playbackTrack));
+      await t.pumpAndSettle();
+      final local = find.descendant(
+        of: queueList,
+        matching: find.byIcon(Icons.graphic_eq_rounded),
+      );
+      expect(local, findsOneWidget);
+      await t.drag(queueList, const Offset(0, -1000));
+      await t.pumpAndSettle();
+      expect(local, findsNothing);
+      await t.tap(locate);
+      await t.pumpAndSettle();
+      expect(local.hitTestable(), findsOneWidget);
+      await t.tap(queueRow(playbackTrack(1)));
+      await t.pumpAndSettle();
+      expect(player.currentTrack?.mid, playbackTrack(1).mid);
+    },
+  );
+
   testWidgets(
     'detail transport is mode, previous, play, next, queue with no text tabs or dividers',
     (t) async {

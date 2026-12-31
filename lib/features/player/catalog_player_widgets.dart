@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -238,15 +239,27 @@ class CatalogMiniPlayer extends StatelessWidget {
   );
 }
 
-Widget _queueRow(OnlinePlaybackController playback, int index) {
+const _minQueueRowHeight = 60.0;
+
+// Match the two single-line ListTile text styles and its vertical padding.
+double _queueRowHeight(BuildContext context) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final text = Theme.of(context).textTheme;
+  double height(TextStyle style) =>
+      (scaler.scale(style.fontSize!) * (style.height ?? 1.5)).roundToDouble();
+  return math.max(
+    _minQueueRowHeight,
+    height(text.bodyLarge!) + height(text.bodyMedium!) + 16,
+  );
+}
+
+Widget _queueRow(OnlinePlaybackController playback, int index, bool selected) {
   final local = playback.localQueueTrack;
   final catalogIndex = index - (local == null ? 0 : 1);
   final track = catalogIndex < 0 ? null : playback.queue.tracks[catalogIndex];
-  final selected =
-      track == null || track.identity == playback.currentTrack?.identity;
   return ListTile(
     key: track == null ? null : ValueKey('queue-${track.identity}'),
-    minTileHeight: 60,
+    minTileHeight: _minQueueRowHeight,
     selected: selected,
     leading: selected
         ? const Icon(Icons.graphic_eq_rounded)
@@ -279,60 +292,138 @@ Future<void> showCatalogQueue(
       height: MediaQuery.sizeOf(context).height * 0.65,
       child: AnimatedBuilder(
         animation: playback,
-        builder: (context, _) => Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '播放队列 · ${playback.queue.tracks.length + (playback.localQueueTrack == null ? 0 : 1)}',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '关闭队列',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            if (playback.continuation.isLoading)
-              const LinearProgressIndicator(),
-            if (playback.continuation.error != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    const Expanded(child: Text('推荐加载失败，可重试。')),
-                    TextButton(
-                      onPressed: () =>
-                          unawaited(playback.continuation.check(retry: true)),
-                      child: const Text('重试'),
-                    ),
-                  ],
-                ),
-              ),
-            Expanded(
-              child:
-                  playback.queue.tracks.isEmpty &&
-                      playback.localQueueTrack == null
-                  ? Center(child: Text(playback.currentTitle ?? '队列为空'))
-                  : ListView.builder(
-                      itemCount:
-                          playback.queue.tracks.length +
-                          (playback.localQueueTrack == null ? 0 : 1),
-                      itemBuilder: (_, index) => _queueRow(playback, index),
-                    ),
-            ),
-          ],
-        ),
+        builder: (_, _) => _QueueSheet(playback),
       ),
     ),
   ),
 );
+
+class _QueueSheet extends StatefulWidget {
+  const _QueueSheet(this.playback);
+  final OnlinePlaybackController playback;
+
+  @override
+  State<_QueueSheet> createState() => _QueueSheetState();
+}
+
+class _QueueSheetState extends State<_QueueSheet> {
+  ScrollController? _scroll;
+
+  int? get _currentRow {
+    final playback = widget.playback;
+    if (playback.localQueueTrack != null) return 0;
+    final queue = playback.queue;
+    final index = queue.currentIndex;
+    // Adding songs to an empty queue sets index 0 without selecting a song.
+    if (index < 0 ||
+        index >= queue.tracks.length ||
+        queue.tracks[index].identity != playback.currentTrack?.identity) {
+      return null;
+    }
+    return index;
+  }
+
+  void _locate(int index, double rowHeight) {
+    final scroll = _scroll;
+    if (scroll == null || !scroll.hasClients) return;
+    final position = scroll.position;
+    final top = index * rowHeight;
+    if (top >= position.pixels &&
+        top + rowHeight <= position.pixels + position.viewportDimension) {
+      return;
+    }
+    scroll.jumpTo(
+      top.clamp(position.minScrollExtent, position.maxScrollExtent),
+    );
+  }
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final playback = widget.playback;
+    final count =
+        playback.queue.tracks.length +
+        (playback.localQueueTrack == null ? 0 : 1);
+    final current = _currentRow;
+    final rowHeight = _queueRowHeight(context);
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '播放队列 · $count',
+                  style: Theme.of(context).textTheme.titleLarge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                tooltip: '定位当前歌曲',
+                onPressed: current == null
+                    ? null
+                    : () => _locate(current, rowHeight),
+                icon: const Icon(Icons.my_location_rounded),
+              ),
+              IconButton(
+                tooltip: '关闭队列',
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+        ),
+        if (playback.continuation.isLoading) const LinearProgressIndicator(),
+        if (playback.continuation.error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: [
+                const Expanded(child: Text('推荐加载失败，可重试。')),
+                TextButton(
+                  onPressed: () =>
+                      unawaited(playback.continuation.check(retry: true)),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: count == 0
+              ? Center(child: Text(playback.currentTitle ?? '队列为空'))
+              : LayoutBuilder(
+                  builder: (context, box) {
+                    // Set the opening offset once so playback updates never
+                    // move the list while the user browses it.
+                    _scroll ??= ScrollController(
+                      keepScrollOffset: false,
+                      initialScrollOffset: math.min(
+                        (current ?? 0) * rowHeight,
+                        math.max(0.0, count * rowHeight - box.maxHeight),
+                      ),
+                    );
+                    return ListView.builder(
+                      controller: _scroll,
+                      padding: EdgeInsets.zero,
+                      itemExtent: rowHeight,
+                      itemCount: count,
+                      itemBuilder: (_, index) =>
+                          _queueRow(playback, index, index == current),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
 
 String formatPlaybackTime(Duration duration) {
   final seconds = duration.inSeconds.clamp(0, 8640000);
