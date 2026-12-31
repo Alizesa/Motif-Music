@@ -24,12 +24,19 @@ import '../support/library_fixtures.dart';
 class _Engine extends FakeAudioEngine {
   final equalizers = <List<double>>[];
   final preamps = <double>[];
+  int failingPreamps = 0;
 
   @override
   Future<void> setEqualizer(List<double> gainsDb) async =>
       equalizers.add(List.of(gainsDb));
   @override
-  Future<void> setPreamp(double gainDb) async => preamps.add(gainDb);
+  Future<void> setPreamp(double gainDb) async {
+    if (failingPreamps > 0) {
+      failingPreamps--;
+      throw StateError('refused');
+    }
+    preamps.add(gainDb);
+  }
 }
 
 void main() {
@@ -702,22 +709,57 @@ void main() {
     });
   }
 
+  Future<void> openEffects(WidgetTester t) async {
+    await t.tap(find.byKey(const Key('player-audio-effects')));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> tapEffect(WidgetTester t, Finder target) async {
+    await t.ensureVisible(target);
+    await t.pumpAndSettle();
+    await t.tap(target);
+    await t.pumpAndSettle();
+  }
+
+  void expectEffect(WidgetTester t, String status, {String? selected}) {
+    final label = t.widget<Text>(
+      find.byKey(const Key('player-effects-status')),
+    );
+    expect(label.data, status);
+    final chips = t.widgetList<ChoiceChip>(find.byType(ChoiceChip));
+    expect(
+      chips.where((chip) => chip.selected),
+      hasLength(selected == null ? 0 : 1),
+    );
+    if (selected != null) {
+      expect(
+        t
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, selected))
+            .selected,
+        isTrue,
+      );
+    }
+  }
+
   testWidgets('effects preset and bypass remain synchronized after reopening', (
     t,
   ) async {
     await mount(t);
-    await t.tap(find.byKey(const Key('player-audio-effects')));
-    await t.pumpAndSettle();
-    await t.tap(find.text('低音'));
-    await t.pumpAndSettle();
+    await openEffects(t);
+    expectEffect(t, '音效已关闭');
+    expect(find.byType(ChoiceChip), findsNWidgets(4));
+    expect(find.byKey(const Key('player-effects-preamp')), findsNothing);
+    await tapEffect(t, find.widgetWithText(ChoiceChip, '低音'));
+    expectEffect(t, '当前生效 · 低音', selected: '低音');
     expect(engine.equalizers.last.first, 4);
     expect(engine.preamps.last, -4);
     final sheetContext = t.element(find.text('音效设置'));
     Navigator.of(sheetContext).pop();
     await t.pumpAndSettle();
-    expect(find.text('on'), findsOneWidget);
-    await t.tap(find.byKey(const Key('player-audio-effects')));
-    await t.pumpAndSettle();
+    expect(find.text('低音'), findsOneWidget);
+    expect(find.byTooltip('音效：低音'), findsOneWidget);
+    await openEffects(t);
+    expectEffect(t, '当前生效 · 低音', selected: '低音');
     expect(
       t
           .widget<SwitchListTile>(
@@ -728,9 +770,127 @@ void main() {
     );
     await t.tap(find.byKey(const Key('player-effects-enabled')));
     await t.pumpAndSettle();
+    expectEffect(t, '音效已关闭');
     expect(engine.equalizers.last.every((gain) => gain == 0), isTrue);
     expect(engine.preamps.last, 0);
+    await tapEffect(t, find.byKey(const Key('player-effects-enabled')));
+    expectEffect(t, '当前生效 · 低音', selected: '低音');
+    expect(engine.preamps.last, -4);
   });
+
+  testWidgets(
+    'EQ and preamp show custom settings, external changes and reset',
+    (t) async {
+      await mount(t);
+      await openEffects(t);
+      await tapEffect(t, find.widgetWithText(ChoiceChip, '低音'));
+      await tapEffect(t, find.text('10 段均衡器'));
+      final preamp = find.byKey(const Key('player-effects-preamp'));
+      final bass = find.byKey(const Key('player-effects-band-0'));
+      for (var index = 0; index < 10; index++) {
+        final slider = t.widget<Slider>(
+          find.byKey(Key('player-effects-band-$index')),
+        );
+        expect([slider.min, slider.max, slider.divisions], [-12, 12, 48]);
+      }
+      await tapEffect(t, preamp);
+      expect(engine.preamps.last, 0);
+      expect(engine.equalizers.last.first, 4);
+      expectEffect(t, '当前生效 · 自定义');
+      await playback.audioEffects.apply(preampDb: -4);
+      await t.pumpAndSettle();
+      expect(t.widget<Slider>(preamp).value, -4);
+      expectEffect(t, '当前生效 · 低音', selected: '低音');
+      await tapEffect(t, bass);
+      expect(engine.equalizers.last.first, 0);
+      expect(engine.equalizers.last[1], 4);
+      expect(engine.preamps.last, -4);
+      expectEffect(t, '当前生效 · 自定义');
+      Navigator.of(t.element(find.text('音效设置'))).pop();
+      await t.pumpAndSettle();
+      expect(find.text('自定义'), findsOneWidget);
+      await openEffects(t);
+      expectEffect(t, '当前生效 · 自定义');
+      await tapEffect(t, find.text('重置并关闭'));
+      expectEffect(t, '音效已关闭');
+      expect(playback.audioEffects.gainsDb, List<double>.filled(10, 0));
+      expect(playback.audioEffects.preampDb, 0);
+      await tapEffect(t, find.byKey(const Key('player-effects-enabled')));
+      expectEffect(t, '当前生效 · 平直', selected: '平直');
+    },
+  );
+
+  testWidgets(
+    'editing a bypassed EQ enables it and a failed edit restores the slider',
+    (t) async {
+      await mount(t);
+      await openEffects(t);
+      await tapEffect(t, find.text('10 段均衡器'));
+      final band = find.byKey(const Key('player-effects-band-0'));
+      await t.drag(band, const Offset(45, 0));
+      await t.pumpAndSettle();
+      final gain = engine.equalizers.last.first;
+      expect(gain, greaterThan(0));
+      expectEffect(t, '当前生效 · 自定义');
+      engine.failingPreamps = 1;
+      await tapEffect(t, band);
+      expect(engine.equalizers.last.first, gain);
+      expect(t.widget<Slider>(band).value, gain);
+      expectEffect(t, '当前生效 · 自定义');
+      expect(find.textContaining('已恢复'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'only accepted presets are selected through failures and recovery',
+    (t) async {
+      await mount(t);
+      await openEffects(t);
+      await tapEffect(t, find.widgetWithText(ChoiceChip, '人声'));
+      engine.failingPreamps = 1;
+      await tapEffect(t, find.widgetWithText(ChoiceChip, '明亮'));
+      expectEffect(t, '当前生效 · 人声', selected: '人声');
+      expect(find.textContaining('已恢复'), findsOneWidget);
+      engine.failingPreamps = 2;
+      await tapEffect(t, find.widgetWithText(ChoiceChip, '明亮'));
+      expectEffect(t, '音效状态未确认');
+      expect(find.text('?'), findsOneWidget);
+      expect(find.textContaining('无法确认'), findsOneWidget);
+      await tapEffect(t, find.text('关闭音效'));
+      expectEffect(t, '音效已关闭');
+      expect(find.byKey(const Key('player-effects-error')), findsNothing);
+    },
+  );
+
+  for (final size in [
+    const Size(320, 568),
+    const Size(720, 320),
+    const Size(1280, 720),
+  ]) {
+    testWidgets('effects controls and status remain accessible at $size', (
+      t,
+    ) async {
+      await mount(
+        t,
+        size: size,
+        scale: size.width == 320 ? 2 : 1,
+        brightness: Brightness.dark,
+      );
+      await openEffects(t);
+      await tapEffect(t, find.widgetWithText(ChoiceChip, '明亮'));
+      expectEffect(t, '当前生效 · 明亮', selected: '明亮');
+      await tapEffect(t, find.text('10 段均衡器'));
+      await tapEffect(t, find.byKey(const Key('player-effects-band-9')));
+      expectEffect(t, '当前生效 · 自定义');
+      expect(
+        find.byKey(const Key('player-effects-status')).hitTestable(),
+        findsOneWidget,
+      );
+      await tapEffect(t, find.text('重置并关闭'));
+      expectEffect(t, '音效已关闭');
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'download follows the current track; menu captures the opened song',

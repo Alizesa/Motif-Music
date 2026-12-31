@@ -38,6 +38,7 @@ class PlayerUtilityBar extends StatelessWidget {
       final track = playback.currentTrack;
       final timer = playback.sleepTimer;
       final effects = playback.audioEffects;
+      final activeEffect = effects.activeName;
       final download = track == null || onDownload == null
           ? null
           : () => onDownload!(track);
@@ -64,18 +65,20 @@ class PlayerUtilityBar extends StatelessWidget {
             child: _UtilityButton(
               buttonKey: const Key('player-audio-effects'),
               label: '音效',
-              tooltip: !effects.isStateKnown
+              tooltip: effects.isApplying
+                  ? '正在应用音效…'
+                  : !effects.isStateKnown
                   ? '音效状态未确认，请打开设置重试'
-                  : effects.enabled
-                  ? '音效：已开启'
+                  : activeEffect != null
+                  ? '音效：$activeEffect'
                   : '音效：已关闭',
               icon: Icons.equalizer_rounded,
-              badge: !effects.isStateKnown
+              badge: effects.isApplying
+                  ? '…'
+                  : !effects.isStateKnown
                   ? '?'
-                  : effects.enabled
-                  ? 'on'
-                  : 'off',
-              active: effects.enabled && effects.isStateKnown,
+                  : activeEffect ?? 'off',
+              active: activeEffect != null,
               onPressed: () =>
                   unawaited(showPlayerAudioEffects(context, effects)),
             ),

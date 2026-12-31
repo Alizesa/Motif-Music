@@ -2,6 +2,14 @@ import 'package:flutter/foundation.dart';
 
 import 'audio_engine.dart';
 
+/// Editable curves for the existing octave bands, including preamp compensation.
+const audioEffectPresets = <({String name, List<double> gains, double preamp})>[
+  (name: '平直', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0),
+  (name: '低音', gains: [4, 4, 3, 1, 0, 0, 0, 0, 0, 0], preamp: -4),
+  (name: '人声', gains: [-2, -2, -1, 0, 1, 3, 3, 1, 0, -1], preamp: -3),
+  (name: '明亮', gains: [0, 0, 0, 0, 0, 0, 1, 2, 3, 3], preamp: -3),
+];
+
 /// Session-wide settings shared by the player and the audio test page.
 class AudioEffectsController extends ChangeNotifier {
   AudioEffectsController(this.engine);
@@ -22,6 +30,17 @@ class AudioEffectsController extends ChangeNotifier {
   bool get isApplying => _applying;
   bool get isStateKnown => _known;
   String? get error => _error;
+
+  /// Only report confirmed settings, including changes from the audio test page.
+  String? get activeName {
+    if (!_enabled || !_known || _applying) return null;
+    for (final preset in audioEffectPresets) {
+      if (_preamp == preset.preamp && listEquals(_gains, preset.gains)) {
+        return preset.name;
+      }
+    }
+    return '自定义';
+  }
 
   Future<bool> apply({bool? enabled, List<double>? gainsDb, double? preampDb}) {
     final gains = gainsDb == null ? null : List<double>.of(gainsDb);

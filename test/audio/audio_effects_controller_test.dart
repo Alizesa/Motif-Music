@@ -42,6 +42,39 @@ void main() {
     await engine.dispose();
   });
 
+  test('active name matches the accepted curve and preamp together', () async {
+    expect(effects.activeName, isNull);
+    for (final preset in audioEffectPresets) {
+      await effects.apply(
+        enabled: true,
+        gainsDb: preset.gains,
+        preampDb: preset.preamp,
+      );
+      expect(effects.activeName, preset.name);
+      await effects.apply(preampDb: preset.preamp + .5);
+      expect(effects.activeName, '自定义');
+      await effects.apply(
+        preampDb: preset.preamp,
+        gainsDb: [...preset.gains.take(9), preset.gains.last + .5],
+      );
+      expect(effects.activeName, '自定义');
+    }
+  });
+
+  test('pending changes never claim to be the active effect', () async {
+    await effects.apply(enabled: true);
+    expect(effects.activeName, '平直');
+    final wait = Completer<void>();
+    engine.wait = wait.future;
+    final applying = effects.apply(gainsDb: curve, preampDb: -4);
+    await Future<void>.delayed(Duration.zero);
+    expect(effects.isApplying, isTrue);
+    expect(effects.activeName, isNull);
+    wait.complete();
+    expect(await applying, isTrue);
+    expect(effects.activeName, '低音');
+  });
+
   test(
     'bypass writes flat/zero and restores saved settings on enable',
     () async {
@@ -51,11 +84,13 @@ void main() {
       );
       expect(effects.enabled, isTrue);
       expect(await effects.apply(enabled: false), isTrue);
+      expect(effects.activeName, isNull);
       expect(engine.eqWrites.last, flat);
       expect(engine.preampWrites.last, 0);
       expect(effects.gainsDb, curve);
       expect(effects.preampDb, -4);
       expect(await effects.apply(enabled: true), isTrue);
+      expect(effects.activeName, '低音');
       expect(engine.eqWrites.last, curve);
       expect(engine.preampWrites.last, -4);
     },
@@ -80,6 +115,7 @@ void main() {
     expect(engine.eqWrites.last, curve);
     expect(engine.preampWrites.last, -4);
     expect(effects.isStateKnown, isTrue);
+    expect(effects.activeName, '低音');
     expect(effects.error, contains('已恢复'));
   });
 
@@ -87,6 +123,7 @@ void main() {
     engine.failingPreamps = 2;
     expect(await effects.apply(enabled: true, gainsDb: curve), isFalse);
     expect(effects.isStateKnown, isFalse);
+    expect(effects.activeName, isNull);
     expect(effects.error, contains('无法确认'));
     expect(await effects.apply(enabled: false), isTrue);
     expect(effects.isStateKnown, isTrue);
