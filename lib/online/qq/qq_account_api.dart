@@ -321,11 +321,11 @@ class QqAccountApi {
       if (sessions.isCurrent(previous)) {
         _renewFailedEpoch = previous.epoch;
         _renewFailedAt = _now();
-        if ({
-          QqAuthErrorKind.expired,
-          QqAuthErrorKind.rejected,
-          QqAuthErrorKind.disabled,
-        }.contains(error.kind)) {
+        // A generic rejection also covers gateway errors (e.g. HTTP 502).
+        // Only an explicit authentication failure can invalidate the login.
+        if (error.kind == QqAuthErrorKind.expired ||
+            error.kind == QqAuthErrorKind.disabled ||
+            error.httpStatus == 401) {
           await sessions.reject(previous);
         }
       }

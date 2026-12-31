@@ -535,6 +535,50 @@ void main() {
     );
   }
 
+  testPage('a 502 during background renewal preserves login and favorites', (
+    t,
+  ) async {
+    await signInWithExpiringKey();
+    final login = sessions.snapshot;
+    http.reply = (r) async => accountModuleResponse(r, {
+      'songlist': [songJson(mid: 'song42')],
+    });
+    api.likes.startPreloading();
+    await t.pump();
+    expect(api.likes.isLiked(songs.first), isTrue);
+
+    clock.advance(const Duration(hours: 2));
+    authHttp.reply = (_) async => accountResponse('Bad Gateway', status: 502);
+    http.reply = (_) async => accountResponse({}, status: 401);
+    api.likes.refreshIfStale();
+    await t.pump();
+    expect(authHttp.requests, hasLength(1));
+    expect(sessions.isCurrent(login), isTrue);
+    expect(sessions.status, QqSessionStatus.signedIn);
+    expect(api.likes.isLiked(songs.first), isTrue);
+
+    clock.advance(const Duration(minutes: 2));
+    authHttp.reply = (r) async => accountModuleResponse(r, {
+      'musickey': 'renewed-key',
+      'expired_at': expiresInOneHour(),
+    });
+    http.reply = (r) async => accountModuleResponse(r, {'songlist': []});
+    api.likes.refreshIfStale();
+    await t.pump();
+    expect(sessions.isSameLogin(login), isTrue);
+    expect(http.requests.last.cookie, contains('musickey=renewed-key'));
+    expect(api.likes.tracks, isEmpty);
+  });
+
+  testPage('an explicit expiry during renewal still ends the login', (t) async {
+    await signInWithExpiringKey();
+    clock.advance(const Duration(hours: 2));
+    authHttp.reply = (r) async => accountModuleResponse(r, {}, code: 1000);
+    await api.likes.refresh();
+    expect(sessions.status, QqSessionStatus.expired);
+    expect(http.requests, isEmpty);
+  });
+
   testPage(
     'renewal before reading and writing preserves the open list and new key',
     (t) async {
