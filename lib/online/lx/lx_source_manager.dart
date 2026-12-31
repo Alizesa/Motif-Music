@@ -218,6 +218,7 @@ final class LxSourceManager extends ChangeNotifier {
         _notice = updating
             ? '已同步 Release ${github?.tag ?? ''}，脚本内容未变化。'
             : '脚本已存在，已关联下载地址。';
+        _updateMessages[previous.id] = _notice!;
         return;
       }
       if (updating && previous?.digest == document.digest) {
@@ -266,6 +267,7 @@ final class LxSourceManager extends ChangeNotifier {
         : version != oldVersion
         ? '已更新「${source.name}」：${oldVersion.isEmpty ? '未标注版本' : oldVersion} → ${version.isEmpty ? '未标注版本' : version}。'
         : '已更新「${source.name}」的脚本内容（${version.isEmpty ? '未标注版本' : version}）。';
+    _updateMessages[source.id] = _notice!;
   }
 
   Future<bool> configure(String id, {required bool enable}) =>

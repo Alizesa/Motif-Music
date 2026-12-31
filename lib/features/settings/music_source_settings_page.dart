@@ -9,12 +9,12 @@ import '../../online/domain/music_source_registry.dart';
 import '../../online/lx/lx_native_worker.dart' show pickAndroidLxScript;
 import '../../online/lx/lx_script_file.dart';
 import '../../online/lx/lx_ordered_source.dart';
-import '../../online/lx/lx_music_platform.dart';
 import '../../online/lx/lx_source_manager.dart';
 import '../../online/lx/lx_source_store.dart' show LxStoredSource;
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
 import 'settings_layout.dart';
+import 'music_source_details_dialog.dart';
 
 class MusicSourceSettingsPage extends StatefulWidget {
   const MusicSourceSettingsPage({
@@ -98,7 +98,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
     }
   }
 
-  Future<void> _remove(LxSourceManager manager, LxStoredSource source) async {
+  Future<bool> _remove(LxSourceManager manager, LxStoredSource source) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -116,15 +116,26 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
         ],
       ),
     );
-    if (mounted && confirmed == true) await manager.remove(source.id);
+    return mounted && confirmed == true && await manager.remove(source.id);
   }
 
-  Future<void> _importUrl(LxSourceManager manager) async {
+  Future<void> _importUrl(LxSourceManager manager, [String? replace]) async {
     final value = await showDialog<String>(
       context: context,
-      builder: (_) => const _SourceUrlDialog(),
+      builder: (_) => _SourceUrlDialog(
+        initialUrl: replace == null
+            ? null
+            : manager.sources
+                  .where((s) => s.id == replace)
+                  .firstOrNull
+                  ?.origin
+                  ?.toString(),
+        updating: replace != null,
+      ),
     );
-    if (mounted && value != null && await manager.importUrl(value)) {
+    if (mounted &&
+        value != null &&
+        await manager.importUrl(value, replaceId: replace)) {
       _importNotice(manager);
     }
   }
@@ -135,10 +146,21 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
         .showSnackBar(SnackBar(content: Text(manager.notice!)));
   }
 
+  Future<void> _details(LxSourceManager manager, String id) => showDialog<void>(
+    context: context,
+    builder: (_) => MusicSourceDetailsDialog(
+      manager: manager,
+      sourceId: id,
+      importLocal: () => _import(manager, id),
+      importUrl: () => _importUrl(manager, id),
+      remove: (source) => _remove(manager, source),
+    ),
+  );
+
   Widget _scriptOptions(LxSourceManager manager) {
     final canEdit = manager.ready && !manager.busy && !_picking;
     return SettingsSection(
-      title: '脚本音源',
+      title: '脚本音源（${manager.sources.length}）',
       children: [
         Padding(
           padding: const EdgeInsets.all(16),
@@ -154,7 +176,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                         ? () => unawaited(_import(manager))
                         : null,
                     icon: const Icon(Icons.file_upload_outlined),
-                    label: const Text('导入音源'),
+                    label: const Text('本地导入'),
                   ),
                   OutlinedButton.icon(
                     onPressed: canEdit
@@ -178,168 +200,38 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
                 ],
               ),
               const SizedBox(height: 8),
-              const SettingsDescription(
-                '支持 UTF-8 编码的 .js 文件，最大 $lxScriptLimitMiB MiB。'
-                '请只导入可信音源：脚本提供的 HTTP 地址按明文连接。',
-              ),
+              const SettingsDescription('UTF-8 .js · 最大 $lxScriptLimitMiB MiB'),
             ],
           ),
         ),
         if (manager.busy || !manager.ready && manager.error == null)
           const LinearProgressIndicator(),
-        if (manager.sources.isNotEmpty)
-          ExpansionTile(
-            key: const PageStorageKey('manage-scripts'),
-            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-            shape: const Border(),
-            collapsedShape: const Border(),
-            title: Text('管理已导入的音源（${manager.sources.length}）'),
-            children: [
-              for (final source in manager.sources)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    SwitchListTile(
-                      key: ValueKey('source-${source.id}'),
-                      title: Text(source.name),
-                      subtitle: Text(
-                        [
-                          if (source.info['version'] case final version?
-                              when version.isNotEmpty)
-                            version,
-                          for (final entry
-                              in source.capabilities.byPlatform.entries)
-                            '${entry.key.label}：${entry.value.map((q) => q.label).join(' / ')}',
-                        ].join(' · '),
-                      ),
-                      value: source.enabled,
-                      onChanged: !canEdit
-                          ? null
-                          : (enable) => unawaited(
-                              manager.configure(source.id, enable: enable),
-                            ),
-                    ),
-                    if (source.capabilities.byPlatform.length > 1 ||
-                        source.platform != null)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Text(
-                              '取址通道',
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                            const SizedBox(height: 4),
-                            const SettingsDescription(
-                              '固定后不再尝试此脚本的其他平台。更改会停止此音源的当前任务。',
-                            ),
-                            const SizedBox(height: 8),
-                            InputDecorator(
-                              decoration: const InputDecoration(
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                ),
-                              ),
-                              child: DropdownButtonHideUnderline(
-                                child: DropdownButton<String>(
-                                  key: ValueKey('platform-${source.id}'),
-                                  value: source.platform?.name ?? 'auto',
-                                  isExpanded: true,
-                                  items: [
-                                    const DropdownMenuItem(
-                                      value: 'auto',
-                                      child: Text('自动换源'),
-                                    ),
-                                    for (final p in LxPlatform.values)
-                                      if (source.capabilities.byPlatform
-                                              .containsKey(p) ||
-                                          source.platform == p)
-                                        DropdownMenuItem(
-                                          value: p.name,
-                                          child: Text('仅用${p.label}'),
-                                        ),
-                                  ],
-                                  onChanged: !canEdit
-                                      ? null
-                                      : (value) {
-                                          if (value == null) return;
-                                          unawaited(
-                                            manager.selectPlatform(
-                                              source.id,
-                                              value == 'auto'
-                                                  ? null
-                                                  : LxPlatform.values.byName(
-                                                      value,
-                                                    ),
-                                            ),
-                                          );
-                                        },
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (source.releaseSource != null)
-                      SwitchListTile(
-                        title: const Text('自动更新'),
-                        subtitle: const Text('启动后检查 GitHub Releases'),
-                        value: source.autoUpdate,
-                        onChanged: canEdit
-                            ? (value) => unawaited(
-                                manager.setAutoUpdate(source.id, value),
-                              )
-                            : null,
-                      ),
-                    if (manager.updateMessage(source.id) case final message?)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: SettingsDescription(
-                          message,
-                          isError: message.startsWith('更新失败'),
-                        ),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Wrap(
-                        spacing: 8,
-                        children: [
-                          if (source.releaseSource != null)
-                            TextButton(
-                              onPressed: canEdit
-                                  ? () async {
-                                      if (await manager.checkForUpdates(
-                                        id: source.id,
-                                      )) {
-                                        _importNotice(manager);
-                                      }
-                                    }
-                                  : null,
-                              child: const Text('检查新版'),
-                            ),
-                          TextButton(
-                            onPressed: canEdit
-                                ? () => unawaited(_import(manager, source.id))
-                                : null,
-                            child: const Text('替换脚本'),
-                          ),
-                          TextButton(
-                            onPressed: canEdit
-                                ? () => unawaited(_remove(manager, source))
-                                : null,
-                            child: const Text('移除'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-            ],
+        for (final source in manager.sources)
+          ListTile(
+            key: ValueKey('source-${source.id}'),
+            title: Text(
+              source.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              [
+                if (source.info['version'] case final version?
+                    when version.isNotEmpty)
+                  version,
+                source.capabilities.byPlatform.keys
+                    .map((p) => p.label)
+                    .join(' / '),
+                source.enabled ? '已启用' : '已停用',
+              ].join(' · '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => unawaited(_details(manager, source.id)),
           ),
+        if (manager.ready && manager.sources.isEmpty)
+          const ListTile(title: Text('暂无导入音源')),
         if (manager.error case final error?)
           Padding(
             padding: const EdgeInsets.all(16),
@@ -395,7 +287,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
       controlAffinity: ListTileControlAffinity.leading,
       contentPadding: const EdgeInsets.symmetric(horizontal: 12),
       title: Text(names[id]!, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: active.containsKey(id) ? null : const Text('已停用，尝试时跳过'),
+      subtitle: active.containsKey(id) ? null : const Text('已停用'),
       value: selected,
       onChanged: !canEdit || primary == null
           ? null
@@ -481,7 +373,7 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
               title: '备用来源',
               description: checked.isEmpty && unchecked.isEmpty
                   ? '暂无其他可选音源。'
-                  : '勾选后从上到下尝试，拖动手柄可调整顺序。',
+                  : '从上到下尝试，可拖动排序。',
             ),
           ],
         ],
@@ -576,14 +468,16 @@ class _MusicSourceSettingsPageState extends State<MusicSourceSettingsPage> {
 }
 
 class _SourceUrlDialog extends StatefulWidget {
-  const _SourceUrlDialog();
+  const _SourceUrlDialog({this.initialUrl, this.updating = false});
+  final String? initialUrl;
+  final bool updating;
 
   @override
   State<_SourceUrlDialog> createState() => _SourceUrlDialogState();
 }
 
 class _SourceUrlDialogState extends State<_SourceUrlDialog> {
-  final _controller = TextEditingController();
+  late final _controller = TextEditingController(text: widget.initialUrl);
 
   @override
   void dispose() {
@@ -593,7 +487,8 @@ class _SourceUrlDialogState extends State<_SourceUrlDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('网络导入'),
+    title: Text(widget.updating ? '网络更新' : '网络导入'),
+    scrollable: true,
     content: SizedBox(
       width: 440,
       child: TextField(
@@ -604,6 +499,8 @@ class _SourceUrlDialogState extends State<_SourceUrlDialog> {
         decoration: const InputDecoration(
           labelText: '音源下载地址',
           hintText: 'https://…/source.js',
+          helperText: '支持脚本直链或 GitHub Release 地址',
+          helperMaxLines: 2,
         ),
         onSubmitted: (value) => Navigator.pop(context, value),
       ),
@@ -615,7 +512,7 @@ class _SourceUrlDialogState extends State<_SourceUrlDialog> {
       ),
       FilledButton(
         onPressed: () => Navigator.pop(context, _controller.text),
-        child: const Text('导入'),
+        child: Text(widget.updating ? '更新' : '导入'),
       ),
     ],
   );

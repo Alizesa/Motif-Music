@@ -223,7 +223,7 @@ void main() {
           expect(find.text('域名授权'), findsNothing);
           final channel = find.byKey(ValueKey('platform-$id'));
           expect(channel, findsNothing);
-          final management = find.byKey(const PageStorageKey('manage-scripts'));
+          final management = find.byKey(ValueKey('source-$id'));
           await tester.scrollUntilVisible(management, 180);
           await tester.pumpAndSettle();
           await tester.tap(management);
@@ -231,9 +231,16 @@ void main() {
           await tester.scrollUntilVisible(
             channel,
             200,
-            scrollable: find.byType(Scrollable).first,
+            scrollable: find
+                .descendant(
+                  of: find.byType(AlertDialog),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
           );
           await tester.pumpAndSettle();
+          expect(find.text('音源详情'), findsOneWidget);
+          expect(find.text('本地更新'), findsOneWidget);
           final select = tester.widget<DropdownButton<String>>(channel);
           expect(select.items!.map((item) => item.value), ['auto', 'tx', 'kg']);
           // The menu callback commits a real file: invoke it on the real async
