@@ -207,6 +207,20 @@ class OnlinePlaybackController extends ChangeNotifier {
   Duration _duration = Duration.zero;
 
   bool _officialStandard = false;
+  String? _catalogQuality;
+
+  /// The tier used for this stream can differ from the saved preference.
+  /// For a file only show metadata actually read from it.
+  String? get currentQualityLabel =>
+      _current == null ? _fileQualityLabel(_localFile) : _catalogQuality;
+
+  static String? _fileQualityLabel(LocalAudioFile? file) {
+    final quality = file?.quality;
+    if (quality?.isLossless == true) return '无损';
+    if (quality?.bitrateKbps case final bitrate?) return '$bitrate kbps';
+    return null;
+  }
+
   String? get qualityNotice =>
       _current != null && _officialStandard ? 'QQ 音乐 · 标准音质' : null;
   QqTrack? get currentTrack => _current;
@@ -770,6 +784,9 @@ class OnlinePlaybackController extends ChangeNotifier {
         _localFile = null;
         _current = track;
         _officialStandard = resolved.stream?.accountStandardOnly ?? false;
+        _catalogQuality =
+            resolved.stream?.effectiveQuality.label ??
+            _fileQualityLabel(resolved.localFile);
         _catalogLocal = resolved.localFile != null;
         _seekAllowed = seekable ?? true;
         _external = null;

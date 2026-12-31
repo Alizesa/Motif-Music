@@ -45,6 +45,7 @@ typedef _Details = ({
   String? title,
   String artist,
   String? album,
+  String? quality,
   String? qualityNotice,
   bool canRetry,
   String? error,
@@ -63,6 +64,7 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
       title: p.currentTitle,
       artist: p.currentArtist,
       album: p.currentAlbum,
+      quality: p.currentQualityLabel,
       qualityNotice: p.qualityNotice,
       canRetry: p.canRetry,
       error: p.error,
@@ -274,7 +276,6 @@ class _CoverPane extends StatelessWidget {
   final VoidCallback onRetry;
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final title = switch (info.title?.trim()) {
       null => '选择一首喜欢的歌曲',
       '' => '未知曲目',
@@ -283,62 +284,121 @@ class _CoverPane extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final width = math.min(box.maxWidth * .84, 420.0);
-        final size = math.min(width, math.max(80.0, box.maxHeight * .68));
+        final wide = box.maxHeight < 220 && box.maxWidth >= 500;
+        final gap = box.maxHeight < 360 && !wide ? 8.0 : 24.0;
+        final scaler = MediaQuery.textScalerOf(context);
+        final lines =
+            math.max(48.0, scaler.scale(24) * 1.2) + 8 + scaler.scale(14) * 1.5;
+        final size = wide
+            ? (box.maxHeight - 8).clamp(64.0, 160.0)
+            : math.min(width, math.max(80.0, box.maxHeight - 24 - gap - lines));
+        final infoWidth = wide
+            ? math.min(width, box.maxWidth - size - gap - 48)
+            : math.max(size, math.min(width, 300.0));
         return Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: SizedBox(
-              width: math.max(size, math.min(width, 300.0)),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SongArtwork(track: info.track, size: size),
-                  SizedBox(height: box.maxHeight < 360 ? 8 : 24),
-                  Row(
+            padding: EdgeInsets.symmetric(vertical: wide ? 4 : 12),
+            child: Flex(
+              direction: wide ? Axis.horizontal : Axis.vertical,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SongArtwork(track: info.track, size: size),
+                SizedBox(width: gap, height: gap),
+                SizedBox(
+                  width: infoWidth,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: PlayerTrackTitle(
-                          title,
-                          key: ValueKey(info.track?.identity),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: PlayerTrackTitle(
+                              title,
+                              key: ValueKey(info.track?.identity),
+                            ),
+                          ),
+                          if (info.title != null) ...[
+                            const SizedBox(width: 12),
+                            const IconButton(
+                              key: Key('player-favorite'),
+                              tooltip: '添加到我喜欢',
+                              iconSize: 30,
+                              onPressed: null,
+                              icon: Icon(Icons.favorite_border_rounded),
+                            ),
+                          ],
+                        ],
                       ),
-                      if (info.title != null) ...[
-                        const SizedBox(width: 12),
-                        const IconButton(
-                          key: Key('player-favorite'),
-                          tooltip: '添加到我喜欢',
-                          iconSize: 30,
-                          onPressed: null,
-                          icon: Icon(Icons.favorite_border_rounded),
+                      if (info.artist.trim().isNotEmpty || info.quality != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: _ArtistLine(info: info),
                         ),
+                      if (info.error case final error?) ...[
+                        const SizedBox(height: 12),
+                        Text(error, textAlign: TextAlign.center),
+                        if (info.canRetry)
+                          TextButton(
+                            onPressed: onRetry,
+                            child: const Text('重试'),
+                          ),
                       ],
                     ],
                   ),
-                  if (info.artist.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        info.artist,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  if (info.qualityNotice case final label?)
-                    Text(label, style: theme.textTheme.bodySmall),
-                  if (info.error case final error?) ...[
-                    const SizedBox(height: 12),
-                    Text(error, textAlign: TextAlign.center),
-                    if (info.canRetry)
-                      TextButton(onPressed: onRetry, child: const Text('重试')),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _ArtistLine extends StatelessWidget {
+  const _ArtistLine({required this.info});
+  final _Details info;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurfaceVariant;
+    final artist = info.artist.trim();
+    return Row(
+      key: const Key('player-artist-line'),
+      children: [
+        if (artist.isNotEmpty)
+          Flexible(
+            child: Text(
+              artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(color: color),
+            ),
+          ),
+        if (info.quality case final quality?) ...[
+          if (artist.isNotEmpty) const SizedBox(width: 10),
+          Tooltip(
+            message: info.qualityNotice ?? '播放音质：$quality',
+            child: Container(
+              key: const Key('player-quality'),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                border: Border.all(color: theme.colorScheme.outline),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(
+                quality,
+                maxLines: 1,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: color,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

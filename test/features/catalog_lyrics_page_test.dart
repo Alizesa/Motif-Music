@@ -126,6 +126,7 @@ void main() {
     bool catalog = true,
     Size size = const Size(390, 844),
     double scale = 1,
+    Brightness brightness = Brightness.light,
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
@@ -153,6 +154,7 @@ void main() {
     await t.pumpWidget(
       MaterialApp(
         navigatorKey: navigator,
+        theme: ThemeData(brightness: brightness),
         builder: (ctx, child) => MediaQuery(
           data: MediaQuery.of(ctx)
               .copyWith(textScaler: TextScaler.linear(scale)),
@@ -608,17 +610,72 @@ void main() {
   }
 
   testWidgets(
-    'only capped QQ account playback displays its standard quality notice on the cover',
+    'the badge follows the resolved tier and keeps the account cap in a tooltip',
     (t) async {
       source.reply = standardStream;
       await mount(t);
-      expect(find.text('QQ 音乐 · 标准音质'), findsOneWidget);
-      source.reply = null;
+      expect(find.text('标准'), findsOneWidget);
+      expect(find.byTooltip('QQ 音乐 · 标准音质'), findsOneWidget);
+      source.reply = (_, q) async => OnlineStream(
+        uri: Uri.https('media.example', '/second'),
+        sourceId: 'qq',
+        requestedQuality: q,
+        effectiveQuality: OnlineQuality.lossless,
+      );
       await player.select(1);
       await t.pumpAndSettle();
-      expect(find.text('QQ 音乐 · 标准音质'), findsNothing);
+      expect(find.byTooltip('QQ 音乐 · 标准音质'), findsNothing);
+      expect(find.text('无损'), findsOneWidget);
+      await player.playLocal(playbackFile(1));
+      await t.pumpAndSettle();
+      expect(find.text('128 kbps'), findsOneWidget);
+      await engine.openQueue([
+        const AudioTrack(uri: 'file:///unknown.flac', title: 'Unknown'),
+      ]);
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('player-quality')), findsNothing);
     },
   );
+
+  for (final brightness in Brightness.values) {
+    testWidgets('artist and outlined quality stay on one line in $brightness', (
+      t,
+    ) async {
+      await mount(t, brightness: brightness);
+      final line = find.byKey(const Key('player-artist-line'));
+      final badge = find.byKey(const Key('player-quality'));
+      final artist = find.descendant(of: line, matching: find.text('Artist'));
+      final title = find.byType(PlayerTrackTitle);
+      expect(t.getRect(artist).left, t.getRect(title).left);
+      expect(t.getRect(artist).top, greaterThan(t.getRect(title).bottom));
+      expect(t.getRect(badge).left, closeTo(t.getRect(artist).right + 10, .1));
+      final theme = Theme.of(t.element(line));
+      expect(theme.brightness, brightness);
+      final decoration =
+          t.widget<Container>(badge).decoration! as BoxDecoration;
+      expect(decoration.border, Border.all(color: theme.colorScheme.outline));
+      expect(
+        t.widget<Text>(artist).style!.color,
+        theme.colorScheme.onSurfaceVariant,
+      );
+
+      t.view.physicalSize = const Size(320, 568);
+      const name = '特别长的歌手名称、第二位演唱者、第三位演唱者';
+      await player.playQueue([
+        QqTrack(mid: 'solo', title: 'Song', artists: const [name], album: ''),
+      ]);
+      await t.pumpAndSettle();
+      final longName = find.descendant(of: line, matching: find.text(name));
+      expect(t.widget<Text>(longName).maxLines, 1);
+      expect(t.getRect(longName).right, lessThan(t.getRect(badge).left));
+      expect(
+        t.getRect(badge).right,
+        lessThanOrEqualTo(t.getRect(line).right + .1),
+      );
+      expect(t.getCenter(badge).dy, closeTo(t.getCenter(longName).dy, .1));
+      expect(t.takeException(), isNull);
+    });
+  }
 
   for (final scale in [1.0, 2.0]) {
     testWidgets('queue rows fit both lines at text scale $scale', (t) async {
@@ -1114,6 +1171,12 @@ void main() {
       'three pages retain usable playback and lyric controls at $size',
       (t) async {
         await mount(t, size: size, scale: size.width == 320 ? 2 : 1);
+        final pane = t.getRect(find.byKey(const Key('play-detail-pages')));
+        for (final key in ['player-favorite', 'player-quality']) {
+          final rect = t.getRect(find.byKey(Key(key)));
+          expect(rect.top, greaterThanOrEqualTo(pane.top));
+          expect(rect.bottom, lessThanOrEqualTo(pane.bottom));
+        }
         await tab(t, '歌词');
         await t.pumpAndSettle();
         expect(
