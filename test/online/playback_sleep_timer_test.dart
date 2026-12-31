@@ -89,13 +89,18 @@ void main() {
   });
 
   for (final mode in PlaybackMode.values) {
-    testWidgets('end of current song pauses before advancing in ${mode.name}', (
+    testWidgets('after deadline EOF pauses before advancing in ${mode.name}', (
       t,
     ) async {
       await initialize();
       await settings.save(settings.value.copyWith(mode: mode));
       await playback.playQueue(tracks);
-      playback.sleepTimer.stopAfterCurrentTrack();
+      playback.sleepTimer.setFinishCurrentTrack(true);
+      playback.sleepTimer.start(const Duration(minutes: 1));
+      await t.pump(const Duration(minutes: 1));
+      expect(engine.pauseCount, 0);
+      expect(playback.isPlaying, isTrue);
+      expect(playback.sleepTimer.isWaitingForTrack, isTrue);
       engine.completeTrack();
       await t.pump();
       expect(engine.openCount, 1);
@@ -106,20 +111,75 @@ void main() {
     });
   }
 
-  testWidgets('manual navigation cancels only end-of-current mode', (t) async {
+  testWidgets('manual navigation cancels only the wait after expiry', (
+    t,
+  ) async {
     await initialize();
     await playback.playQueue(tracks);
-    playback.sleepTimer.stopAfterCurrentTrack();
-    await playback.next();
-    await t.pump();
-    expect(playback.sleepTimer.isActive, isFalse);
+    playback.sleepTimer.setFinishCurrentTrack(true);
     playback.sleepTimer.start(const Duration(minutes: 10));
     await playback.next();
     await t.pump();
-    expect(playback.sleepTimer.isActive, isTrue);
+    expect(playback.sleepTimer.mode, SleepTimerMode.duration);
     await t.pump(const Duration(minutes: 10));
-    expect(engine.pauseCount, 1);
+    expect(playback.sleepTimer.isWaitingForTrack, isTrue);
+    await playback.next();
+    await t.pump();
+    expect(playback.sleepTimer.isActive, isFalse);
+    expect(engine.pauseCount, 0);
     expect(playback.currentTrack, tracks.last);
+  });
+
+  testWidgets('EOF before expiry advances, EOF after expiry stops', (t) async {
+    await initialize();
+    await playback.playQueue(tracks);
+    playback.sleepTimer.setFinishCurrentTrack(true);
+    playback.sleepTimer.start(const Duration(minutes: 2));
+    await t.pump(const Duration(minutes: 1));
+    engine.completeTrack();
+    await t.pump();
+    expect(playback.currentTrack, tracks[1]);
+    await t.pump(const Duration(minutes: 1));
+    expect(engine.pauseCount, 0);
+    engine.completeTrack();
+    await t.pump();
+    expect(engine.openCount, 2);
+    expect(engine.pauseCount, 1);
+    expect(playback.currentTrack, tracks[1]);
+    expect(playback.sleepTimer.isActive, isFalse);
+  });
+
+  testWidgets('a local track can finish without being reopened', (t) async {
+    await initialize();
+    await playback.playLocal(playbackFile(1));
+    playback.sleepTimer.setFinishCurrentTrack(true);
+    playback.sleepTimer.start(const Duration(minutes: 1));
+    await t.pump(const Duration(minutes: 1));
+    expect(engine.pauseCount, 0);
+    engine.completeTrack();
+    await t.pump();
+    expect(engine.openCount, 1);
+    expect(engine.pauseCount, 1);
+    expect(playback.sleepTimer.isActive, isFalse);
+  });
+
+  testWidgets('a paused song at expiry does not leave a pending wait', (
+    t,
+  ) async {
+    await initialize();
+    await playback.playQueue(tracks);
+    await t.pump();
+    playback.sleepTimer.setFinishCurrentTrack(true);
+    playback.sleepTimer.start(const Duration(minutes: 1));
+    await playback.togglePlay();
+    await t.pump(const Duration(minutes: 1));
+    expect(playback.isPlaying, isFalse);
+    expect(playback.sleepTimer.isActive, isFalse);
+    await playback.togglePlay();
+    await t.pump();
+    engine.completeTrack();
+    await t.pump();
+    expect(playback.currentTrack, tracks[1]);
   });
 
   testWidgets('deadline during URL resolution also pauses the eventual open', (
@@ -130,6 +190,7 @@ void main() {
     final resolving = Completer<OnlineStream>();
     source.reply = (_, _) => resolving.future;
     final loading = playback.next();
+    playback.sleepTimer.setFinishCurrentTrack(true);
     playback.sleepTimer.start(const Duration(seconds: 1));
     await t.pump(const Duration(seconds: 1));
     expect(engine.pauseCount, 1);
@@ -177,6 +238,7 @@ void main() {
       ], nextRecommendationBatch: (_, _) => batch.future);
       await t.pump();
       expect(playback.continuation.isLoading, isTrue);
+      playback.sleepTimer.setFinishCurrentTrack(true);
       playback.sleepTimer.start(const Duration(seconds: 1));
       engine.completeTrack();
       await t.pump();

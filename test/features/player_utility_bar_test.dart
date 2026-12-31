@@ -530,16 +530,51 @@ void main() {
   }
 
   testWidgets(
-    'timer opens, updates its badge and pauses through the session controller',
+    'timer only offers duration and clock, then waits for the playing song',
     (t) async {
       await mount(t);
-      await t.tap(find.byKey(const Key('player-sleep-timer')));
-      await t.pumpAndSettle();
-      await t.tap(find.text('10 分钟后'));
+      await openTimer(t);
+      expect(find.text('定时已关闭'), findsOneWidget);
+      expect(find.text('关闭定时'), findsNothing);
+      for (final minutes in [10, 20, 30, 60, 90, 120]) {
+        expect(find.text('$minutes 分钟后'), findsNothing);
+      }
+      expect(find.text('时钟时间'), findsOneWidget);
+      final toggle = find.byKey(const Key('sleep-timer-finish-track'));
+      expect(t.widget<SwitchListTile>(toggle).value, isFalse);
+      await selectTimerOption(t, '播完当前歌曲');
+      expect(playback.sleepTimer.isActive, isFalse);
+      expect(t.widget<SwitchListTile>(toggle).value, isTrue);
+      await selectTimerOption(t, '自定义时长');
+      await t.enterText(find.byKey(const Key('sleep-timer-minutes')), '10');
+      await t.tap(find.widgetWithText(FilledButton, '确定'));
       await t.pumpAndSettle();
       expect(find.text('on'), findsOneWidget);
+      await openTimer(t);
+      expect(t.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(
+        t
+            .widget<ListTile>(
+              find.byKey(const Key('sleep-timer-custom-duration')),
+            )
+            .selected,
+        isTrue,
+      );
+      final deadline = playback.sleepTimer.deadline;
+      await selectTimerOption(t, '播完当前歌曲');
+      expect(playback.sleepTimer.deadline, deadline);
+      expect(find.textContaining('暂停播放'), findsOneWidget);
+      await selectTimerOption(t, '播完当前歌曲');
+      expect(playback.sleepTimer.deadline, deadline);
       await t.pump(const Duration(minutes: 10));
       await t.pumpAndSettle();
+      expect(find.text('已到点，当前歌曲播完后暂停'), findsOneWidget);
+      expect(find.text('待停'), findsOneWidget);
+      expect(playback.isPlaying, isTrue);
+      expect(engine.pauseCount, 0);
+      engine.completeTrack();
+      await t.pumpAndSettle();
+      expect(find.text('定时已关闭'), findsOneWidget);
       expect(playback.isPlaying, isFalse);
       expect(engine.pauseCount, 1);
       expect(find.text('off'), findsNWidgets(2));
@@ -622,6 +657,12 @@ void main() {
     expect(playback.sleepTimer.deadline, midnight);
     expect(find.text('on'), findsOneWidget);
     await openTimer(t);
+    expect(
+      t
+          .widget<ListTile>(find.byKey(const Key('sleep-timer-clock-time')))
+          .selected,
+      isTrue,
+    );
     expect(
       t.widget<Text>(find.byKey(const Key('sleep-timer-status'))).data,
       contains('明天 00:00'),

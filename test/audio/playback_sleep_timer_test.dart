@@ -9,6 +9,7 @@ void main() {
     var elapsed = 0;
     final timer = PlaybackSleepTimer(
       now: () => now,
+      canFinishCurrentTrack: () => true,
       onElapsed: () async => elapsed++,
     );
     addTearDown(timer.dispose);
@@ -89,12 +90,13 @@ void main() {
       var elapsed = 0;
       final timer = PlaybackSleepTimer(
         now: () => scenario.now,
+        canFinishCurrentTrack: () => true,
         onElapsed: () async => elapsed++,
       );
       addTearDown(timer.dispose);
 
       timer.startAt(hour: scenario.hour, minute: scenario.minute);
-      expect(timer.mode, SleepTimerMode.duration);
+      expect(timer.mode, SleepTimerMode.clock);
       expect(timer.deadline, scenario.deadline);
       expect(timer.isActive, isTrue);
       await t.pump(
@@ -115,6 +117,7 @@ void main() {
     var elapsed = 0;
     final timer = PlaybackSleepTimer(
       now: () => now,
+      canFinishCurrentTrack: () => true,
       onElapsed: () async => elapsed++,
     );
     addTearDown(timer.dispose);
@@ -136,19 +139,76 @@ void main() {
     expect(elapsed, 0);
     expect(timer.deadline, isNull);
     expect(timer.mode, SleepTimerMode.off);
+  });
 
-    timer.startAt(hour: 13, minute: 0);
-    timer.stopAfterCurrentTrack();
-    await t.pump(const Duration(hours: 1));
+  testWidgets('clock waits only for the song playing at the deadline', (
+    t,
+  ) async {
+    var elapsed = 0;
+    var playing = false;
+    final timer = PlaybackSleepTimer(
+      now: () => DateTime(2026, 12, 31, 23, 59),
+      canFinishCurrentTrack: () => playing,
+      onElapsed: () async => elapsed++,
+    );
+    addTearDown(timer.dispose);
+
+    timer.setFinishCurrentTrack(true);
+    expect(timer.isActive, isFalse);
+    timer.startAt(hour: 0, minute: 0);
+    expect(timer.completeCurrentTrack(), isFalse);
+    await t.pump(const Duration(seconds: 59));
+    timer.trackChanged();
+    playing = true;
+    expect(timer.deadline, DateTime(2027));
+    await t.pump(const Duration(seconds: 1));
     expect(elapsed, 0);
-    expect(timer.mode, SleepTimerMode.endOfTrack);
+    expect(timer.isWaitingForTrack, isTrue);
+    expect(timer.deadline, isNull);
     expect(timer.completeCurrentTrack(), isTrue);
+    expect(timer.completeCurrentTrack(), isFalse);
+    expect(timer.isActive, isFalse);
+    expect(elapsed, 1);
+  });
+
+  testWidgets('switch changes preserve the deadline and can cancel waiting', (
+    t,
+  ) async {
+    var elapsed = 0;
+    final timer = PlaybackSleepTimer(
+      canFinishCurrentTrack: () => true,
+      onElapsed: () async => elapsed++,
+    );
+    addTearDown(timer.dispose);
+    timer.start(const Duration(minutes: 1));
+    final deadline = timer.deadline;
+    await t.pump(const Duration(seconds: 30));
+    timer.setFinishCurrentTrack(true);
+    expect(timer.deadline, deadline);
+    await t.pump(const Duration(seconds: 30));
+    expect(timer.isWaitingForTrack, isTrue);
+    timer.setFinishCurrentTrack(false);
+    expect(timer.isActive, isFalse);
+    expect(timer.completeCurrentTrack(), isFalse);
+    expect(elapsed, 0);
+
+    timer.setFinishCurrentTrack(true);
+    timer.start(const Duration(minutes: 1));
+    await t.pump(const Duration(minutes: 1));
+    expect(timer.isWaitingForTrack, isTrue);
+    timer.start(const Duration(minutes: 2));
+    expect(timer.completeCurrentTrack(), isFalse);
+    timer.setFinishCurrentTrack(false);
+    await t.pump(const Duration(minutes: 2));
     expect(elapsed, 1);
   });
 
   testWidgets('invalid input preserves the existing timer', (t) async {
     var elapsed = 0;
-    final timer = PlaybackSleepTimer(onElapsed: () async => elapsed++);
+    final timer = PlaybackSleepTimer(
+      canFinishCurrentTrack: () => true,
+      onElapsed: () async => elapsed++,
+    );
     addTearDown(timer.dispose);
     timer.start(const Duration(minutes: 37));
     final deadline = timer.deadline;

@@ -1,109 +1,169 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../audio/playback_sleep_timer.dart';
-import '../../online/application/online_playback_controller.dart';
 
 Future<void> showPlayerSleepTimer(
   BuildContext context,
-  OnlinePlaybackController playback,
+  PlaybackSleepTimer timer,
 ) => showModalBottomSheet<void>(
   context: context,
   showDragHandle: true,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (context) => AnimatedBuilder(
-    animation: Listenable.merge([playback, playback.sleepTimer]),
-    builder: (context, _) {
-      final timer = playback.sleepTimer;
-      final deadline = timer.deadline;
-      final status = switch (timer.mode) {
-        SleepTimerMode.off => '定时已关闭',
-        SleepTimerMode.endOfTrack => '将在当前歌曲播完后暂停，手动切歌会取消',
-        SleepTimerMode.duration =>
-          '将在 ${_formatDeadline(context, deadline!)} 暂停播放',
-      };
-      return ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * .8,
-          maxWidth: 640,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  builder: (context) => SafeArea(
+    top: false,
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .8,
+        maxWidth: 640,
+      ),
+      child: ListenableBuilder(
+        listenable: timer,
+        builder: (context, _) => _SleepTimerSheet(timer: timer),
+      ),
+    ),
+  ),
+);
+
+class _SleepTimerSheet extends StatelessWidget {
+  const _SleepTimerSheet({required this.timer});
+
+  final PlaybackSleepTimer timer;
+
+  Future<void> _chooseDuration(BuildContext context) async {
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (_) => const _CustomDurationDialog(),
+    );
+    if (minutes == null || !context.mounted) return;
+    timer.start(Duration(minutes: minutes));
+    Navigator.pop(context);
+  }
+
+  Future<void> _chooseTime(BuildContext context) async {
+    final deadline = timer.deadline;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: deadline == null
+          ? TimeOfDay.now()
+          : TimeOfDay.fromDateTime(deadline.toLocal()),
+      helpText: '选择定时时刻',
+      cancelText: '取消',
+      confirmText: '确定',
+      hourLabelText: '时',
+      minuteLabelText: '分',
+    );
+    if (time == null || !context.mounted) return;
+    timer.startAt(hour: time.hour, minute: time.minute);
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final statusColor = timer.isActive
+        ? colors.primary
+        : colors.onSurfaceVariant;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('定时停止播放', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Row(
             children: [
-              Text('定时停止播放', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 8),
-              Text(status, key: const Key('sleep-timer-status')),
-              const SizedBox(height: 8),
-              for (final minutes in [10, 20, 30, 60, 90, 120])
-                ListTile(
-                  title: Text('$minutes 分钟后'),
-                  onTap: () {
-                    timer.start(Duration(minutes: minutes));
-                    Navigator.pop(context);
-                  },
+              Icon(
+                timer.isActive
+                    ? Icons.timer_outlined
+                    : Icons.timer_off_outlined,
+                color: statusColor,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  sleepTimerStatus(context, timer),
+                  key: const Key('sleep-timer-status'),
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: statusColor,
+                  ),
                 ),
-              ListTile(
-                key: const Key('sleep-timer-custom-duration'),
-                title: const Text('自定义时长'),
-                subtitle: const Text('输入分钟数（1–1440）'),
-                onTap: () async {
-                  final minutes = await showDialog<int>(
-                    context: context,
-                    builder: (_) => const _CustomDurationDialog(),
-                  );
-                  if (minutes == null || !context.mounted) return;
-                  timer.start(Duration(minutes: minutes));
-                  Navigator.pop(context);
-                },
-              ),
-              ListTile(
-                key: const Key('sleep-timer-clock-time'),
-                title: const Text('时钟时间'),
-                subtitle: const Text('选择停止时刻，已过则顺延至明天'),
-                onTap: () async {
-                  final time = await showTimePicker(
-                    context: context,
-                    initialTime: deadline == null
-                        ? TimeOfDay.now()
-                        : TimeOfDay.fromDateTime(deadline.toLocal()),
-                    helpText: '选择停止播放时间',
-                    cancelText: '取消',
-                    confirmText: '确定',
-                    hourLabelText: '时',
-                    minuteLabelText: '分',
-                  );
-                  if (time == null || !context.mounted) return;
-                  timer.startAt(hour: time.hour, minute: time.minute);
-                  Navigator.pop(context);
-                },
-              ),
-              ListTile(
-                title: const Text('播完当前歌曲'),
-                selected: timer.mode == SleepTimerMode.endOfTrack,
-                enabled: playback.canSleepAfterCurrentTrack,
-                onTap: () {
-                  timer.stopAfterCurrentTrack();
-                  Navigator.pop(context);
-                },
-              ),
-              ListTile(
-                title: const Text('关闭定时'),
-                selected: !timer.isActive,
-                onTap: () {
-                  timer.cancel();
-                  Navigator.pop(context);
-                },
               ),
             ],
           ),
-        ),
-      );
-    },
-  ),
-);
+          const SizedBox(height: 16),
+          Material(
+            color: colors.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(20),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                ListTile(
+                  key: const Key('sleep-timer-custom-duration'),
+                  leading: const Icon(Icons.hourglass_bottom_rounded),
+                  title: const Text('自定义时长'),
+                  subtitle: const Text('1–1440 分钟'),
+                  selected: timer.mode == SleepTimerMode.duration,
+                  trailing: Icon(
+                    timer.mode == SleepTimerMode.duration
+                        ? Icons.check_circle_rounded
+                        : Icons.chevron_right_rounded,
+                  ),
+                  onTap: () => _chooseDuration(context),
+                ),
+                const Divider(height: 1, indent: 56, endIndent: 16),
+                ListTile(
+                  key: const Key('sleep-timer-clock-time'),
+                  leading: const Icon(Icons.schedule_rounded),
+                  title: const Text('时钟时间'),
+                  subtitle: const Text('已过则顺延至明天'),
+                  selected: timer.mode == SleepTimerMode.clock,
+                  trailing: Icon(
+                    timer.mode == SleepTimerMode.clock
+                        ? Icons.check_circle_rounded
+                        : Icons.chevron_right_rounded,
+                  ),
+                  onTap: () => _chooseTime(context),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const Key('sleep-timer-finish-track'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('播完当前歌曲'),
+            subtitle: Text(
+              timer.isWaitingForTrack ? '手动切歌或关闭开关会取消定时' : '到点后，等正在播放的歌曲结束再停',
+            ),
+            value: timer.finishCurrentTrack,
+            onChanged: timer.setFinishCurrentTrack,
+          ),
+          if (timer.isActive) ...[
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () {
+                timer.cancel();
+                Navigator.pop(context);
+              },
+              child: const Text('关闭定时'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+String sleepTimerStatus(BuildContext context, PlaybackSleepTimer timer) {
+  if (!timer.isActive) return '定时已关闭';
+  if (timer.isWaitingForTrack) return '已到点，当前歌曲播完后暂停';
+  final time = _formatDeadline(context, timer.deadline!);
+  return timer.finishCurrentTrack ? '$time 到点，播完再停' : '$time 暂停播放';
+}
 
 String _formatDeadline(BuildContext context, DateTime deadline) {
   final local = deadline.toLocal();

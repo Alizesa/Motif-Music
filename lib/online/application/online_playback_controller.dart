@@ -107,14 +107,16 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (_awaitingPlay) return;
         if (value && _startingAtPosition) {
           _stopAtResumeEof();
+          sleepTimer.completeCurrentTrack();
           _saveProgress();
           _notify();
           return;
         }
         _completed = value;
-        if (value && !_loading && !_engineFailed) {
-          _saveProgress();
+        if (value && !_loading) {
+          if (!_engineFailed) _saveProgress();
           if (sleepTimer.completeCurrentTrack() ||
+              _engineFailed ||
               _sleepPausedGeneration == _generation) {
             return;
           }
@@ -155,7 +157,15 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   final AudioEngine engine;
   late final audioEffects = AudioEffectsController(engine);
-  late final sleepTimer = PlaybackSleepTimer(onElapsed: _pauseForSleep);
+  late final sleepTimer = PlaybackSleepTimer(
+    onElapsed: _pauseForSleep,
+    canFinishCurrentTrack: () =>
+        _playing &&
+        _currentUri != null &&
+        !_loading &&
+        !_completed &&
+        !_engineFailed,
+  );
   int? _sleepPausedGeneration;
   final TrackPlaybackResolver resolver;
   final OnlinePlaybackSettingsController settings;
@@ -254,8 +264,6 @@ class OnlinePlaybackController extends ChangeNotifier {
       _confirmation == (generation: _generation, navigating: true);
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
-  bool get canSleepAfterCurrentTrack =>
-      _currentUri != null && !_loading && !_completed;
   String? get error =>
       _error ?? (!_loading && _engineFailed ? '播放失败，请重试。' : null);
   bool get canRetry => !_closed && !_loading && _retry != null && error != null;
@@ -800,6 +808,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             _completed = true;
             _seekAllowed = false;
             _playing = false;
+            sleepTimer.completeCurrentTrack();
             _notify();
           });
         }

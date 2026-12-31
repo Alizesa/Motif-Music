@@ -2,28 +2,46 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-enum SleepTimerMode { off, duration, endOfTrack }
+enum SleepTimerMode { off, duration, clock, waitingForTrack }
 
 /// Owned by the playback session, so navigation never cancels a sleep timer.
 class PlaybackSleepTimer extends ChangeNotifier {
-  PlaybackSleepTimer({required this.onElapsed, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  PlaybackSleepTimer({
+    required this.onElapsed,
+    required this.canFinishCurrentTrack,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final Future<void> Function() onElapsed;
+  final bool Function() canFinishCurrentTrack;
   final DateTime Function() _now;
   Timer? _timer;
   SleepTimerMode _mode = SleepTimerMode.off;
   DateTime? _deadline;
+  bool _finishCurrentTrack = false;
 
   SleepTimerMode get mode => _mode;
   DateTime? get deadline => _deadline;
   bool get isActive => _mode != SleepTimerMode.off;
+  bool get isWaitingForTrack => _mode == SleepTimerMode.waitingForTrack;
+  bool get finishCurrentTrack => _finishCurrentTrack;
+
+  /// The preference lasts for this session, independently of the deadline.
+  void setFinishCurrentTrack(bool value) {
+    if (_finishCurrentTrack == value) return;
+    _finishCurrentTrack = value;
+    if (isWaitingForTrack) {
+      cancel();
+      return;
+    }
+    notifyListeners();
+  }
 
   void start(Duration duration) {
     if (duration <= Duration.zero || duration > const Duration(hours: 24)) {
       throw RangeError('定时时长需在 0 到 24 小时之间。');
     }
-    _schedule(duration, _now().add(duration));
+    _schedule(SleepTimerMode.duration, duration, _now().add(duration));
   }
 
   /// Uses the next local occurrence, advancing by calendar date across DST.
@@ -35,22 +53,25 @@ class PlaybackSleepTimer extends ChangeNotifier {
     if (!deadline.isAfter(now)) {
       deadline = DateTime(now.year, now.month, now.day + 1, hour, minute);
     }
-    _schedule(deadline.difference(now), deadline);
+    _schedule(SleepTimerMode.clock, deadline.difference(now), deadline);
   }
 
-  void _schedule(Duration duration, DateTime deadline) {
+  void _schedule(SleepTimerMode mode, Duration duration, DateTime deadline) {
     _timer?.cancel();
-    _mode = SleepTimerMode.duration;
+    _mode = mode;
     _deadline = deadline;
-    _timer = Timer(duration, _elapsed);
+    _timer = Timer(duration, _onDeadline);
     notifyListeners();
   }
 
-  void stopAfterCurrentTrack() {
-    _timer?.cancel();
+  void _onDeadline() {
+    if (!_finishCurrentTrack || !canFinishCurrentTrack()) {
+      _pause();
+      return;
+    }
     _timer = null;
     _deadline = null;
-    _mode = SleepTimerMode.endOfTrack;
+    _mode = SleepTimerMode.waitingForTrack;
     notifyListeners();
   }
 
@@ -64,16 +85,16 @@ class PlaybackSleepTimer extends ChangeNotifier {
 
   /// A manual track change cancels only the timer anchored to the old song.
   void trackChanged() {
-    if (_mode == SleepTimerMode.endOfTrack) cancel();
+    if (isWaitingForTrack) cancel();
   }
 
   bool completeCurrentTrack() {
-    if (_mode != SleepTimerMode.endOfTrack) return false;
-    _elapsed();
+    if (!isWaitingForTrack) return false;
+    _pause();
     return true;
   }
 
-  void _elapsed() {
+  void _pause() {
     cancel();
     unawaited(onElapsed());
   }

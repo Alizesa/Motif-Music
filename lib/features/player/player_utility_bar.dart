@@ -49,12 +49,15 @@ class PlayerUtilityBar extends StatelessWidget {
             child: _UtilityButton(
               buttonKey: const Key('player-sleep-timer'),
               label: '定时',
-              tooltip: timer.isActive ? '定时停止播放：已开启' : '定时停止播放：已关闭',
+              tooltip: '定时停止播放，${sleepTimerStatus(context, timer)}',
               icon: Icons.timer_outlined,
-              badge: timer.isActive ? 'on' : 'off',
+              badge: timer.isWaitingForTrack
+                  ? '待停'
+                  : timer.isActive
+                  ? 'on'
+                  : 'off',
               active: timer.isActive,
-              onPressed: () =>
-                  unawaited(showPlayerSleepTimer(context, playback)),
+              onPressed: () => unawaited(showPlayerSleepTimer(context, timer)),
             ),
           ),
           Expanded(
