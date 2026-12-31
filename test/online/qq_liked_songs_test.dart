@@ -38,6 +38,240 @@ void main() {
   Map params(QqAccountRequest request) =>
       (request.jsonBody!['playlist'] as Map)['param'] as Map;
 
+  final song = QqTrack(
+    mid: 'mixed',
+    songId: 12003,
+    songType: 2,
+    title: 'Mixed',
+    artists: const ['Singer'],
+    album: '',
+  );
+  Future<void> change(bool liked, {QqTrack? track}) => api.likes.setLiked(
+    track ?? song,
+    liked: liked,
+    session: sessions.snapshot,
+  );
+  Future<void> loadEmpty() async {
+    http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+    await api.likes.refresh();
+    expect(api.likes.tracks, isEmpty);
+  }
+
+  test('mobile favorite writes send the exact directory and never reuse a cached add', () async {
+    await loadEmpty();
+    http.reply = (r) async => accountModuleResponse(r, {'retCode': 0});
+    for (final liked in [true, false, true]) {
+      await change(liked);
+      final r = http.requests.last;
+      expect(r.uri.toString(), 'https://u.y.qq.com/cgi-bin/musicu.fcg');
+      expect(r.userAgent, 'QQMusic 14090008(android 14)');
+      expect(r.referer, 'https://y.qq.com/');
+      expect(r.cookie, contains('musickey=fixture-key'));
+      expect(r.jsonBody, {
+        'comm': {
+          'ct': 11,
+          'cv': 14090008,
+          'v': 14090008,
+          'chid': '10003505',
+          'qq': '42',
+          'authst': 'fixture-key',
+          'tmeAppID': 'qqmusic',
+          'tmeLoginType': 2,
+          'format': 'json',
+        },
+        'req_0': {
+          'module': 'music.musicasset.PlaylistDetailWrite',
+          'method': liked ? 'AddSonglist' : 'DelSonglist',
+          'param': {
+            'dirId': 201,
+            'tid': 0,
+            'bFmtUtf8': true,
+            'source': 'normal',
+            'v_songInfo': [
+              {'songId': 12003, 'songType': 2},
+            ],
+          },
+        },
+      });
+      expect(api.likes.isLiked(song), liked);
+      expect(api.likes.tracks, liked ? [song] : isEmpty);
+    }
+    expect(http.requests, hasLength(4));
+  });
+
+  test('the full collection matches by numeric ID or MID and removes the stored version', () async {
+    http.reply = (r) async => accountModuleResponse(r, {
+      'total_song_num': 2,
+      'songlist': [
+        if (params(r)['song_begin'] == 0)
+          songJson(mid: 'other')
+        else
+          songJson(mid: 'alias')..addAll({'id': 12003, 'type': 5}),
+      ],
+    });
+    await api.likes.refresh();
+    expect(api.likes.isLiked(song), isTrue);
+    expect(
+      api.likes.isLiked(
+        QqTrack(mid: 'alias', title: 'X', artists: [], album: ''),
+      ),
+      isTrue,
+    );
+    http.reply = (r) async => accountModuleResponse(r, {'retCode': '0'});
+    await change(false);
+    final write = http.requests.last.jsonBody!['req_0'] as Map;
+    expect((write['param'] as Map)['v_songInfo'], [
+      {'songId': 12003, 'songType': 5},
+    ]);
+    expect(api.likes.tracks!.single.mid, 'other');
+  });
+
+  test(
+    'missing IDs are resolved only by a matching QQ detail before writing',
+    () async {
+      await loadEmpty();
+      final partial = QqTrack(
+        mid: 'partial',
+        title: 'Partial',
+        artists: [],
+        album: '',
+      );
+      http.reply = (r) async =>
+          accountModuleResponse(r, {'track_info': songJson(mid: 'wrong')});
+      await expectLater(
+        change(true, track: partial),
+        failure(OnlineErrorKind.malformedResponse),
+      );
+      expect(http.requests.last.jsonBody!['req_1'], isNotNull);
+      expect(http.requests, hasLength(2));
+      expect(api.likes.tracks, isEmpty);
+      http.reply = (r) async => accountModuleResponse(
+        r,
+        r.jsonBody!.containsKey('req_1')
+            ? {'track_info': songJson(mid: 'partial')}
+            : {'retCode': 0},
+      );
+      await change(true, track: partial);
+      expect(api.likes.tracks!.single.songId, 42);
+      expect(http.requests, hasLength(4));
+    },
+  );
+
+  test(
+    'missing codes and explicit rejections never publish a successful change',
+    () async {
+      await loadEmpty();
+      for (final (payload, failureKind) in [
+        (
+          {
+            'data': {'retCode': 0},
+          },
+          OnlineErrorKind.malformedResponse,
+        ),
+        (
+          {
+            'code': 0,
+            'data': {'retcode': 0},
+          },
+          OnlineErrorKind.malformedResponse,
+        ),
+        (
+          {
+            'code': 0,
+            'data': {'retCode': 'NaN'},
+          },
+          OnlineErrorKind.malformedResponse,
+        ),
+        (
+          {
+            'code': -300,
+            'data': {'retCode': 0},
+          },
+          OnlineErrorKind.operationRejected,
+        ),
+        (
+          {
+            'code': 0,
+            'data': {'retCode': -300},
+          },
+          OnlineErrorKind.operationRejected,
+        ),
+        (
+          {
+            'code': 0,
+            'data': {'retCode': 1000},
+          },
+          OnlineErrorKind.operationRejected,
+        ),
+      ]) {
+        http.reply = (_) async =>
+            accountResponse({'code': 0, 'req_0': payload});
+        await expectLater(change(true), failure(failureKind));
+        expect(api.likes.tracks, isEmpty);
+        expect(api.likes.saving, isFalse);
+      }
+      expect(http.requests, hasLength(7));
+      expect(sessions.status, QqSessionStatus.signedIn);
+      http.reply = (r) async =>
+          accountModuleResponse(r, {'retCode': 0}, code: 104401);
+      await expectLater(change(true), failure(OnlineErrorKind.sessionExpired));
+      expect(sessions.status, QqSessionStatus.expired);
+      expect(api.likes.tracks, isNull);
+      await expectLater(
+        change(true),
+        failure(OnlineErrorKind.authenticationRequired),
+      );
+      expect(http.requests, hasLength(8));
+    },
+  );
+
+  test(
+    'a late write cannot affect a new login even with the same account ID',
+    () async {
+      await loadEmpty();
+      final old = sessions.snapshot;
+      final started = Completer<void>();
+      final response = Completer<QqAccountResponse>();
+      http.reply = (request) {
+        started.complete();
+        return response.future;
+      };
+      final pending = expectLater(
+        change(true),
+        throwsA(
+          anyOf(
+            isA<PcmCancelled>(),
+            isA<OnlineException>().having(
+              (e) => e.kind,
+              'kind',
+              OnlineErrorKind.sessionChanged,
+            ),
+          ),
+        ),
+      );
+      await started.future;
+      final writing = http.requests.last;
+      await change(true);
+      await api.likes.refresh();
+      expect(http.requests, hasLength(2));
+      await sessions.completeLogin(
+        await sessions.beginLogin(),
+        testCredential(key: 'replacement'),
+      );
+      response.complete(accountModuleResponse(writing, {'retCode': 0}));
+      await pending;
+      expect(writing.cancellation!.cancelled, isTrue);
+      expect(api.likes.tracks, isNull);
+      await loadEmpty();
+      await expectLater(
+        api.likes.setLiked(song, liked: true, session: old),
+        failure(OnlineErrorKind.sessionChanged),
+      );
+      expect(api.likes.tracks, isEmpty);
+      expect(http.requests, hasLength(3));
+    },
+  );
+
   test(
     'web-profile virtual likes keep authentication and raw row cursors',
     () async {

@@ -41,6 +41,7 @@ class QqTrackListPage extends StatefulWidget {
 class _QqTrackListPageState extends State<QqTrackListPage> {
   late QqSessionSnapshot _session;
   late final StreamSubscription<QqSessionStatus> _subscription;
+  StreamSubscription<void>? _likesSubscription;
   List<QqTrack> _tracks = const [];
   bool _loading = false;
   QqPlaylistPage? _playlistPage;
@@ -54,13 +55,15 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     _session = sessions.snapshot;
     _subscription = sessions.changes.listen((_) {
       if (!mounted || sessions.isCurrent(_session)) return;
-      if (widget.kind == QqTrackListKind.playlist &&
+      if ((widget.kind == QqTrackListKind.playlist ||
+              widget.kind == QqTrackListKind.liked) &&
           sessions.isSameLogin(_session)) {
         _session = sessions.snapshot;
         return;
       }
       _generation++;
       _request?.cancel();
+      unawaited(_likesSubscription?.cancel());
       setState(() {
         _tracks = const [];
         _playlistPage = null;
@@ -72,6 +75,18 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
             : '账号已变化，请返回首页。';
       });
     });
+    if (widget.kind == QqTrackListKind.liked) {
+      final likes = widget.api.likes;
+      _likesSubscription = likes.changes.listen((_) {
+        if (!mounted || _loading || !sessions.isSameLogin(_session)) return;
+        final tracks = likes.tracks;
+        if (tracks == null || identical(_tracks, tracks)) return;
+        setState(() {
+          _tracks = tracks;
+          _error = null;
+        });
+      });
+    }
     unawaited(_load());
   }
 
@@ -79,6 +94,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   void dispose() {
     _generation++;
     _request?.cancel();
+    unawaited(_likesSubscription?.cancel());
     unawaited(_subscription.cancel());
     super.dispose();
   }
@@ -112,10 +128,14 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
             cancellation: _request = PcmCancellation(),
           );
         case QqTrackListKind.liked:
-          tracks = await widget.api.likedSongs(
-            session: _session,
-            cancellation: _request = PcmCancellation(),
-          );
+          final likes = widget.api.likes;
+          await likes.refresh();
+          if (likes.error case final error?) throw error;
+          tracks =
+              likes.tracks ??
+              (throw const OnlineException(
+                OnlineErrorKind.authenticationRequired,
+              ));
         case QqTrackListKind.playlist:
           final page = await widget.api.playlistPage(
             widget.playlist!,
@@ -188,7 +208,7 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
     if (widget.kind == QqTrackListKind.liked) {
       return Center(
         child: Text(
-          _loading ? '正在获取全部喜欢的歌曲…' : '还没有喜欢的歌曲，请先在 QQ 音乐中收藏。',
+          _loading ? '正在获取全部喜欢的歌曲…' : '还没有喜欢的歌曲，点播放页的红心即可添加。',
           textAlign: TextAlign.center,
         ),
       );

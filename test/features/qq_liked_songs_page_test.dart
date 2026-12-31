@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motif/features/home/qq_track_list_page.dart';
+import 'package:motif/features/player/catalog_player_page.dart';
 import 'package:motif/features/player/catalog_player_widgets.dart';
 import 'package:motif/features/player/catalog_playback_button.dart';
 import 'package:motif/features/search/catalog_detail_scaffold.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/lyrics/lyric_display_controller.dart';
+import 'package:motif/lyrics/timed_lyrics.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
@@ -142,6 +146,222 @@ void main() {
 
   const playlist = QqPlaylist(id: '8123', title: '测试歌单');
 
+  final songs = [
+    for (final id in [42, 43])
+      QqTrack(
+        mid: 'song$id',
+        songId: id,
+        title: 'Title $id',
+        artists: ['Artist'],
+        album: '',
+      ),
+  ];
+  final heart = find.byKey(const Key('player-favorite'));
+  Future<void> showPlayer(
+    WidgetTester t, {
+    bool aboveList = false,
+    VoidCallback? login,
+  }) async {
+    final display = LyricDisplayController();
+    addTearDown(display.dispose);
+    final page = CatalogPlayerPage(
+      accountApi: api,
+      lyricDisplay: display,
+      playback: playback,
+      loadLyrics: (_, _) async => TimedLyrics.noLyrics(),
+      onLogin: login,
+      onOpenSettings: () {},
+    );
+    if (aboveList) {
+      final context = t.element(find.byType(QqTrackListPage));
+      unawaited(
+        Navigator.of(context)
+            .push<void>(MaterialPageRoute(builder: (_) => page)),
+      );
+    } else {
+      await t.pumpWidget(MaterialApp(home: page));
+    }
+    await t.pumpAndSettle();
+  }
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testPage('red heart and an already open account list agree on $platform', (
+      t,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson(mid: 'song42')..['name'] = 'First favorite'],
+      });
+      await open(t);
+      if (platform == TargetPlatform.windows) {
+        t.view.physicalSize = const Size(1280, 720);
+      }
+      await playback.playQueue(songs);
+      await showPlayer(t, aboveList: true);
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+      expect(http.requests, hasLength(1));
+      http.reply = (r) async => accountModuleResponse(r, {'retCode': 0});
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      await playback.next();
+      await t.pumpAndSettle();
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      expect(http.requests, hasLength(3));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('First favorite'), findsNothing);
+      expect(find.text('Title 43'), findsOneWidget);
+      expect(playback.queue.tracks, songs);
+    });
+  }
+
+  testPage(
+    'login is explicit, login and logout refresh the heart without changing songs',
+    (t) async {
+      await sessions.logout();
+      await playback.playQueue(songs);
+      var opened = false;
+      await showPlayer(t, login: () => opened = true);
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(find.text('请先登录 QQ 音乐后使用「我喜欢」。'), findsOneWidget);
+      expect(http.requests, isEmpty);
+      await t.tap(find.text('登录'));
+      await t.pumpAndSettle();
+      expect(opened, isTrue);
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson(mid: 'song42')],
+      });
+      await sessions.completeLogin(
+        await sessions.beginLogin(),
+        testCredential(),
+      );
+      await t.pumpAndSettle();
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      await sessions.logout();
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.favorite_border_rounded), findsOneWidget);
+      expect(http.requests, hasLength(1));
+    },
+  );
+
+  testPage(
+    'an unreadable collection retries before writing and a refusal leaves the heart empty',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {}, code: -300);
+      await showPlayer(t);
+      expect(find.byTooltip('「我喜欢」同步失败，点击重试'), findsOneWidget);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(http.requests.map(offset), [0, 0]);
+      http.reply = (r) async => accountModuleResponse(r, {'retCode': -300});
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(find.textContaining('添加到「我喜欢」失败'), findsOneWidget);
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      expect(api.likes.tracks, isEmpty);
+      expect(http.requests, hasLength(3));
+    },
+  );
+
+  testPage(
+    'a pending write survives a track change without lighting the wrong heart',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await showPlayer(t);
+      final response = Completer<QqAccountResponse>();
+      http.reply = (_) => response.future;
+      await t.tap(heart);
+      await t.tap(heart);
+      await t.pump();
+      expect(find.byTooltip('正在同步「我喜欢」'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite_rounded), findsNothing);
+      expect(http.requests, hasLength(2));
+      await playback.next();
+      await t.pump();
+      response.complete(
+        accountModuleResponse(http.requests.last, {'retCode': 0}),
+      );
+      await t.pumpAndSettle();
+      expect(find.byTooltip('添加到我喜欢'), findsOneWidget);
+      await playback.previous();
+      await t.pumpAndSettle();
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      expect(http.requests, hasLength(2));
+    },
+  );
+
+  testPage(
+    'visible favorites pick up remote changes after idle and stop reading on exit',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await open(t);
+      await showPlayer(t, aboveList: true);
+      api.likes.refreshIfStale();
+      await t.pumpAndSettle();
+      expect(http.requests, hasLength(1));
+      http.reply = (r) async => accountModuleResponse(r, {
+        'songlist': [songJson(mid: 'song42')..['name'] = 'Added elsewhere'],
+      });
+      clock.advance(const Duration(minutes: 3));
+      api.likes.refreshIfStale();
+      await t.pumpAndSettle();
+      expect(find.byTooltip('取消喜欢'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Added elsewhere'), findsOneWidget);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      clock.advance(const Duration(minutes: 3));
+      api.likes.refreshIfStale();
+      await t.pumpAndSettle();
+      expect(http.requests, hasLength(2));
+    },
+  );
+
+  testPage(
+    'popping the player before a successful write still updates the list',
+    (t) async {
+      await playback.playQueue(songs);
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await open(t);
+      await showPlayer(t, aboveList: true);
+      final response = Completer<QqAccountResponse>();
+      http.reply = (_) => response.future;
+      await t.tap(heart);
+      await t.pump();
+      final write = http.requests.last;
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Title 42'), findsNothing);
+      expect(write.cancellation!.cancelled, isFalse);
+      response.complete(accountModuleResponse(write, {'retCode': 0}));
+      await t.pumpAndSettle();
+      expect(find.text('Title 42'), findsOneWidget);
+      expect(http.requests, hasLength(2));
+    },
+  );
+
+  testPage('a local file cannot start an account read or be liked by name', (
+    t,
+  ) async {
+    await playback.playLocal(playbackFile(1));
+    await showPlayer(t);
+    expect(find.byTooltip('仅支持收藏 QQ 音乐歌曲'), findsOneWidget);
+    expect(t.widget<IconButton>(heart).onPressed, isNull);
+    expect(http.requests, isEmpty);
+  });
+
   int expiresInOneHour() =>
       clock.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000;
 
@@ -154,6 +374,32 @@ void main() {
       }),
     );
   }
+
+  testPage(
+    'renewal before reading and writing preserves the open list and new key',
+    (t) async {
+      await signInWithExpiringKey();
+      authHttp.reply = (r) async => accountModuleResponse(r, {
+        'musickey': 'renewed${authHttp.requests.length}',
+        'expired_at': expiresInOneHour(),
+      });
+      clock.advance(const Duration(hours: 2));
+      http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
+      await open(t);
+      expect(http.requests.single.cookie, contains('musickey=renewed1'));
+      await playback.playQueue(songs);
+      await showPlayer(t, aboveList: true);
+      clock.advance(const Duration(hours: 2));
+      http.reply = (r) async => accountModuleResponse(r, {'retCode': 0});
+      await t.tap(heart);
+      await t.pumpAndSettle();
+      expect(http.requests.last.cookie, contains('musickey=renewed2'));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('Title 42'), findsOneWidget);
+      expect(find.textContaining('账号已变化'), findsNothing);
+    },
+  );
 
   for (final onOpen in [true, false]) {
     testPage(
@@ -435,7 +681,7 @@ void main() {
     (t) async {
       http.reply = (r) async => accountModuleResponse(r, {'total_song_num': 0});
       await open(t);
-      expect(find.text('还没有喜欢的歌曲，请先在 QQ 音乐中收藏。'), findsOneWidget);
+      expect(find.text('还没有喜欢的歌曲，点播放页的红心即可添加。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
       final buttons = find.byType(CatalogPlaybackButton);
       expect(buttons, findsNWidgets(2));
@@ -463,7 +709,7 @@ void main() {
       http.reply = (r) async => accountModuleResponse(r, {'songlist': []});
       await t.tap(find.text('重试'));
       await t.pumpAndSettle();
-      expect(find.text('还没有喜欢的歌曲，请先在 QQ 音乐中收藏。'), findsOneWidget);
+      expect(find.text('还没有喜欢的歌曲，点播放页的红心即可添加。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
       expect(http.requests, hasLength(3));
     },

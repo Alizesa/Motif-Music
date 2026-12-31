@@ -17,3 +17,21 @@
 - MusicOne 拒绝完全重复的末页（`PlaylistTrackPage.kt:34`）。Motif 保留允许末页重复、按服务端游标完成去重的行为；只有仍有后续页却无进展时才报错，避免把合法重复收藏误报为加载失败。
 - 未使用真实 QQ 账号发起请求；协议行为由本地假响应测试验证。10000 首是播放队列上限：加入队列返回实际加入数，超限的「播放全部」明确失败。
 - 预加载失败不重试的既定行为未修改。
+
+## 播放页红心与账号同步
+
+2026-12-31 只读核对 MusicOne `aaac6059fa8ba79783254f6f4959a0df2c173ec8`。下表中 Kotlin 文件位于 `source-packs/qq/src/main/java/com/musicone/source/qq/internal/`，Dart 文件位于 `lib/online/qq/`。行号对应这次改动。
+
+| 行为 | MusicOne 原文 | Motif 原文 |
+| --- | --- | --- |
+| 逐页读取后按 MID 或正整数歌曲编号识别 | `QqLibraryClient.kt:41` `return full.tracks.flatMapTo(hashSetOf()) { it.qqFavoriteIdentityIds() }` | `qq_liked_songs.dart:29` `a.mid == b.mid || (a.songId ?? 0) > 0 && a.songId == b.songId;` |
+| 使用移动端认证参数写入 | `QqFavoriteProtocol.kt:32` `val comm = qqPlaybackComm(cookie)` | `qq_account_api.dart:474` `_Comm.playback || _Comm.playlist => qqPlaybackComm(credential),` |
+| 选择增删操作 | `QqFavoriteProtocol.kt:38` `.put("method", if (mutation.liked) "AddSonglist" else "DelSonglist")` | `qq_account_api.dart:881` `liked ? 'AddSonglist' : 'DelSonglist',` |
+| 写入固定目录 | `QqFavoriteProtocol.kt:40` `.put("dirId", 201)` | `qq_account_api.dart:883` `'dirId': 201,` |
+| 校验操作结果 | `QqFavoriteProtocol.kt:63` `val retCode = data.requiredInt("retCode")` | `qq_account_api.dart:896` `final code = qqInt(data['retCode']);` |
+
+请求使用 `req_0` 和 `music.musicasset.PlaylistDetailWrite`。只有顶层、模块和 `data.retCode` 均成功才更新红心与已打开的列表。缺少数字编号时按 MID 补查匹配的歌曲详情。纯本地文件禁用红心。没有登录时提供登录提示。
+
+打开「我喜欢」会重新拉取完整列表。播放页复用同一登录下的列表，重新进入或恢复前台时，距上次完整加载已满两分钟才刷新。最后一位订阅者离开后取消未完成的读取。已发起的写入可在退出播放页后完成，退出账号或重新登录会隔离旧请求。
+
+`test/online/qq_liked_songs_test.dart` 核对请求体、状态码、重复点击和登录隔离。`test/features/qq_liked_songs_page_test.dart` 覆盖双端组件、列表联动、续期和切歌。测试使用模拟传输，未连接真实 QQ 账号。

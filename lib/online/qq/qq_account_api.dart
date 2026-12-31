@@ -23,6 +23,8 @@ import 'qq_rpc_error.dart';
 import 'qq_singer_albums.dart';
 import 'qq_track.dart';
 
+part 'qq_liked_songs.dart';
+
 enum _Comm { playback, personalized, playlist, web, signedApp }
 
 enum _ResponseShape { standard, feed, radio, recentPlaylists }
@@ -41,9 +43,14 @@ class QqAccountApi {
        _coordinator = coordinator ?? RequestCoordinator(),
        _now = now ?? DateTime.now {
     _epoch = sessions.epoch;
-    _subscription = sessions.changes.listen((_) => _syncSession());
+    _subscription = sessions.changes.listen((_) {
+      _syncSession();
+      _likes?._syncSession();
+    });
   }
   final QqSessionManager sessions;
+  QqLikedSongs? _likes;
+  QqLikedSongs get likes => _likes ??= QqLikedSongs._(this);
   final QqAccountTransport _transport;
   final RequestCoordinator _coordinator;
   final QqAuthClient? _renewClient;
@@ -793,6 +800,7 @@ class QqAccountApi {
     required QqSessionSnapshot session,
     required PcmCancellation cancellation,
   }) async {
+    session = await _prepareLikes(session, cancellation);
     final tracks = <String, QqTrack>{};
     var offset = 0;
     while (true) {
@@ -825,6 +833,80 @@ class QqAccountApi {
       if (!page.hasMore) return List.unmodifiable(tracks.values);
       offset = page.nextOffset;
     }
+  }
+
+  Future<QqSessionSnapshot> _prepareLikes(
+    QqSessionSnapshot session,
+    PcmCancellation cancellation,
+  ) async {
+    cancellation.check();
+    _active(session);
+    final prepared = await _prepare();
+    cancellation.check();
+    if (!sessions.isSameLogin(session)) {
+      throw const OnlineException(OnlineErrorKind.sessionChanged);
+    }
+    return prepared;
+  }
+
+  Future<QqTrack> _writeLike(
+    QqTrack track, {
+    required bool liked,
+    required QqSessionSnapshot session,
+    required PcmCancellation cancellation,
+  }) async {
+    session = await _prepareLikes(session, cancellation);
+    if (track.songId == null) {
+      final detail = await _songDetail(
+        mid: track.mid,
+        songType: track.songType,
+        songId: 0,
+        session: session,
+        cancellation: cancellation,
+      );
+      if (!track.matchesDetail(detail)) {
+        throw const OnlineException(OnlineErrorKind.malformedResponse);
+      }
+      track = track.withDetail(detail);
+    }
+    final id = track.songId;
+    if (id == null || id <= 0 || track.songType < 0) {
+      throw const OnlineException(OnlineErrorKind.malformedResponse);
+    }
+    // MusicOne QqFavoriteProtocol: mobile comm for writes, web for reads.
+    // Transient writes bypass the response cache, including add/delete/add.
+    await _call(
+      'like:$id',
+      'music.musicasset.PlaylistDetailWrite',
+      liked ? 'AddSonglist' : 'DelSonglist',
+      {
+        'dirId': 201,
+        'tid': 0,
+        'bFmtUtf8': true,
+        'source': 'normal',
+        'v_songInfo': [
+          {'songId': id, 'songType': track.songType},
+        ],
+      },
+      captured: session,
+      cancellation: cancellation,
+      validateData: (data) {
+        // Only the envelope's login codes invalidate credentials. retCode
+        // describes the directory change itself (QqFavoriteProtocol.kt).
+        final code = qqInt(data['retCode']);
+        if (code == null) {
+          throw const OnlineException(OnlineErrorKind.malformedResponse);
+        }
+        if (code != 0) {
+          throw QqRpcException(
+            OnlineErrorKind.operationRejected,
+            level: QqRpcLevel.payload,
+            apiCode: code,
+          );
+        }
+      },
+    );
+    return track;
   }
 
   Future<QqHomeFeed> homeFeed({
@@ -996,6 +1078,8 @@ class QqAccountApi {
     required String mid,
     required int songType,
     required int songId,
+    QqSessionSnapshot? session,
+    PcmCancellation? cancellation,
   }) async {
     final data = await _call(
       'song-detail:$mid:$songType:$songId',
@@ -1005,6 +1089,8 @@ class QqAccountApi {
       requestKey: 'req_1',
       comm: _Comm.web,
       ttl: const Duration(hours: 1),
+      captured: session,
+      cancellation: cancellation,
     );
     return parseQqSongDetail(data, expectedMid: mid, expectedSongId: songId);
   }
@@ -1062,6 +1148,7 @@ class QqAccountApi {
   void close() {
     if (_closed) return;
     _closed = true;
+    _likes?._close();
     _setAvatarEpoch(null);
     unawaited(_subscription.cancel());
     _membershipWork?.cancel();

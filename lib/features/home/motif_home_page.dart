@@ -252,6 +252,7 @@ class _MotifHomePageState extends State<MotifHomePage>
     });
     if (state == AppLifecycleState.resumed) {
       unawaited(_desktopLyrics.onResume());
+      (widget.accountApi ?? widget.qqMusic.accountApi)?.likes.refreshIfStale();
     }
     final background =
         state == AppLifecycleState.hidden ||
@@ -482,6 +483,10 @@ class _MotifHomePageState extends State<MotifHomePage>
     CatalogPlayerPage(
       lyricDisplay: _lyricDisplay,
       playback: _playback,
+      accountApi: widget.accountApi ?? widget.qqMusic.accountApi,
+      onLogin: widget.sessions != null && widget.authClient != null
+          ? _openLogin
+          : null,
       loadLyrics: widget.qqMusic.lyrics,
       loadComments: widget.qqMusic.trackComments,
       onBrowseCredit: _browseCredit,

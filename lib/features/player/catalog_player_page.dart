@@ -5,11 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../lyrics/lyric_display_controller.dart';
 import '../../online/application/online_playback_controller.dart';
+import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_track.dart';
 import '../../online/qq/qq_track_comments.dart';
 import '../../online/qq/qq_catalog_item.dart';
 import '../../settings/online_playback_preferences.dart';
 import 'catalog_player_widgets.dart';
+import 'player_favorite_button.dart';
 import 'player_track_title.dart';
 import 'track_lyrics_pane.dart';
 import 'player_utility_bar.dart';
@@ -22,6 +24,8 @@ class CatalogPlayerPage extends StatefulWidget {
     required this.loadLyrics,
     required this.lyricDisplay,
     required this.onOpenSettings,
+    this.accountApi,
+    this.onLogin,
     this.onDownload,
     this.onBrowseCredit,
     this.loadComments,
@@ -30,6 +34,8 @@ class CatalogPlayerPage extends StatefulWidget {
   final LoadTrackLyrics loadLyrics;
   final LyricDisplayController lyricDisplay;
   final VoidCallback onOpenSettings;
+  final QqAccountApi? accountApi;
+  final VoidCallback? onLogin;
   final void Function(QqSearchKind kind, String name, String? mid)?
   onBrowseCredit;
   final void Function(QqTrack)? onDownload;
@@ -205,7 +211,16 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
                     _SingerPane(info: info, onBrowse: widget.onBrowseCredit),
                     TickerMode(
                       enabled: _index == 1,
-                      child: _CoverPane(info: info, onRetry: playback.retry),
+                      child: _CoverPane(
+                        info: info,
+                        onRetry: playback.retry,
+                        favorite: PlayerFavoriteButton(
+                          key: ValueKey(track?.identity),
+                          api: widget.accountApi,
+                          track: track,
+                          onLogin: widget.onLogin,
+                        ),
+                      ),
                     ),
                     TrackLyricsPane(
                       display: widget.lyricDisplay,
@@ -271,9 +286,14 @@ class _CatalogPlayerPageState extends State<CatalogPlayerPage>
 }
 
 class _CoverPane extends StatelessWidget {
-  const _CoverPane({required this.info, required this.onRetry});
+  const _CoverPane({
+    required this.info,
+    required this.onRetry,
+    required this.favorite,
+  });
   final _Details info;
   final VoidCallback onRetry;
+  final Widget favorite;
   @override
   Widget build(BuildContext context) {
     final title = switch (info.title?.trim()) {
@@ -318,14 +338,8 @@ class _CoverPane extends StatelessWidget {
                             ),
                           ),
                           if (info.title != null) ...[
-                            const SizedBox(width: 12),
-                            const IconButton(
-                              key: Key('player-favorite'),
-                              tooltip: '添加到我喜欢',
-                              iconSize: 30,
-                              onPressed: null,
-                              icon: Icon(Icons.favorite_border_rounded),
-                            ),
+                            SizedBox(width: infoWidth * .12),
+                            favorite,
                           ],
                         ],
                       ),
