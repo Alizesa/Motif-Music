@@ -6,6 +6,7 @@ import 'package:motif/audio/audio_engine.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/features/player/catalog_player_page.dart';
+import 'package:motif/features/player/catalog_player_widgets.dart';
 import 'package:motif/features/player/track_lyrics_pane.dart';
 import 'package:motif/features/player/word_timed_lyric.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
@@ -296,16 +297,56 @@ void main() {
     },
   );
 
-  testWidgets(
-    'only capped QQ account playback displays its standard quality notice',
-    (t) async {
-      source.reply = (track, q) async => OnlineStream(
+  Future<OnlineStream> standardStream(QqTrack track, OnlineQuality q) async =>
+      OnlineStream(
         uri: Uri.https('media.example', '/song'),
         sourceId: 'qq',
         requestedQuality: q,
         effectiveQuality: OnlineQuality.standard,
         accountStandardOnly: true,
       );
+
+  for (final floating in [true, false]) {
+    testWidgets(
+      'mini player shows only title and optional artist when floating=$floating',
+      (t) async {
+        source.reply = standardStream;
+        await mount(t);
+        expect(player.qualityNotice, isNotNull);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CatalogMiniPlayer(
+                playback: player,
+                onOpenPlayer: () {},
+                floating: floating,
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final labels = find.descendant(
+          of: find.byType(CatalogMiniPlayer),
+          matching: find.byType(Text),
+        );
+        expect(t.widgetList<Text>(labels).map((text) => text.data), [
+          'Song 1',
+          'Artist',
+        ]);
+        await player.playQueue([
+          QqTrack(mid: 'solo', title: 'Solo', artists: const [], album: ''),
+        ]);
+        await t.pumpAndSettle();
+        expect(player.qualityNotice, isNotNull);
+        expect(t.widgetList<Text>(labels).map((text) => text.data), ['Solo']);
+      },
+    );
+  }
+
+  testWidgets(
+    'only capped QQ account playback displays its standard quality notice on the cover',
+    (t) async {
+      source.reply = standardStream;
       await mount(t);
       expect(find.text('QQ 音乐 · 标准音质'), findsOneWidget);
       source.reply = null;
