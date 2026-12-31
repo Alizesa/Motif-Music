@@ -41,23 +41,7 @@ class QqAccountApi {
        _coordinator = coordinator ?? RequestCoordinator(),
        _now = now ?? DateTime.now {
     _epoch = sessions.epoch;
-    _subscription = sessions.changes.listen((_) {
-      if (sessions.epoch != _epoch) {
-        _epoch = sessions.epoch;
-        _verifiedCookie = '';
-        _setAvatarEpoch(_epoch);
-        _expiry?.cancel();
-        _membershipWork?.cancel();
-        _memberFlight = null;
-        _member = null;
-        _checkedMembership = null;
-        _coordinator.invalidate(
-          reason: sessions.status == QqSessionStatus.expired
-              ? OnlineErrorKind.sessionExpired
-              : OnlineErrorKind.sessionChanged,
-        );
-      }
-    });
+    _subscription = sessions.changes.listen((_) => _syncSession());
   }
   final QqSessionManager sessions;
   final QqAccountTransport _transport;
@@ -77,6 +61,23 @@ class QqAccountApi {
   DateTime? _renewFailedAt;
   int? _renewFailedEpoch;
   QqVerify? verify;
+
+  void _syncSession() {
+    if (sessions.epoch == _epoch) return;
+    _epoch = sessions.epoch;
+    _verifiedCookie = '';
+    _setAvatarEpoch(_epoch);
+    _expiry?.cancel();
+    _membershipWork?.cancel();
+    _memberFlight = null;
+    _member = null;
+    _checkedMembership = null;
+    _coordinator.invalidate(
+      reason: sessions.status == QqSessionStatus.expired
+          ? OnlineErrorKind.sessionExpired
+          : OnlineErrorKind.sessionChanged,
+    );
+  }
 
   void _setAvatarEpoch(int? epoch) {
     if (_avatarEpoch == epoch) return;
@@ -347,6 +348,9 @@ class QqAccountApi {
   }) async {
     final snapshot = captured ?? await _prepare();
     _active(snapshot);
+    // Renewal can finish before the change event. Invalidate old requests
+    // before queuing the first one with the new credentials.
+    _syncSession();
     observer?.check();
     cancellation?.check();
     if (snapshot.credential == null) {
@@ -885,13 +889,20 @@ class QqAccountApi {
     if (id <= 0 || offset < 0 || offset > 10000 || size < 1 || size > 100) {
       throw ArgumentError('Invalid playlist page');
     }
+    // The page owns the login, but its credentials may need renewal after idle.
+    cancellation?.check();
+    if (session != null) _active(session);
+    final prepared = await _prepare();
+    if (session != null && !sessions.isSameLogin(session)) {
+      throw const OnlineException(OnlineErrorKind.sessionChanged);
+    }
     return _playlistPage(
       dissId: id,
       dirId: 0,
       offset: offset,
       size: size,
       comm: _Comm.playlist,
-      session: session,
+      session: prepared,
       cancellation: cancellation,
     );
   }

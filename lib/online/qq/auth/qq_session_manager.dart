@@ -31,6 +31,7 @@ class QqSessionManager {
   QqCredential? _credential;
   String? _deviceId;
   int _epoch = 0;
+  int _loginEpoch = 0;
   int _nextLoginAttempt = 0;
   int? _loginAttempt;
   bool _closed = false;
@@ -53,6 +54,16 @@ class QqSessionManager {
       !_closed &&
       value.epoch == _epoch &&
       identical(value.credential, _credential);
+
+  /// Renewal advances the credential epoch without starting a new login.
+  /// Signing in again, even to the same account, starts a new login.
+  bool isSameLogin(QqSessionSnapshot value) =>
+      !_closed &&
+      _credential != null &&
+      value.epoch >= _loginEpoch &&
+      value.epoch <= _epoch &&
+      value.credential?.accountId == _credential!.accountId;
+
   bool ownsAttempt(int attempt) => !_closed && attempt == _loginAttempt;
 
   Future<void> initialize() {
@@ -133,7 +144,7 @@ class QqSessionManager {
         }
         _credential = value;
         _loginAttempt = null;
-        _epoch++;
+        _loginEpoch = ++_epoch;
         _status = QqSessionStatus.signedIn;
         _error = null;
         _notify();

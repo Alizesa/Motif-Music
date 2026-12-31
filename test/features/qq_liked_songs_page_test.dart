@@ -11,6 +11,8 @@ import 'package:motif/online/application/online_playback_controller.dart';
 import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/network/qq_account_transport.dart';
+import 'package:motif/online/qq/auth/qq_auth_client.dart';
+import 'package:motif/online/qq/auth/qq_credential.dart';
 import 'package:motif/online/qq/auth/qq_session_manager.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_home_models.dart';
@@ -24,7 +26,10 @@ import '../online/qq_auth_fakes.dart';
 import '../support/library_fixtures.dart';
 
 void main() {
+  late TestClock clock;
   late QqSessionManager sessions;
+  late FakeQqAccountTransport authHttp;
+  late QqAuthClient auth;
   late FakeQqAccountTransport http;
   late QqAccountApi api;
   late FakeAudioEngine engine;
@@ -34,12 +39,17 @@ void main() {
   final downloaded = <QqTrack>[];
 
   Future<void> initialize() async {
+    clock = TestClock();
     sessions = await signedSession(MemoryQqVault());
+    authHttp = FakeQqAccountTransport();
+    auth = QqAuthClient(transport: authHttp, now: clock.now);
     http = FakeQqAccountTransport();
     api = QqAccountApi(
       sessions: sessions,
       transport: http,
-      coordinator: TestClock().coordinator(),
+      renewClient: auth,
+      now: clock.now,
+      coordinator: clock.coordinator(),
     );
     engine = FakeAudioEngine();
     sources = MusicSourceRegistry(qq: FakePlaybackSource('qq'));
@@ -77,6 +87,7 @@ void main() {
         sources.close();
         settings.dispose();
         api.close();
+        auth.close();
         await sessions.close();
         await engine.dispose();
       }
@@ -130,6 +141,96 @@ void main() {
   }
 
   const playlist = QqPlaylist(id: '8123', title: '测试歌单');
+
+  int expiresInOneHour() =>
+      clock.now().add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000;
+
+  Future<void> signInWithExpiringKey() async {
+    await sessions.completeLogin(
+      await sessions.beginLogin(),
+      QqCredential.fromLoginData({
+        ...loginData(),
+        'expired_at': expiresInOneHour(),
+      }),
+    );
+  }
+
+  for (final onOpen in [true, false]) {
+    testPage(
+      'playlist renews after idle before ${onOpen ? 'opening' : 'loading more'}',
+      (t) async {
+        await signInWithExpiringKey();
+        authHttp.reply = (request) async => accountModuleResponse(request, {
+          'musickey': 'renewed-key',
+          'expired_at': expiresInOneHour(),
+        });
+        http.reply = (request) async {
+          final begin = offset(request);
+          if ((onOpen || begin > 0) &&
+              !request.cookie.contains('musickey=renewed-key')) {
+            return accountResponse({}, status: 401);
+          }
+          return accountModuleResponse(request, {
+            'songlist': [
+              for (var i = begin; i < (begin == 0 ? 18 : 19); i++)
+                songJson(mid: 'song$i'),
+            ],
+            'hasmore': begin == 0,
+          });
+        };
+
+        const idle = Duration(hours: 2);
+        if (onOpen) clock.advance(idle);
+        await open(t, playlist: playlist);
+        expect(sessions.status, QqSessionStatus.signedIn);
+        expect(authHttp.requests, hasLength(onOpen ? 1 : 0));
+        expect(http.requests.map(offset), [0]);
+        if (!onOpen) clock.advance(idle);
+        final position = t
+            .state<ScrollableState>(find.byType(Scrollable).first)
+            .position;
+        position.jumpTo(position.maxScrollExtent);
+        await t.pumpAndSettle();
+        expect(sessions.status, QqSessionStatus.signedIn);
+        expect(authHttp.requests, hasLength(1));
+        expect(sessions.snapshot.credential?.musicKey, 'renewed-key');
+        expect(http.requests.map(offset), [0, 18]);
+        expect(
+          (http.requests.last.jsonBody!['comm'] as Map)['authst'],
+          'renewed-key',
+        );
+        expect(find.textContaining('账号已变化'), findsNothing);
+        position.jumpTo(0);
+        await t.pumpAndSettle();
+        await t.tap(find.text('播放全部'));
+        await t.pumpAndSettle();
+        expect(playback.queue.tracks, hasLength(19));
+      },
+    );
+  }
+
+  for (final id in ['42', '84']) {
+    testPage('a new login as $id during renewal invalidates the playlist', (
+      t,
+    ) async {
+      await signInWithExpiringKey();
+      clock.advance(const Duration(hours: 2));
+      final pending = Completer<QqAccountResponse>();
+      authHttp.reply = (_) => pending.future;
+      await open(t, playlist: playlist, settle: false);
+      final renewal = authHttp.requests.single;
+      await sessions.completeLogin(
+        await sessions.beginLogin(),
+        testCredential(id: id, key: 'replacement'),
+      );
+      pending.complete(accountModuleResponse(renewal, {'musickey': 'late'}));
+      await t.pumpAndSettle();
+      expect(sessions.snapshot.credential?.musicKey, 'replacement');
+      expect(http.requests, isEmpty);
+      expect(find.textContaining('账号已变化'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+    });
+  }
 
   testPage(
     'playlist appends from the raw cursor and retries without clearing rows',

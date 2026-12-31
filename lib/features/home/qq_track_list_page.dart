@@ -39,7 +39,7 @@ class QqTrackListPage extends StatefulWidget {
 }
 
 class _QqTrackListPageState extends State<QqTrackListPage> {
-  late final QqSessionSnapshot _session;
+  late QqSessionSnapshot _session;
   late final StreamSubscription<QqSessionStatus> _subscription;
   List<QqTrack> _tracks = const [];
   bool _loading = false;
@@ -50,22 +50,27 @@ class _QqTrackListPageState extends State<QqTrackListPage> {
   @override
   void initState() {
     super.initState();
-    _session = widget.api.sessions.snapshot;
-    _subscription = widget.api.sessions.changes.listen((_) {
-      if (!widget.api.sessions.isCurrent(_session) && mounted) {
-        _generation++;
-        _request?.cancel();
-        setState(() {
-          _tracks = const [];
-          _playlistPage = null;
-          _loading = false;
-          _error = widget.kind == QqTrackListKind.liked
-              ? widget.api.sessions.status == QqSessionStatus.expired
-                    ? 'QQ 音乐登录已失效，请返回「我的」重新登录。'
-                    : '账号已变化，请返回「我的」重新打开「我喜欢」。'
-              : '账号已变化，请返回首页。';
-        });
+    final sessions = widget.api.sessions;
+    _session = sessions.snapshot;
+    _subscription = sessions.changes.listen((_) {
+      if (!mounted || sessions.isCurrent(_session)) return;
+      if (widget.kind == QqTrackListKind.playlist &&
+          sessions.isSameLogin(_session)) {
+        _session = sessions.snapshot;
+        return;
       }
+      _generation++;
+      _request?.cancel();
+      setState(() {
+        _tracks = const [];
+        _playlistPage = null;
+        _loading = false;
+        _error = widget.kind == QqTrackListKind.liked
+            ? sessions.status == QqSessionStatus.expired
+                  ? 'QQ 音乐登录已失效，请返回「我的」重新登录。'
+                  : '账号已变化，请返回「我的」重新打开「我喜欢」。'
+            : '账号已变化，请返回首页。';
+      });
     });
     unawaited(_load());
   }
