@@ -487,6 +487,51 @@ void main() {
     expect(media.single.path, '/B.mp3');
     expect(qq.calls, isEmpty);
   });
+  test('an encoded body limit or timeout only fails that callback', () async {
+    final started = Completer<void>(), release = Completer<void>();
+    wire = (u, _, _, _, w) async {
+      if (u.host == old)
+        throw const LxRequestException(LxRequestFailure.timeout);
+      started.complete();
+      await release.future;
+      w.check();
+      return response();
+    };
+    a = (send, work) async {
+      final good = ask(send, work, second);
+      await started.future;
+      try {
+        for (final options in [
+          {'body': '🎵' * 16384},
+          {
+            'form': {'text': '歌' * 8000},
+          },
+          {
+            'formData': {'text': 'a' * 65535},
+          },
+        ]) {
+          expect(await ask(send, work, first, {'method': 'POST', ...options}), {
+            'error': 'denied',
+          });
+        }
+        expect(await ask(send, work, first), {'error': 'timeout'});
+      } finally {
+        release.complete();
+      }
+      expect(await good, contains('response'));
+      return {'url': 'https://$cdn/A.mp3'};
+    };
+    expect(await play(), ids['A']);
+    expect(api.map((u) => u.host), [next, old]);
+    expect(scripts, ['A']);
+    expect(
+      events()
+          .where((e) => e['event'] == 'lxApiFailure')
+          .map((e) => e['reason']),
+      ['body', 'body', 'body', 'timeout'],
+    );
+  });
+
   test(
     'a malformed response cannot cancel a peer already awaiting headers',
     () async {

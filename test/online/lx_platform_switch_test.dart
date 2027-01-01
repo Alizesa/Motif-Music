@@ -473,7 +473,7 @@ void main() {
           contains('response'),
         );
         await revoked;
-        expect(await expired, {'error': 'denied'});
+        expect(await expired, {'error': 'timeout'});
         expect(seen, [
           '/hold0',
           '/hold1',

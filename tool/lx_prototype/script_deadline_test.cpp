@@ -64,9 +64,48 @@ bool ParallelContract() {
   const auto result = motif::lx_probe::RunLxScript(script, parameters, exchange, &stage);
   return stage == 28 && result == R"({"url":"https://media.fixture.invalid/fast"})";
 }
+
+// All 64 completions are already available at the first poll. Even though
+// the protocol delivers one response per poll, no timer tick is needed.
+bool ReadyContract() {
+  int stage = 0;
+  auto exchange = [](void* opaque, std::string_view m) -> std::string {
+    auto& n = *static_cast<int*>(opaque);
+    if (n < 64 && m.starts_with("Q")) {
+      ++n;
+      return R"({"pending":true})";
+    }
+    if (n >= 64 && n < 128 && m == "P") {
+      const auto id = std::to_string(128 - n++);
+      return "{\"id\":" + id + ",\"response\":{\"statusCode\":200,\"headers\":{},\"body\":" + id + "}}";
+    }
+    return {};
+  };
+  const std::string script = R"JS(
+    lx.on('request', async () => {
+      const replies = await Promise.all(Array.from({length:64}, (_, i) =>
+        new Promise((resolve, reject) => lx.request('https://api.fixture.invalid/' + i, {},
+          (err, resp, value) => err ? reject(err) : resolve(value)))));
+      if (!replies.every((v, i) => v === i + 1)) throw Error();
+      return 'https://media.fixture.invalid/batch';
+    });
+    lx.send('inited', {sources:{tx:{type:'music',actions:['musicUrl'],qualitys:['128k']}}});
+  )JS";
+  constexpr std::string_view parameters = R"({"env":"mobile","info":{},"event":{"source":"tx","action":"musicUrl","info":{"type":"128k","musicInfo":{}}}})";
+  const auto begin = Clock::now();
+  const auto result = motif::lx_probe::RunLxScript(script, parameters, exchange, &stage);
+  const auto elapsed = Clock::now() - begin;
+  std::printf("64 ready replies in %lld us\n",
+              static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
+  return stage == 128 && result == R"({"url":"https://media.fixture.invalid/batch"})" && elapsed < 800ms;
+}
 }  // namespace
 
 int main() {
+  if (!ReadyContract()) {
+    std::fputs("FAIL draining ready script requests\n", stderr);
+    return 1;
+  }
   if (!ParallelContract()) {
     std::fputs("FAIL multiplexed script requests\n", stderr);
     return 1;

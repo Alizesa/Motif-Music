@@ -118,15 +118,19 @@ std::string RunLxScript(const std::string& script, std::string_view parameters,
     if (message.empty()) return kError;
     if (message[0] == 'D') return message.substr(1);
     if (message == "S") {
-      // LX Mobile waits 20s for this action, independent of an HTTP timeout.
-      runtime.deadline = std::min(runtime.deadline, Clock::now() + 20s);
+      // Match the musicUrl deadline independently of each HTTP timeout.
+      runtime.deadline = std::min(runtime.deadline, Clock::now() + 12s);
     } else if (message == "W") {
       std::this_thread::sleep_for(12ms);
     } else if (message[0] == 'Q' || message == "P" || IsCancelCommand(message, requests)) {
       if (message[0] == 'Q') ++requests; // bounded by the IPC action limit
-      if (message == "P") std::this_thread::sleep_for(15ms);
       response = request(opaque, message);
       if (response.empty() || response.size() > kLxMessageBytes) return kError;
+      // The host returns one result per poll. Only an empty poll needs
+      // throttling. Queued completions can be drained immediately.
+      if (message == "P" && response == R"({"pending":true})") {
+        std::this_thread::sleep_for(15ms);
+      }
     } else if (message != "T") {
       return kError;
     }

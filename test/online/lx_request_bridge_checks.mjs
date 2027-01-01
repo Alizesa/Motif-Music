@@ -283,6 +283,48 @@ const multi = `
     return Promise.resolve('https://media.example.test/' + source + '.flac');
   });
 `;
+for (const env of ['mobile', 'desktop']) {
+  const offline = () => assert.fail('Startup must stay offline while waiting for a handler');
+  for (const registration of [
+    "setTimeout(register, 15)",
+    "lx.request('https://api.example.test/initial', {}, (err, resp) => { if (err && !resp) register(); })",
+  ]) {
+    const delayed = initialize + `
+      function register() {
+        lx.on('request', async () => {
+          const message = async task => task.then(() => '', e => e.message);
+          if (await message(lx.send('inited', {})) !== 'Script is inited') throw Error();
+          if (await message(lx.send('updateAlert')) !== 'parameter format error.') throw Error();
+          if (await message(lx.send('request')) !== 'Unknown event name: request') throw Error();
+          if (await message(lx.on('bad', () => {})) !== 'The event is not supported: bad') throw Error();
+          return 'https://media.example.test/registered';
+        });
+      }
+      ${registration};
+    `;
+    const init = await run(env, delayed, offline, {initOnly: true, clockStep: 5});
+    assert.deepEqual(init.capabilities.sources.tx.qualitys, ['128k']);
+    assert.deepEqual(await run(env, delayed, offline, {clockStep: 5}), {url:'https://media.example.test/registered'});
+  }
+  assert.deepEqual(await run(env, initialize, offline), {error:'init'});
+  const timed = await run(env, initialize + `
+    lx.on('request', () => new Promise(resolve => lx.request('https://api.example.test/slow',
+      {timeout: 5}, (err, response, body) => resolve(err.message === 'Aborted' && response === null && body === null
+        ? 'https://media.example.test/timed' : ''))));`, () => ({error:'timeout'}));
+  assert.deepEqual(timed, {url:'https://media.example.test/timed'});
+}
+const mobileEncoding = await run('mobile', initialize + `
+  lx.on('request', () => {
+    const {from, bufToString} = lx.utils.buffer;
+    const bytes = from('a1B', 'hex');
+    if (bufToString(bytes, 'binary') !== bytes || bufToString(bytes, 'hex') !== 'a10b') throw Error();
+    if (bufToString(from('音符🎵', 'other'), 'other') !== '音符🎵') throw Error();
+    try { from('test', 'binary'); } catch (e) {
+      if (e.message === 'Binary encoding is not supported for input strings') return 'https://media.example.test/bytes';
+    }
+    throw Error();
+  });`, () => assert.fail('Buffer fixture is offline'));
+assert.deepEqual(mobileEncoding, {url:'https://media.example.test/bytes'});
 for (const env of ['desktop', 'mobile']) {
   const offline = () => assert.fail('unexpected exchange');
   const init = await run(env, multi, offline, {initOnly: true});

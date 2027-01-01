@@ -13,6 +13,7 @@ R"LXJS(
   const timers = new Map();
   const queued = [];
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' });
+  const mobile = parameters.env === 'mobile';
   let timerId = 0;
   let handler;
   let capabilities;
@@ -53,8 +54,10 @@ R"LXJS(
     }
     if (typeof value !== 'string' || value.length > messageLimit) throw new TypeError('Invalid buffer');
     if (encoding === 'hex') {
-      if (!/^(?:[0-9a-f]{2})*$/i.test(value)) throw new TypeError('Invalid hex');
-      return new Uint8Array((value.match(/../g) || []).map(byte => parseInt(byte, 16)));
+      if ((!mobile && value.length % 2) || /[^0-9a-f]/i.test(value)) throw new TypeError('Invalid hex');
+      const bytes = new Uint8Array(Math.ceil(value.length / 2));
+      for (let i = 0; i < bytes.length; ++i) bytes[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
+      return bytes;
     }
     if (encoding === 'base64') {
       const source = value.replace(/\s/g, '').replace(/=+$/, '');
@@ -70,7 +73,8 @@ R"LXJS(
       }
       return bytes;
     }
-    if (encoding !== 'utf8' && encoding !== 'utf-8') throw new TypeError('Unsupported encoding');
+    if (mobile && encoding === 'binary') throw new Error('Binary encoding is not supported for input strings');
+    if (!mobile && encoding !== 'utf8' && encoding !== 'utf-8') throw new TypeError('Unsupported encoding');
     const encoded = utf8(value);
     const bytes = [];
     for (let i = 0; i < encoded.length; i++) {
@@ -88,6 +92,7 @@ R"LXJS(
   function bufToString(buffer, encoding = 'utf8') {
     if ((!Array.isArray(buffer) && !ArrayBuffer.isView(buffer)) ||
         !Number.isInteger(buffer.length) || buffer.length > messageLimit) throw new TypeError('Invalid buffer');
+    if (mobile && encoding === 'binary') return buffer;
     if (encoding === 'base64') {
       let out = '';
       for (let i = 0; i < buffer.length; i += 3) {
@@ -103,7 +108,7 @@ R"LXJS(
       out += (encoding === 'hex' ? '' : '%') + (value & 255).toString(16).padStart(2, '0');
     }
     if (encoding === 'hex') return out;
-    if (encoding === 'utf8' || encoding === 'utf-8') return fromUtf8(out);
+    if (mobile || encoding === 'utf8' || encoding === 'utf-8') return fromUtf8(out);
     throw new TypeError('Unsupported encoding');
   }
 
@@ -492,7 +497,7 @@ R"LXJS(
     }),
     on(event, listener) {
       if (event !== events.request || typeof listener !== 'function') {
-        return Promise.reject(new Error('Unsupported LX event'));
+        return Promise.reject(new Error('The event is not supported: ' + String(event)));
       }
       handler = listener;
       return Promise.resolve();
@@ -503,12 +508,15 @@ R"LXJS(
           return Promise.reject(new Error('The update alert can only be called once.'));
         }
         updateAlertSent = true;
-        if (!data || typeof data !== 'object' || typeof data.log !== 'string' || !data.log) {
+        if (!data || typeof data !== 'object') return Promise.reject(new Error('parameter format error.'));
+        if (typeof data.log !== 'string' || !data.log) {
           return Promise.reject(new Error('log is required.'));
         }
         return Promise.resolve();
       }
-      if (event !== events.inited || capabilities) return Promise.reject(new Error('Unsupported LX event'));
+      if (event === events.request) return Promise.reject(new Error('Unknown event name: request'));
+      if (event !== events.inited) return Promise.reject(new Error('The event is not supported: ' + String(event)));
+      if (capabilities) return Promise.reject(new Error('Script is inited'));
       const sources = {};
       for (const platform of ['tx', 'kw', 'kg', 'wy', 'mg']) {
         const item = data?.sources?.[platform];
@@ -629,7 +637,7 @@ R"LXJS(
       }
       callback(null, resp, resp.body);
     } else {
-      callback(new Error('LX request failed'), null, null);
+      callback(new Error(answer.error === 'timeout' ? 'Aborted' : 'LX request failed'), null, null);
     }
   }
 
@@ -654,8 +662,9 @@ R"LXJS(
       return 'X' + id;
     }
     if (result) return 'D' + stringify(result);
-    if (phase === 'init' && capabilities) {
-      if (typeof handler !== 'function') return 'D{"error":"init"}';
+    // A timer or the offline startup callback can still install the handler
+    // after inited. Drain these with the initialization limits in force.
+    if (phase === 'init' && capabilities && typeof handler === 'function') {
       if (!parameters.event) return 'D' + stringify({ capabilities });
       const { source, action, info } = parameters.event;
       if (action !== 'musicUrl' || !Object.hasOwn(capabilities.sources, source) ||

@@ -109,6 +109,10 @@ String _checkedWebHeader(String value, {required bool origin}) {
   ).toString();
 }
 
+final class LxRequestBodyLimit extends FormatException {
+  const LxRequestBodyLimit() : super('LX body size');
+}
+
 final class LxApiRequest {
   const LxApiRequest._(
     this.uri,
@@ -270,7 +274,7 @@ final class LxApiRequest {
             '--$boundary\r\nContent-Disposition: form-data; name="$key"\r\n\r\n${field?.toString() ?? 'null'}\r\n',
           );
           if (content.length > _apiRequestLimit) {
-            throw const FormatException('LX body size');
+            throw const LxRequestBodyLimit();
           }
         }
         content.write('--$boundary--\r\n');
@@ -300,7 +304,7 @@ final class LxApiRequest {
         headers.putIfAbsent('content-type', () => 'application/json');
       }
       if (body.length > _apiRequestLimit) {
-        throw const FormatException('LX body size');
+        throw const LxRequestBodyLimit();
       }
     }
     final wait = options['timeout'];

@@ -717,6 +717,7 @@ final class _LxRequestBroker {
     PcmCancellation cancellation,
   ) async {
     const refused = {'error': 'denied'};
+    const aborted = {'error': 'timeout'};
     cancellation.check();
     if (_closed) throw const PcmCancelled();
     final candidate = ++_candidates;
@@ -853,7 +854,7 @@ final class _LxRequestBroker {
         const failure = LxRequestException(LxRequestFailure.timeout);
         _recordFailure(candidate, failure, watch, currentHop, redirects);
         _observe(candidate, failure);
-        return refused;
+        return aborted;
       }
       _recordFailure(candidate, error, watch, currentHop, redirects);
       rethrow;
@@ -876,6 +877,10 @@ final class _LxRequestBroker {
       } else if (error is LxApiReplyException ||
           error.kind == OnlineErrorKind.transport) {
         _observe(candidate, error);
+        if (error is LxRequestException &&
+            error.reason == LxRequestFailure.timeout) {
+          return aborted;
+        }
       } else {
         _stop(error, io);
       }
@@ -884,6 +889,14 @@ final class _LxRequestBroker {
       io.check();
       _recordFailure(candidate, error, watch, currentHop, redirects);
       _observe(candidate, const LxRequestException(LxRequestFailure.connect));
+      return refused;
+    } on LxRequestBodyLimit {
+      // Encoding JSON, percent-escaped fields or multipart can push a valid
+      // IPC request over the HTTP body limit. Only this callback fails.
+      io.check();
+      const failure = LxRequestException(LxRequestFailure.body);
+      _recordFailure(candidate, failure, watch, currentHop, redirects);
+      denied = failure;
       return refused;
     } on FormatException catch (error) {
       io.check();
