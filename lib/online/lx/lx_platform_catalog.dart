@@ -35,6 +35,8 @@ final class LxCatalogSelection {
   final _pages = <Uri, Future<List<_Song>>>{};
   final _details = <String, Future<QqTrack>>{};
 
+  bool hasDetailRequest(QqTrack track) => _details.containsKey(track.identity);
+
   Future<QqTrack> detail(QqTrack track, Future<QqTrack> Function() load) =>
       _details.putIfAbsent(
         track.identity,

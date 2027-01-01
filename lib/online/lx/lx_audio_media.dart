@@ -13,7 +13,11 @@ import 'lx_media_inspection.dart';
 import 'lx_media_type.dart';
 import 'lx_preload_budget.dart';
 import 'lx_request_error.dart'
-    show LxExpiredMediaAddress, LxRequestException, LxRequestFailure;
+    show
+        LxExpiredMediaAddress,
+        LxMediaServerFailure,
+        LxRequestException,
+        LxRequestFailure;
 
 part 'lx_mp3_duration.dart';
 part 'lx_mp4_duration.dart';
@@ -394,7 +398,7 @@ void _requireMediaStatus(int status, {required bool checked}) {
     throw const LxExpiredMediaAddress();
   }
   if (checked && status >= 500 && status < 600) {
-    throw const OnlineException(OnlineErrorKind.transport);
+    throw const LxMediaServerFailure();
   }
   if (status != 200 && status != 206) {
     throw const OnlineException(OnlineErrorKind.operationRejected);

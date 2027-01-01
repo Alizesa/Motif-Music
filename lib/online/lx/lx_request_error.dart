@@ -5,6 +5,11 @@ final class LxExpiredMediaAddress extends OnlineException {
   const LxExpiredMediaAddress() : super(OnlineErrorKind.unavailable);
 }
 
+/// A media server returned 5xx. The address may still work on a later play.
+final class LxMediaServerFailure extends OnlineException {
+  const LxMediaServerFailure() : super(OnlineErrorKind.transport);
+}
+
 /// A range response was insufficient to authenticate this representation.
 final class LxInconclusiveRange extends OnlineException {
   const LxInconclusiveRange() : super(OnlineErrorKind.unsupportedFormat);

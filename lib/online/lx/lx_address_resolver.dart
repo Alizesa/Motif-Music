@@ -359,13 +359,12 @@ final class LxAddressResolver {
                   cached != null &&
                   cache != null &&
                   !cache.superseded(key, uri) &&
-                  error is LxExpiredMediaAddress &&
+                  (error is LxExpiredMediaAddress ||
+                      error is LxMediaServerFailure) &&
                   backends.takeCachedRefresh()) {
-                // Otherwise the old relay looks like a concurrent winner
-                // when recording a failure of the refreshed address.
-                if (destination != uri) {
-                  unawaited(cache.discardBinding(key, uri));
-                }
+                // Forget this binding before checking the replacement. A 5xx
+                // is deduplicated only for this selection, without a cooldown.
+                unawaited(cache.discardBinding(key, uri));
                 cached = null;
                 continue;
               }
@@ -567,8 +566,11 @@ final class LxAddressResolver {
     LxCatalogSelection selection,
   ) async {
     final detail = publicDetail;
+    // Split platform attempts must carry forward any QQ evidence already
+    // requested for TX, even when KW/KG need no quality lookup of their own.
     if (detail == null ||
-        ((track.durationMs ?? 0) > 0 &&
+        (!selection.hasDetailRequest(track) &&
+            (track.durationMs ?? 0) > 0 &&
             track.artists.isNotEmpty &&
             track.title.trim().isNotEmpty &&
             (quality == null ||

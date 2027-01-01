@@ -58,10 +58,8 @@ void main() {
   late Map<String, int> requestsForSource;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
-  setUp(() async {
-    temp = await Directory.systemTemp.createTemp('motif-order-');
-    qq = FakePlaybackSource('qq');
-    registry = MusicSourceRegistry(qq: qq);
+
+  void resetFixtures() {
     catalog = CatalogFixture()
       ..rows[LxPlatform.kw] = [
         kwRow({'DURATION': '12'}),
@@ -81,7 +79,6 @@ void main() {
     detailCalls = 0;
     scriptRequests = admittedRequests = 0;
     requestsForSource = {};
-    owner = PcmCancellation();
     saved = BytesBuilder();
     totals = [];
     truncate = false;
@@ -90,6 +87,12 @@ void main() {
     media = {
       for (final name in ['A', 'B', 'C']) name: mp3Fixture(timing: true),
     };
+  }
+
+  void startSources() {
+    owner = PcmCancellation();
+    qq = FakePlaybackSource('qq');
+    registry = MusicSourceRegistry(qq: qq);
     manager = LxSourceManager(
       store: LxSourceStore(() => directory?.call() ?? Future.value(temp)),
       registry: registry,
@@ -169,6 +172,19 @@ void main() {
             : reply;
       },
     );
+  }
+
+  Future<void> closeSources() async {
+    owner.cancel();
+    manager.dispose();
+    registry.close();
+    await manager.store.urls.flush();
+  }
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('motif-order-');
+    resetFixtures();
+    startSources();
     for (final name in ['C', 'B', 'A']) {
       expect(
         await manager.import(utf8.encode('/*\n * @name $name\n */')),
@@ -179,12 +195,17 @@ void main() {
     order = [ids['A']!, ids['B']!];
   });
   tearDown(() async {
-    owner.cancel();
-    manager.dispose();
-    registry.close();
-    await manager.store.urls.flush();
+    await closeSources();
     await temp.delete(recursive: true);
   });
+
+  Future<void> restart() async {
+    await closeSources();
+    startSources();
+    await manager.initialize();
+    expect(manager.ready, isTrue);
+  }
+
   Future<ControlledOnlineStream> play([
     OnlineQuality quality = OnlineQuality.standard,
   ]) async => await registry.resolve(
@@ -195,8 +216,11 @@ void main() {
     scriptOrder: order,
     cancellation: owner,
   ) as ControlledOnlineStream;
-  Future<OnlineStream> playOne({String? fallback}) => registry.resolve(
-    catalogTrack(duration: duration),
+  Future<OnlineStream> playOne({
+    String? fallback,
+    QqTrack? track,
+  }) => registry.resolve(
+    track ?? catalogTrack(duration: duration),
     OnlineQuality.standard,
     preferredSourceId: ids['A']!,
     fallbackSourceId: fallback,
@@ -220,8 +244,9 @@ void main() {
   Future<ControlledOnlineStream?> preload({
     String? primary,
     List<String>? backups,
+    QqTrack? track,
   }) => registry.preload(
-    catalogTrack(duration: duration),
+    track ?? catalogTrack(duration: duration),
     OnlineQuality.standard,
     preferredSourceId: primary ?? ids['A']!,
     fallbackOrder: backups ?? [ids['B']!],
@@ -353,6 +378,55 @@ void main() {
     expect(next.sourceId, ids['A']);
     expect(attempts, ['tx/A/128k', 'tx/B/128k']);
     expect(opens, ['A', 'A', 'A']);
+  });
+
+  test(
+    'a new foreground attempt after restart can obtain a fresh URL '
+    'when the old CDN keeps returning 503',
+    () async {
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      (await playOne() as ControlledOnlineStream).input.close();
+      status['A'] = 503;
+      await expectLater(
+        playOne(),
+        throwsA(
+          isA<OnlineException>().having(
+            (error) => error.kind,
+            'kind',
+            OnlineErrorKind.transport,
+          ),
+        ),
+      );
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A']);
+
+      await restart();
+      addresses['tx/A'] = 'B';
+      (await playOne() as ControlledOnlineStream).input.close();
+      await restart();
+      (await playOne() as ControlledOnlineStream).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A', 'B', 'B']);
+      expect(bodies.every((t) => t.readers.single.closed), isTrue);
+    },
+  );
+
+  test('a cached relay refreshes only in the foreground after 503', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    redirects['A'] = 'B';
+    (await playOne() as ControlledOnlineStream).input.close();
+    status['B'] = 503;
+    addresses['tx/A'] = 'C';
+    await expectLater(
+      preload(backups: const []),
+      throwsA(isA<LxMediaServerFailure>()),
+    );
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, ['A', 'B', 'A', 'B']);
+
+    (await playOne() as ControlledOnlineStream).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'B', 'A', 'B', 'A', 'B', 'C']);
   });
 
   test('playback rechecks cached media and downloads resolve independently', () async {
@@ -1003,6 +1077,40 @@ void main() {
       expect(opens, ['A']);
       expect(detailCalls, 0);
       expect(catalog.queries, [LxPlatform.kw]);
+    },
+  );
+
+  test(
+    'one selected script preloads with the same album evidence as the foreground',
+    () async {
+      final track = QqTrack(
+        mid: 'originalQQ',
+        songId: 456,
+        songType: 7,
+        title: '曲目',
+        artists: const ['甲', '乙'],
+        album: '',
+        durationMs: 12000,
+      );
+      unavailable.add('tx/A');
+      catalog.rows[LxPlatform.kw] = [
+        kwRow({'DURATION': '12', 'ALBUM': '另一张专辑'}),
+      ];
+      final noMatch = throwsA(
+        isA<OnlineException>().having(
+          (error) => error.kind,
+          'kind',
+          OnlineErrorKind.unavailable,
+        ),
+      );
+      await expectLater(playOne(track: track), noMatch);
+      expect(detailCalls, 1);
+      await restart();
+      await expectLater(preload(track: track, backups: const []), noMatch);
+      expect(detailCalls, 2);
+      expect(catalog.queries, [LxPlatform.kw, LxPlatform.kw]);
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, isEmpty);
     },
   );
 
