@@ -490,6 +490,12 @@ Future<FixtureRangeResponse> _openScriptMediaRange(
   PcmCancellation cancellation,
 ) => _openMediaRange(uri, headers, cancellation, use: LxWireUse.scriptMedia);
 
+Future<FixtureRangeResponse> _openDownloadRange(
+  Uri uri,
+  Map<String, String> headers,
+  PcmCancellation cancellation,
+) => _openMediaRange(uri, headers, cancellation, use: LxWireUse.scriptDownload);
+
 final class LxMediaTransport implements FixtureRangeTransport {
   LxMediaTransport(
     this.uri,
@@ -520,7 +526,7 @@ final class LxMediaTransport implements FixtureRangeTransport {
   }) : source = DiagnosticSource.lx,
        onRedirect = null,
        _wholeFile = true,
-       _open = open ?? _openScriptMediaRange;
+       _open = open ?? _openDownloadRange;
 
   final Uri uri;
   final PcmCancellation owner;
@@ -530,18 +536,18 @@ final class LxMediaTransport implements FixtureRangeTransport {
   final void Function(Uri)? onRedirect;
   final bool _wholeFile;
   final LxMediaOpen _open;
-  static const _downloadUserAgent =
+  static const _mediaUserAgent =
       'Mozilla/5.0 (Linux; Android 10; Pixel 3) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/79.0.3945.79 Mobile Safari/537.36';
   Uri? _representation;
   Uri? get resolvedMediaUri => _representation;
 
-  // Only canonicalize single, explicit aliases on QQ playback responses.
+  // Only canonicalize single, explicit aliases on playback responses.
   // Apply the same rule to probe and seek ranges. Leave ambiguous headers to
   // the envelope checks and never change the download transport's headers.
   Map<String, List<String>> _mediaHeaders(Map<String, List<String>> headers) {
     final types = headers['content-type'];
-    if (source != DiagnosticSource.qq || types == null || types.length != 1) {
+    if (_wholeFile || types == null || types.length != 1) {
       return headers;
     }
     final type = types.single.split(';').first.trim().toLowerCase();
@@ -592,7 +598,9 @@ final class LxMediaTransport implements FixtureRangeTransport {
           'accept':
               'audio/mpeg, audio/mp4, audio/aac, audio/flac, audio/wav, '
               'application/octet-stream',
-          if (_wholeFile) 'user-agent': _downloadUserAgent,
+          // Same fixed identity across playback, redirects and seek ranges.
+          // A relay may choose different representations by User-Agent.
+          if (source == DiagnosticSource.lx) 'user-agent': _mediaUserAgent,
           if (!whole) ...{'range': 'bytes=$offset-', 'if-range': ?validator},
         }, scope);
         if (watch != null) {

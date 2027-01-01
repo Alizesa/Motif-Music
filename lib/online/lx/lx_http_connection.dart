@@ -12,6 +12,8 @@ import '../network/source_tls_failure.dart';
 const lxScriptUrlLimit = 2048;
 const lxApiRedirectUrlLimit = 8192;
 const lxWireTimeout = Duration(seconds: 6);
+const lxScriptConnectTimeout = Duration(seconds: 3);
+const _addressDelay = Duration(milliseconds: 250);
 typedef LxWireResponse = ({
   int status,
   String reason,
@@ -31,7 +33,7 @@ typedef LxWireOpen = Future<LxWireResponse> Function(
   PcmCancellation cancellation,
 );
 
-enum LxWireUse { managedHttps, scriptApi, scriptMedia }
+enum LxWireUse { managedHttps, scriptApi, scriptMedia, scriptDownload }
 
 String? lxHost(String value, {bool allowPublicIp = false}) {
   final host = value.trim().toLowerCase();
@@ -111,41 +113,14 @@ Future<LxWireResponse> openLxWeb(
   try {
     stopping.check();
     final ip = InternetAddress.tryParse(uri.host);
-    final approved = selectLxPublicAddress(
-      ip == null
-          ? await stopping.until(InternetAddress.lookup(uri.host))
-          : [ip],
-    );
+    final addresses = ip == null
+        ? await stopping.until(InternetAddress.lookup(uri.host))
+        : [ip];
     phase = LxRequestFailure.connect;
-    stopping.check();
-    final task = await stopping.until(
-      RawSocket.startConnect(approved, uri.port),
-      discard: (late) {
-        unawaited(
-          late.socket.then<void>(
-            (socket) => unawaited(socket.close()),
-            onError: (Object _) {},
-          ),
-        );
-        late.cancel();
-      },
-    );
-    final cancelDial = stopping.listen(task.cancel);
-    RawSocket raw;
-    try {
-      raw = await stopping.until(
-        task.socket,
-        discard: (late) => unawaited(late.close()),
-      );
-    } finally {
-      cancelDial();
-    }
+    final raw = await connectLxPeer(addresses, uri.port, stopping, use: use);
     final closeRaw = stopping.listen(() => unawaited(raw.close()));
     try {
-      if (!_sameAddress(raw.remoteAddress, approved) ||
-          raw.remotePort != uri.port) {
-        throw const LxRequestException(LxRequestFailure.privateAddress);
-      }
+      stopping.check();
       final host = uri.host;
       RawSocket socket = raw;
       if (uri.scheme == 'https') {
@@ -245,6 +220,114 @@ LxCertificateHint rejectedLxCertificateHint(
   DateTime now,
 ) => SourceTlsFailure.fromHandshake(error, rejected: cert, now: now).hint!;
 
+Future<RawSocket> _dial(
+  InternetAddress address,
+  int port,
+  PcmCancellation scope,
+) async {
+  scope.check();
+  final task = await scope.until(
+    RawSocket.startConnect(address, port),
+    discard: (late) {
+      unawaited(
+        late.socket.then<void>(
+          (socket) => unawaited(socket.close()),
+          onError: (Object _) {},
+        ),
+      );
+      late.cancel();
+    },
+  );
+  final detach = scope.listen(task.cancel);
+  try {
+    return await scope.until(
+      task.socket,
+      discard: (late) => unawaited(late.close()),
+    );
+  } finally {
+    detach();
+  }
+}
+
+/// Race TCP handshakes only. One checked peer receives TLS and the HTTP
+/// request, even for a POST. Each redirect is checked independently. Never
+/// retry a TLS failure. The request deadline still covers DNS and reads.
+Future<RawSocket> connectLxPeer(
+  List<InternetAddress> addresses,
+  int port,
+  PcmCancellation owner, {
+  required LxWireUse use,
+  Future<RawSocket> Function(InternetAddress, int, PcmCancellation) dial =
+      _dial,
+}) async {
+  owner.check();
+  final first = selectLxPublicAddress(addresses);
+  final bounded = use == LxWireUse.scriptApi || use == LxWireUse.scriptMedia;
+  final rest = addresses.where(
+    (ip) => isPublicLxAddress(ip) && !_sameAddress(ip, first),
+  );
+  final alternate = bounded
+      ? rest.where((ip) => ip.type != first.type).firstOrNull ??
+            rest.firstOrNull
+      : null;
+  final work = PcmCancellation();
+  final detach = owner.listen(work.cancel);
+  final deadline = bounded ? Timer(lxScriptConnectTimeout, work.cancel) : null;
+  final winner = Completer<RawSocket>();
+  Timer? delayed;
+  var pending = alternate == null ? 1 : 2;
+
+  Future<void> start(InternetAddress target) async {
+    if (work.cancelled || winner.isCompleted) return;
+    RawSocket? socket;
+    try {
+      socket = await dial(target, port, work);
+      if (work.cancelled || winner.isCompleted) return;
+      if (!_sameAddress(socket.remoteAddress, target) ||
+          socket.remotePort != port) {
+        throw const LxRequestException(LxRequestFailure.privateAddress);
+      }
+      winner.complete(socket);
+      socket = null;
+    } on SocketException {
+      if (work.cancelled || winner.isCompleted) return;
+      if (--pending == 0) {
+        winner.completeError(
+          const LxRequestException(LxRequestFailure.connect),
+        );
+      } else if (delayed?.isActive == true) {
+        delayed!.cancel();
+        unawaited(start(alternate!));
+      }
+    } catch (error, stack) {
+      if (!work.cancelled && !winner.isCompleted) {
+        winner.completeError(error, stack);
+      }
+    } finally {
+      if (socket != null) unawaited(socket.close());
+    }
+  }
+
+  try {
+    if (alternate != null) {
+      delayed = Timer(_addressDelay, () => unawaited(start(alternate)));
+    }
+    unawaited(start(first));
+    return await work.until(
+      winner.future,
+      discard: (late) => unawaited(late.close()),
+    );
+  } on PcmCancelled {
+    owner.check();
+    throw const LxRequestException(LxRequestFailure.connect);
+  } finally {
+    delayed?.cancel();
+    deadline?.cancel();
+    detach();
+    work.cancel();
+  }
+}
+
 InternetAddress selectLxPublicAddress(List<InternetAddress> addresses) {
   if (addresses.isEmpty || addresses.length > 32) {
     throw const LxRequestException(LxRequestFailure.privateAddress);
@@ -253,7 +336,7 @@ InternetAddress selectLxPublicAddress(List<InternetAddress> addresses) {
   if (public.isEmpty) {
     throw const LxRequestException(LxRequestFailure.privateAddress);
   }
-  // Pin one checked address. A special or unusable alternative must never be
+  // Prefer a checked IPv4 address. An unusable alternative must never be
   // dialled, but must not hide an otherwise usable public DNS answer either.
   return public.firstWhere(
     (ip) => ip.type == InternetAddressType.IPv4,

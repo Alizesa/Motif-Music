@@ -971,7 +971,8 @@ void main() {
         open: (uri, headers, scope) async {
           scope.check();
           expect(headers['range'], 'bytes=0-');
-          expect(headers, isNot(contains('user-agent')));
+          expect(headers.keys, unorderedEquals(['accept', 'range', 'user-agent']));
+          expect(headers['user-agent'], contains('Mobile Safari'));
           calls.add(uri);
           final reader = _Read();
           readers.add(reader);
@@ -996,6 +997,90 @@ void main() {
       response.body.close();
       expect(readers.last.closed, isTrue);
       owner.cancel();
+    },
+  );
+
+  for (final type in {
+    'audio/x-mpeg3': 'audio/mpeg',
+    'application/x-flac': 'audio/flac',
+    'Application/MP4; codecs=mp4a': 'audio/mp4',
+  }.entries) {
+    test(
+      'LX playback normalizes ${type.key} for the first range and seek only',
+      () async {
+        final owner = PcmCancellation();
+        final requests = <Map<String, String>>[];
+        final uri = Uri.https(_media, '/song');
+        Future<FixtureRangeResponse> open(
+          Uri _,
+          Map<String, String> headers,
+          PcmCancellation scope,
+        ) async {
+          requests.add(headers);
+          return FixtureRangeResponse(
+            status: 206,
+            headers: {
+              'content-type': [type.key],
+            },
+            body: _Read(),
+          );
+        }
+
+        final transport = LxMediaTransport(uri, owner, open: open);
+        final initial = await transport.open(0, null, owner);
+        final seek = await transport.open(2048, '"song"', owner);
+        final download = await LxMediaTransport.download(
+          uri,
+          owner,
+          open: open,
+        ).open(0, null, owner);
+        expect(requests.map((h) => h['user-agent']).toSet(), {
+          requests.first['user-agent'],
+        });
+        expect(requests.first['user-agent'], contains('Mobile Safari'));
+        expect(requests.map((h) => h['range']), [
+          'bytes=0-',
+          'bytes=2048-',
+          null,
+        ]);
+        expect(requests[1]['if-range'], '"song"');
+        expect(initial.headers['content-type'], [type.value]);
+        expect(seek.headers['content-type'], [type.value]);
+        expect(download.headers['content-type'], [type.key]);
+        for (final response in [initial, seek, download]) {
+          response.body.close();
+        }
+      },
+    );
+  }
+
+  test(
+    'LX rejects repeated MIME types and rejects aliases for non-audio bytes',
+    () async {
+      for (final types in [
+        ['application/mp4', 'audio/mp4'],
+        ['application/mp4'],
+      ]) {
+        final owner = PcmCancellation();
+        final reader = EncodedFixtureRead(Uint8List(128), 0);
+        final transport = LxMediaTransport(
+          Uri.https(_media, '/song'),
+          owner,
+          open: (_, _, _) async => FixtureRangeResponse(
+            status: 200,
+            headers: {
+              'content-length': ['128'],
+              'content-type': types,
+            },
+            body: reader,
+          ),
+        );
+        await expectLater(
+          openLxAudio(transport, owner),
+          throwsA(isA<FixtureMediaException>()),
+        );
+        expect(reader.closed, isTrue);
+      }
     },
   );
 
