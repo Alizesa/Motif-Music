@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
@@ -32,13 +34,30 @@ final class NextTrackPreloader {
   _PreloadTask? _slot;
   bool get hasUnclaimedTask => _slot != null && !_slot!.claimed;
 
+  // Queue rows can be rebuilt. Reuse only when the catalog identity, match
+  // evidence and available tiers are unchanged. Policy changes reset the slot.
+  bool _matches(QqTrack? a, QqTrack b) =>
+      identical(a, b) ||
+      a != null &&
+          a.identity == b.identity &&
+          a.songId == b.songId &&
+          a.mediaMid == b.mediaMid &&
+          a.durationMs == b.durationMs &&
+          a.qualityCatalogKnown == b.qualityCatalogKnown &&
+          mapEquals(a.qualitySizes, b.qualitySizes) &&
+          a.title == b.title &&
+          a.album == b.album &&
+          a.albumMid == b.albumMid &&
+          listEquals(a.artists, b.artists);
+
   void onEligibleProgress(
     QqTrack track,
     OnlinePlaybackPreferences preferences,
   ) {
-    if (identical(_attempted, track)) {
+    if (_matches(_attempted, track)) {
       final task = _slot;
       if (task != null &&
+          !task.reserved &&
           !task.claimed &&
           task.ready != null &&
           identical(task.preferences, preferences)) {
@@ -83,12 +102,16 @@ final class NextTrackPreloader {
         _discard(task, DiagnosticResult.skipped);
         return;
       }
-      final ready =
-          diskCache?.wrap(result, task.preferences.preloadCacheBytes) ?? result;
+      // A foreground consumer is already waiting. It can use the checked
+      // cursor directly without starting a scratch-file writer.
+      final ready = task.claimed || task.reserved
+          ? result
+          : diskCache?.wrap(result, task.preferences.preloadCacheBytes) ??
+                result;
       task.timer?.cancel();
       task.ready = ready;
       if (!task.claimed) {
-        _renewReadyLease(task);
+        if (!task.reserved) _renewReadyLease(task);
         task.unwatch = ready.owner.listen(
           () => _discard(task, DiagnosticResult.cancelled),
         );
@@ -115,8 +138,24 @@ final class NextTrackPreloader {
 
   void keepFor(QqTrack track) {
     final task = _slot;
-    if (task != null && !identical(task.track, track)) {
+    if (task == null) return;
+    if (!_matches(task.track, track)) {
       _discard(task, DiagnosticResult.cancelled);
+      return;
+    }
+    // The foreground still checks the local library before taking the lease.
+    // Freeze only the idle timeout. A pending preparation retains its deadline.
+    task.reserved = true;
+    if (task.ready != null) {
+      if (task.idle.elapsed >= _idleTimeout) {
+        _discard(task, DiagnosticResult.skipped);
+        return;
+      }
+      task.timer?.cancel();
+      task.idle.stop();
+      if (task.ready!.input case CachedPreloadInput cached) {
+        cached.stopFilling();
+      }
     }
   }
 
@@ -128,12 +167,13 @@ final class NextTrackPreloader {
     cancellation.check();
     final task = _slot;
     if (task == null) return null;
-    if (!identical(track, task.track) ||
+    if (!_matches(task.track, track) ||
         !identical(preferences, task.preferences) ||
         task.claimed) {
       if (!task.claimed) _discard(task, DiagnosticResult.skipped);
       return null;
     }
+    final wait = task.trace?.active == true ? (Stopwatch()..start()) : null;
     if (task.ready == null) {
       task.claimed = true;
       final unlink = cancellation.listen(
@@ -164,7 +204,10 @@ final class NextTrackPreloader {
     if (result.input case CachedPreloadInput cached) cached.claim();
     _slot = null;
     task.detach();
-    task.trace?.record(DiagnosticEvent.preloadUsed);
+    task.trace?.record(DiagnosticEvent.preloadUsed, {
+      DiagnosticField.ready: !task.claimed,
+      DiagnosticField.elapsedMs: wait?.elapsedMilliseconds,
+    });
     return result;
   }
 
@@ -178,7 +221,8 @@ final class NextTrackPreloader {
     }
   }
 
-  void reset() {
+  void reset({bool preserveFailedAttempt = false}) {
+    if (preserveFailedAttempt && _slot == null) return;
     cancel();
     _attempted = null;
   }
@@ -210,6 +254,7 @@ final class _PreloadTask {
   final work = PcmCancellation();
   final settled = Completer<void>();
   final idle = Stopwatch();
+  bool reserved = false;
   bool claimed = false;
   ControlledOnlineStream? ready;
   void Function()? unwatch;

@@ -21,7 +21,7 @@ final class MpvAudioEngine
     implements
         AudioEngine,
         ApplicationQueueAudioEngine,
-        BufferedAudioEngine,
+        LiveBufferedAudioEngine,
         ControlledPcmAudioEngine,
         ControlledEncodedAudioEngine {
   MpvAudioEngine({PlayerApi? player, this.diagnostics})
@@ -207,6 +207,9 @@ final class MpvAudioEngine
 
   @override
   Stream<bool> get waitingForPlaybackBuffer => _player.stream.pausedForCache;
+
+  @override
+  Duration get playbackPosition => _sessionPosition();
 
   Duration _sessionPosition() =>
       _trackPosition(_player.state.playback.position);

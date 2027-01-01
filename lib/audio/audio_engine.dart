@@ -85,6 +85,12 @@ abstract interface class BufferedAudioEngine {
   Stream<bool> get waitingForPlaybackBuffer;
 }
 
+/// Optional position snapshot for background checks between progress events.
+abstract interface class LiveBufferedAudioEngine
+    implements BufferedAudioEngine {
+  Duration get playbackPosition;
+}
+
 enum AudioQueueNavigation { next, previous }
 
 /// Optional bridge for native media keys when the application owns the queue.

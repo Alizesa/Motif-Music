@@ -364,7 +364,60 @@ void main() {
     await settings.save(settings.value.copyWith(rememberPosition: false));
     await progress(first: 7, last: 15);
     expect((source.warmed.length, backup.warmed.length), attempts);
+    await playback.togglePlay();
+    await _flush();
+    await playback.togglePlay();
+    await _flush();
+    await progress(first: 16, last: 21);
+    await playback.seek(const Duration(seconds: 40));
+    await progress(first: 40, last: 50);
+    expect((source.warmed.length, backup.warmed.length), attempts);
   });
+
+  testWidgets(
+    'live position without UI events can start one preload and renew its lease',
+    (tester) async {
+      // Create engine subscriptions and the serialization queue on the fake clock.
+      final silent = _WarmEngine();
+      final controller = OnlinePlaybackController(
+        engine: silent,
+        resolver: playback.resolver,
+        settings: settings,
+        confirmLocal: (_, _) async => null,
+      );
+      try {
+        expect(await controller.playQueue(tracks), isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 3));
+        expect(source.warmed, isEmpty);
+        for (var i = 3; i <= 30; i += 3) {
+          silent.livePosition = Duration(seconds: i);
+          await tester.pump(const Duration(seconds: 3));
+          expect(source.warmed, [tracks[1]]);
+        }
+        expect(await controller.next(), isTrue);
+        expect(silent.controlled, same(source.lastWarm!.input));
+        expect(source.played, [tracks[0]]);
+      } finally {
+        controller.dispose();
+        await silent.dispose();
+      }
+    },
+  );
+
+  test(
+    'three-second progress events and low buffer keep the playback gate',
+    () async {
+      await start();
+      engine.tick(0);
+      engine.tick(3, buffered: 12);
+      await _flush();
+      expect(source.warmed, isEmpty);
+      engine.tick(6, buffered: 16);
+      await _flush();
+      expect(source.warmed, [tracks[1]]);
+    },
+  );
 
   test('failed primary warms the selected backup once, not on every progress event', () async {
     source.warm = (_, _, _) async =>
@@ -628,6 +681,60 @@ void main() {
     preload.reset();
   });
 
+  testWidgets(
+    'matching foreground local lookup reserves an equivalent ready row past idle expiry',
+    (tester) async {
+      final ready = source.create(OnlineQuality.standard);
+      var attempts = 0;
+      final preload = NextTrackPreloader(
+        prepare: (_, _, _, _) async {
+          attempts++;
+          return ready;
+        },
+      );
+      preload.onEligibleProgress(tracks[1], settings.value);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 19));
+      final row = playbackTrack(2);
+      preload.onEligibleProgress(row, settings.value);
+      preload.keepFor(row);
+      await tester.pump(const Duration(seconds: 21));
+      expect(
+        await preload.take(row, settings.value, PcmCancellation()),
+        same(ready),
+      );
+      expect(attempts, 1);
+      ready.input.close();
+      ready.owner.cancel();
+      preload.reset();
+    },
+  );
+
+  test(
+    'a changed duration for the same ID invalidates the ready representation',
+    () async {
+      final ready = source.create(OnlineQuality.standard);
+      final preload = NextTrackPreloader(prepare: (_, _, _, _) async => ready);
+      preload.onEligibleProgress(tracks[1], settings.value);
+      await _flush();
+      final row = QqTrack(
+        mid: tracks[1].mid,
+        title: tracks[1].title,
+        artists: tracks[1].artists,
+        album: tracks[1].album,
+        mediaMid: tracks[1].mediaMid,
+        durationMs: 30000,
+      );
+      preload.keepFor(row);
+      expect(ready.owner.cancelled, isTrue);
+      expect(
+        await preload.take(row, settings.value, PcmCancellation()),
+        isNull,
+      );
+      preload.reset();
+    },
+  );
+
   testWidgets('a matching handoff adopts an in-flight task beyond any grace', (
     tester,
   ) async {
@@ -730,11 +837,14 @@ void main() {
 Future<void> _flush() => Future<void>.delayed(Duration.zero);
 
 class _WarmEngine extends FakeAudioEngine
-    implements BufferedAudioEngine, ControlledEncodedAudioEngine {
+    implements LiveBufferedAudioEngine, ControlledEncodedAudioEngine {
   final _positions = StreamController<Duration>.broadcast();
   final _waits = StreamController<bool>.broadcast();
   ControlledEncodedInput? controlled;
   Duration mediaDuration = const Duration(seconds: 180);
+  Duration livePosition = Duration.zero;
+  @override
+  Duration get playbackPosition => livePosition;
   int _buffered = 180;
   bool _waiting = false;
   @override
@@ -751,7 +861,8 @@ class _WarmEngine extends FakeAudioEngine
   void tick(int position, {int buffered = 180}) {
     _waiting = false;
     _buffered = buffered;
-    _positions.add(Duration(seconds: position));
+    livePosition = Duration(seconds: position);
+    _positions.add(livePosition);
   }
 
   void stall() {

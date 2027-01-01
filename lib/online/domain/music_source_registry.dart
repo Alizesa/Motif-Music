@@ -253,56 +253,31 @@ class MusicSourceRegistry {
     ];
   }
 
-  Iterable<(PreloadPlaybackSource, LxPlatform?)> _preloadCandidates(
+  Iterable<(PlaybackUrlResolver, LxPlatform?)> _preloadCandidates(
     String preferred,
+    String? fallback,
     List<String>? fallbackOrder,
     List<String> scriptOrder,
     OnlineQuality quality,
   ) sync* {
-    final ordered = fallbackOrder == null
-        ? preferred == lxOrderedSourceId
-        : fallbackOrder.isNotEmpty;
-    if (ordered) {
-      // Only a prefix of the real order may be prepared. Do not jump over a
-      // provider without safe preload support.
-      final selected = _orderedPlaybackSources(
-        preferred,
-        fallbackOrder,
-        scriptOrder,
-      );
-      for (final (source, platform) in orderedSourceCandidates(
-        selected,
+    if (fallbackOrder != null || preferred == lxOrderedSourceId) {
+      yield* orderedSourceCandidates(
+        _orderedPlaybackSources(preferred, fallbackOrder, scriptOrder),
         quality,
         allowQualityFallback: true,
-      )) {
-        if (source is! PreloadPlaybackSource) return;
-        if (source is LxPreloadSource) {
-          if (platform == null) return;
-          yield (source, platform);
-          continue;
-        }
-        if (platform == null && identical(source, _builtIn.first.resolver)) {
-          yield (source, null);
-          continue;
-        }
-        return;
-      }
+      );
       return;
     }
-    // The legacy single-source dispatch tries other platforms inside the
-    // primary before considering its one fallback; leave that to the foreground.
-    final id = fallbackOrder == null ? effectivePrimary(preferred) : preferred;
-    final source = id == 'qq'
-        ? _builtIn.first.resolver
-        : _managed[id]?.resolver;
-    if (id == 'qq' && source is PreloadPlaybackSource) {
-      yield (source, null);
-    } else if (source is LxPreloadSource) {
-      final tiers = lxQualityCandidates(quality, allowQualityFallback: true);
-      final platform = LxPlatform.values
-          .where((platform) => tiers.any((q) => source.supports(platform, q)))
-          .firstOrNull;
-      if (platform != null) yield (source, platform);
+    // In the old two-source mode each provider exhausts its own platforms
+    // before the next provider. scriptOrder may only describe downloads.
+    for (final id in {effectivePrimary(preferred), ?fallback}) {
+      final source = _registration(id)?.resolver;
+      if (source == null) continue;
+      yield* orderedSourceCandidates(
+        [source],
+        quality,
+        allowQualityFallback: true,
+      );
     }
   }
 
@@ -312,6 +287,7 @@ class MusicSourceRegistry {
     QqTrack track,
     OnlineQuality quality, {
     required String preferredSourceId,
+    String? fallbackSourceId,
     required List<String>? fallbackOrder,
     required List<String> scriptOrder,
     required PcmCancellation cancellation,
@@ -323,25 +299,42 @@ class MusicSourceRegistry {
     if ((track.durationMs ?? 0) <= 0) {
       return null;
     }
+    if (loadManaged case final load?
+        when preferredSourceId != 'qq' ||
+            fallbackSourceId != null ||
+            (fallbackOrder?.isNotEmpty ?? false)) {
+      await cancellation.until(load());
+      _checkActive(null);
+      cancellation.check();
+    }
     final failedScripts = LxScriptFailures();
-    // Keep filtering lazy so a failed script is skipped on later platforms.
-    final selected = _preloadCandidates(
-      preferredSourceId,
-      fallbackOrder,
-      scriptOrder,
-      quality,
-    ).where((entry) => failedScripts.allows(entry.$1)).iterator;
+    // Only warm a prefix of the real order. Never jump over an unsupported
+    // provider, or a QQ request that needs foreground preparation.
+    final selected =
+        _preloadCandidates(
+              preferredSourceId,
+              fallbackSourceId,
+              fallbackOrder,
+              scriptOrder,
+              quality,
+            )
+            .takeWhile((entry) {
+              final (source, platform) = entry;
+              if (platform != null) return source is LxPreloadSource;
+              return identical(source, _builtIn.first.resolver) &&
+                  source is PreloadPlaybackSource &&
+                  (track.mediaMid?.isNotEmpty ?? false);
+            })
+            .where((entry) => failedScripts.allows(entry.$1))
+            .iterator;
     if (!selected.moveNext()) return null;
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
     final budget = LxPreloadBudget();
     OnlineException? failure;
     do {
-      final (source, platform) = selected.current;
-      if (identical(source, _builtIn.first.resolver) &&
-          (track.mediaMid?.isEmpty ?? true)) {
-        break;
-      }
+      final (resolver, platform) = selected.current;
+      final source = resolver as PreloadPlaybackSource;
       _checkActive(null);
       cancellation.check();
       if (revision != _changes.value ||

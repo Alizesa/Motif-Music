@@ -67,6 +67,7 @@ class TrackPlaybackResolver {
     track,
     preferences.quality,
     preferredSourceId: preferences.preferredSourceId,
+    fallbackSourceId: preferences.fallbackSourceId,
     fallbackOrder: preferences.fallbackOrder,
     scriptOrder: preferences.scriptOrder,
     cancellation: cancellation,

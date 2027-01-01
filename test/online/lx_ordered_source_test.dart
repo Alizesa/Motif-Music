@@ -878,6 +878,42 @@ void main() {
     },
   );
 
+  for (final legacy in [true, false]) {
+    test(
+      'warm all platforms of one selected script before a legacy backup (legacy=$legacy)',
+      () async {
+        unavailable.add('tx/A');
+        Future<ControlledOnlineStream?> warm() => registry.preload(
+          catalogTrack(duration: duration),
+          OnlineQuality.standard,
+          preferredSourceId: ids['A']!,
+          fallbackSourceId: ids['B'],
+          fallbackOrder: legacy ? null : const [],
+          scriptOrder: [ids['C']!],
+          cancellation: owner,
+          mayUseOnline: () async => true,
+        );
+        final stream = (await warm())!;
+        expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+        expect(stream.sourceId, ids['A']);
+        stream.input.close();
+        stream.owner.cancel();
+        status['A'] = 410;
+        if (legacy) {
+          final backup = (await warm())!;
+          expect(backup.sourceId, ids['B']);
+          backup.input.close();
+          backup.owner.cancel();
+          expect(attempts.last, 'tx/B/128k');
+        } else {
+          await expectLater(warm(), throwsA(isA<LxExpiredMediaAddress>()));
+          expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+        }
+        expect(qq.calls, isEmpty);
+      },
+    );
+  }
+
   test('a selected tx candidate can precede a different-platform primary in the real order', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.kw), isTrue);
     final stream = (await preload())!;

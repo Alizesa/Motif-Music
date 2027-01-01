@@ -56,6 +56,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       _subscriptions.add(
         buffering.waitingForPlaybackBuffer.listen((waiting) {
           if (waiting && !_loading) _suspendPreload(pendingOnly: true);
+          if (!waiting) _schedulePreloadCheck();
         }),
       );
     }
@@ -70,6 +71,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _playing = value && !(sleeping && _loading);
         _clearPreloadPause();
         if (!value && !_loading) _pausePreloadAfterCompletionSignal();
+        if (value) _schedulePreloadCheck();
         _notify();
       }),
       engine.position.listen((value) {
@@ -186,6 +188,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   static const _preloadCheckInterval = Duration(seconds: 3);
   Duration? _preloadCheckPosition;
   Duration? _preloadLastPosition;
+  Timer? _preloadCheck;
   Timer? _preloadPause;
   bool _catalogLocal = false;
   bool _seekAllowed = true;
@@ -460,15 +463,21 @@ class OnlinePlaybackController extends ChangeNotifier {
     _notify();
   }
 
-  void _resetPreload() {
+  void _resetPreload({bool preserveFailedAttempt = false}) {
     _clearPreloadPause();
-    _preloader.reset();
-    _preloadCheckPosition = _preloadLastPosition = null;
+    _preloader.reset(preserveFailedAttempt: preserveFailedAttempt);
+    _clearPreloadCheck();
   }
 
   void _suspendPreload({bool pendingOnly = false}) {
     _clearPreloadPause();
     _preloader.cancel(pendingOnly: pendingOnly);
+    _clearPreloadCheck();
+  }
+
+  void _clearPreloadCheck() {
+    _preloadCheck?.cancel();
+    _preloadCheck = null;
     _preloadCheckPosition = _preloadLastPosition = null;
   }
 
@@ -478,7 +487,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   }
 
   void _pausePreloadAfterCompletionSignal() {
-    _preloadCheckPosition = _preloadLastPosition = null;
+    _clearPreloadCheck();
     if (_closed || !_preloader.hasUnclaimedTask) return;
     // The native engine can publish not-playing immediately before EOF on
     // another event stream. Keep the attempt for that transition, not a pause.
@@ -487,7 +496,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       if (!_closed && !_playing && !_loading) {
         // A genuine native pause has the same meaning as the UI pause,
         // including a fresh stability window when playback resumes.
-        _resetPreload();
+        _resetPreload(preserveFailedAttempt: true);
       }
     });
   }
@@ -497,58 +506,74 @@ class OnlinePlaybackController extends ChangeNotifier {
     await preloadCache?.clearUnused();
   }
 
-  void _maybePreload() {
-    final player = engine;
-    if (_closed ||
-        _loading ||
-        _completed ||
-        _engineFailed ||
-        !_playing ||
-        _current == null ||
-        !settings.isReady ||
-        !settings.value.preloadNext ||
-        preloadCache?.isClearing == true ||
-        player is! BufferedAudioEngine) {
-      return;
+  bool get _canCheckPreload =>
+      !_closed &&
+      !_loading &&
+      !_completed &&
+      !_engineFailed &&
+      _playing &&
+      _current != null &&
+      settings.isReady &&
+      settings.value.preloadNext &&
+      preloadCache?.isClearing != true &&
+      engine is BufferedAudioEngine &&
+      mode != PlaybackMode.repeatOne &&
+      queue.tracks.length >= 2;
+
+  // Sample the same decoder state when position events become sparse in
+  // the background. A timer alone must never count as playback progress.
+  void _schedulePreloadCheck() {
+    if (_preloadCheck != null || !_canCheckPreload) return;
+    if (engine case LiveBufferedAudioEngine player) {
+      _preloadCheckPosition ??= _position;
+      _preloadLastPosition ??= _position;
+      _preloadCheck = Timer(_preloadCheckInterval, () {
+        _preloadCheck = null;
+        if (_canCheckPreload) _maybePreload(player.playbackPosition);
+      });
     }
-    final snapshot = (player as BufferedAudioEngine).playbackBuffer;
-    if (!snapshot.playing || snapshot.waiting || _position < Duration.zero) {
+  }
+
+  void _maybePreload([Duration? sample]) {
+    if (!_canCheckPreload) return;
+    final snapshot = (engine as BufferedAudioEngine).playbackBuffer;
+    final position = sample ?? _position;
+    if (!snapshot.playing || snapshot.waiting || position < Duration.zero) {
       _suspendPreload(pendingOnly: true);
       return;
     }
     final last = _preloadLastPosition;
     if (last != null &&
-        (_position < last ||
-            _position - last > const Duration(milliseconds: 2500))) {
+        (position < last ||
+            position - last >
+                _preloadCheckInterval + const Duration(milliseconds: 500))) {
       _suspendPreload();
     }
-    _preloadLastPosition = _position;
-    // Native progress (also delivered without a mounted player page) gates
-    // both the initial stability check and later checks. Seeking cannot count
-    // as elapsed playback. Do not wait for a window at the end of the song.
-    final previousCheck = _preloadCheckPosition ??= _position;
-    if (_position - previousCheck < _preloadCheckInterval) return;
-    _preloadCheckPosition = _position;
+    _preloadLastPosition = position;
+    final previousCheck = _preloadCheckPosition ??= position;
+    if (position - previousCheck < _preloadCheckInterval) {
+      _schedulePreloadCheck();
+      return;
+    }
+    _preloadCheckPosition = position;
     final bufferedToEnd =
         snapshot.duration > Duration.zero &&
         snapshot.bufferedThrough > Duration.zero &&
         snapshot.bufferedThrough >=
             snapshot.duration - const Duration(milliseconds: 500);
     if (!_catalogLocal &&
-        snapshot.bufferedThrough - _position < const Duration(seconds: 10) &&
+        snapshot.bufferedThrough - position < const Duration(seconds: 10) &&
         !bufferedToEnd) {
       _preloader.cancel(pendingOnly: true);
+      _schedulePreloadCheck();
       return;
     }
-    if (mode == PlaybackMode.repeatOne ||
-        queue.tracks.length < 2 ||
-        (_remaining == 0 && continuation.isActive)) {
-      return;
-    }
+    if (continuation.isActive && _remaining == 0) return;
     final index = _neighbor();
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
     _preloader.onEligibleProgress(next, _preloadPreferences);
+    if (_preloader.hasUnclaimedTask) _schedulePreloadCheck();
   }
 
   /// Claim the next queue while its tracks are still being fetched. A newer
@@ -636,7 +661,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) return false;
     _clearPreloadPause();
     _preloader.keepFor(track);
-    _preloadCheckPosition = _preloadLastPosition = null;
+    _clearPreloadCheck();
     sleepTimer.trackChanged();
     final generation = ++_generation;
     _intent?.cancel();
@@ -854,6 +879,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _resetPreload();
         if (isRestored) _playing = false;
         _loading = false;
+        _schedulePreloadCheck();
         _requested = null;
         _notify();
       }
@@ -1122,7 +1148,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed || _loading || !hasMedia) return;
     _sleepPausedGeneration = null;
     final action = _playing ? DiagnosticAction.pause : DiagnosticAction.play;
-    if (_playing) _resetPreload();
+    if (_playing) _resetPreload(preserveFailedAttempt: true);
     _action(action);
     if ((isRestored || _completed) && _localFile != null) {
       await _reopenLocal();
@@ -1156,7 +1182,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (_closed) return;
     final generation = _generation;
     _sleepPausedGeneration = generation;
-    _resetPreload();
+    _resetPreload(preserveFailedAttempt: true);
     _playing = false;
     _notify();
     try {
@@ -1175,7 +1201,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   Future<void> seek(Duration target) async {
     if (_closed || _loading || isRestored) return;
     _startingAtPosition = false;
-    _resetPreload();
+    _resetPreload(preserveFailedAttempt: true);
     _action(DiagnosticAction.seek, target: target);
     final generation = _generation;
     try {

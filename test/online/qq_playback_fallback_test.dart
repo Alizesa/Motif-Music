@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/online/application/next_track_preloader.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
@@ -214,6 +216,34 @@ void main() {
       expect(attempts, ['qq']);
     });
   }
+
+  test(
+    'legacy QQ 104003 prepares only the configured single playback backup',
+    () async {
+      final resolver = TrackPlaybackResolver(
+        sources: registry,
+        matchLocal: (_, _) async => LocalPlaybackResolution(
+          status: LocalPlaybackStatus.noMatch,
+          reason: LocalPlaybackReason.noCandidates,
+          candidates: [],
+        ),
+        prepareLocal: (_) => throw StateError('No local selection'),
+      );
+      final stream = await resolver.preload(
+        track,
+        const OnlinePlaybackPreferences(
+          quality: quality,
+          fallbackSourceId: 'B',
+          scriptOrder: ['A', 'C'],
+        ),
+        cancellation,
+        null,
+      );
+      addTearDown(() => closeStream(stream));
+      expect(stream?.sourceId, 'B');
+      expect(attempts, ['qq', 'B']);
+    },
+  );
 
   test('QQ-only selection preserves the ticket failure evidence', () async {
     await expectLater(
