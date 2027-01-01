@@ -39,6 +39,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       queue: queue,
       onChanged: () {
         if (!continuation.isLoading) _rememberQueue();
+        _schedulePreloadCheck();
         _notify();
       },
       remaining: () => _remaining,
@@ -56,7 +57,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       _subscriptions.add(
         buffering.waitingForPlaybackBuffer.listen((waiting) {
           if (waiting && !_loading) _suspendPreload(pendingOnly: true);
-          if (!waiting) _schedulePreloadCheck();
+          _schedulePreloadCheck();
         }),
       );
     }
@@ -460,6 +461,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
     _preloadPreferences = settings.value;
     _resetPreload();
+    _schedulePreloadCheck();
     _notify();
   }
 
@@ -525,8 +527,8 @@ class OnlinePlaybackController extends ChangeNotifier {
   void _schedulePreloadCheck() {
     if (_preloadCheck != null || !_canCheckPreload) return;
     if (engine case LiveBufferedAudioEngine player) {
-      _preloadCheckPosition ??= _position;
-      _preloadLastPosition ??= _position;
+      _preloadCheckPosition ??= player.playbackPosition;
+      _preloadLastPosition ??= _preloadCheckPosition;
       _preloadCheck = Timer(_preloadCheckInterval, () {
         _preloadCheck = null;
         if (_canCheckPreload) _maybePreload(player.playbackPosition);
@@ -540,6 +542,9 @@ class OnlinePlaybackController extends ChangeNotifier {
     final position = sample ?? _position;
     if (!snapshot.playing || snapshot.waiting || position < Duration.zero) {
       _suspendPreload(pendingOnly: true);
+      // mpv's initial load and a network pause have distinct event streams.
+      // A stalled snapshot may have no matching paused-for-cache event.
+      _schedulePreloadCheck();
       return;
     }
     final last = _preloadLastPosition;
@@ -568,7 +573,10 @@ class OnlinePlaybackController extends ChangeNotifier {
       _schedulePreloadCheck();
       return;
     }
-    if (continuation.isActive && _remaining == 0) return;
+    if (continuation.isActive && _remaining == 0) {
+      _schedulePreloadCheck();
+      return;
+    }
     final index = _neighbor();
     final next = queue.tracks[index];
     if (next.identity == _current!.identity) return;
@@ -1208,6 +1216,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       await _serializeEngine(() async {
         if (!_closed && generation == _generation) await engine.seek(target);
       });
+      if (generation == _generation) _schedulePreloadCheck();
     } catch (error) {
       if (_closed || generation != _generation) return;
       _action(DiagnosticAction.seek, error: error);

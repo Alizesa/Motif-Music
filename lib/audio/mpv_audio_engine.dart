@@ -197,10 +197,21 @@ final class MpvAudioEngine
   @override
   PlaybackBuffer get playbackBuffer {
     final state = _player.state;
+    // demuxer-cache-time is absolute within the opened segment. Some
+    // streams only report demuxer-cache-duration, a depth ahead of time-pos.
+    final buffer = state.network.buffer;
+    final depth = state.network.bufferDuration;
+    final end = buffer > Duration.zero
+        ? buffer
+        : depth > Duration.zero
+        ? state.playback.position + depth
+        : Duration.zero;
     return (
       playing: state.playback.playing,
       waiting: state.network.buffering || state.network.pausedForCache,
-      bufferedThrough: state.network.buffer,
+      bufferedThrough: end > Duration.zero
+          ? _trackPosition(end)
+          : Duration.zero,
       duration: _knownDuration ?? state.playback.duration,
     );
   }

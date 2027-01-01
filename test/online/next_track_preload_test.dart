@@ -405,6 +405,35 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a stalled native snapshot recovers without a UI or buffering event',
+    (tester) async {
+      final silent = _WarmEngine();
+      final controller = OnlinePlaybackController(
+        engine: silent,
+        resolver: playback.resolver,
+        settings: settings,
+        confirmLocal: (_, _) async => null,
+      );
+      try {
+        expect(await controller.playQueue(tracks), isTrue);
+        await tester.pump();
+        silent._waiting = true;
+        await tester.pump(const Duration(seconds: 6));
+        expect(source.warmed, isEmpty);
+        silent._waiting = false;
+        await tester.pump(const Duration(seconds: 3));
+        expect(source.warmed, isEmpty);
+        silent.livePosition = const Duration(seconds: 3);
+        await tester.pump(const Duration(seconds: 3));
+        expect(source.warmed, [tracks[1]]);
+      } finally {
+        controller.dispose();
+        await silent.dispose();
+      }
+    },
+  );
+
   test(
     'three-second progress events and low buffer keep the playback gate',
     () async {

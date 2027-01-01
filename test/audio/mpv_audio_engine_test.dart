@@ -150,6 +150,34 @@ void main() {
     },
   );
 
+  test(
+    'live buffer uses the absolute end first, or the reported depth alone',
+    () {
+      const playback = PlaybackState(
+        position: Duration(seconds: 30),
+        playing: true,
+      );
+      for (final (end, depth, expected) in [
+        (40, 8, 40),
+        (0, 10, 40),
+        (0, 0, 0),
+      ]) {
+        player.state = PlayerState(
+          playback: playback,
+          network: NetworkState(
+            buffer: Duration(seconds: end),
+            bufferDuration: Duration(seconds: depth),
+          ),
+        );
+        expect(engine.playbackPosition, const Duration(seconds: 30));
+        expect(
+          engine.playbackBuffer.bufferedThrough,
+          Duration(seconds: expected),
+        );
+      }
+    },
+  );
+
   test('a resume point is scoped to the requested media entry', () async {
     const point = Duration(milliseconds: 42500);
     await engine.openQueue(const [
@@ -275,7 +303,7 @@ final class RecordingPlayer implements PlayerApi {
   final PlayerStream stream;
 
   @override
-  PlayerState get state => const PlayerState();
+  PlayerState state = const PlayerState();
 
   @override
   Future<void> dispose() async {}
