@@ -449,6 +449,54 @@ void main() {
       ),
     );
   });
+  for (final id3 in [false, true]) {
+    test(
+      'one MP3 suffix serves both the delimiter and the terminal chain (ID3v1: $id3)',
+      () async {
+        final audio = _frames(2000, (_) => 320);
+        final data = Uint8List(audio.length + (id3 ? 128 : 0))
+          ..setAll(0, audio);
+        if (id3) data.setAll(audio.length, 'TAG'.codeUnits);
+        for (final warm in [false, true]) {
+          final wire = EncodedFixtureTransport(data);
+          final budget = warm ? LxPreloadBudget() : null;
+          final info = LxMediaInspection();
+          final player = await openLxAudio(
+            wire,
+            PcmCancellation(),
+            check: LxAudioCheck(52245, inspection: info),
+            preload: budget,
+          );
+          player.close();
+          expect(info.timingMethod, Mp3TimingMethod.sampledCbr);
+          expect(wire.opens, [
+            (0, null),
+            (data.length - 8320, wire.tag),
+            ((audio.length - 8192) ~/ 2, wire.tag),
+          ]);
+          expect(wire.readers.every((r) => r.closed), isTrue);
+          expect(info.probeBytes, wire.readers.first.offset + 8320 + 8192);
+          if (budget != null)
+            expect(
+              LxPreloadBudget.maxMediaBytes - budget.mediaBytesLeft,
+              info.probeBytes,
+            );
+        }
+        // A terminal frame must still end exactly at the audio boundary.
+        data[audio.length - 1045] = 0;
+        data[audio.length - 1044] = 0;
+        await expectLater(
+          openLxAudio(
+            EncodedFixtureTransport(data),
+            PcmCancellation(),
+            check: const LxAudioCheck(52245),
+          ),
+          throwsA(isA<LxAudioCheckFailure>()),
+        );
+      },
+    );
+  }
+
   for (final warm in [true, false]) {
     test(
       '226-second 320k stream excludes its APEv2 cover; same-representation checks stay bounded (warm=$warm)',

@@ -11,6 +11,7 @@ import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/lx_download.dart';
 import 'package:motif/online/lx/lx_network.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 
 import '../support/lx_encoded_fixture.dart';
 import '../support/lx_fixture_range.dart';
@@ -40,6 +41,68 @@ Uint8List _staleStreamInfo({bool large = false}) {
 }
 
 void main() {
+  test('FLAC playback rules out a mismatch before a large picture and keeps the warm budget', () async {
+    final original = flacFixture();
+    final data =
+        (BytesBuilder(copy: false)
+              ..add(original.sublist(0, 42))
+              ..add([0x86, 0x10, 0, 0])
+              ..add(Uint8List(1 << 20))
+              ..add(original.sublist(58)))
+            .takeBytes();
+    for (final warm in [false, true]) {
+      final wire = EncodedFixtureTransport(data);
+      final budget = warm ? LxPreloadBudget() : null;
+      await expectLater(
+        openLxAudio(
+          wire,
+          PcmCancellation(),
+          preload: budget,
+          check: const LxAudioCheck(
+            180000,
+            playbackQuality: OnlineQuality.lossless,
+          ),
+        ),
+        throwsA(
+          isA<LxAudioCheckFailure>().having(
+            (e) => e.issue,
+            'issue',
+            LxAudioCheckIssue.wrongDuration,
+          ),
+        ),
+      );
+      expect(wire.readers.single.offset, 42);
+      expect(wire.readers.single.closed, isTrue);
+      if (budget != null)
+        expect(budget.mediaBytesLeft, LxPreloadBudget.maxMediaBytes - 42);
+    }
+    // A matching STREAMINFO does not skip frame validation or probe limits.
+    await expectLater(
+      openLxAudio(
+        EncodedFixtureTransport(data),
+        PcmCancellation(),
+        check: _check,
+        preload: LxPreloadBudget(),
+      ),
+      throwsA(isA<LxPreloadLimit>()),
+    );
+    (await _play(EncodedFixtureTransport(data))).close();
+    final download = EncodedFixtureTransport(data);
+    await expectLater(
+      openLxAudio(
+        download,
+        PcmCancellation(),
+        sequential: true,
+        check: const LxAudioCheck(
+          180000,
+          downloadQuality: OnlineQuality.lossless,
+        ),
+      ),
+      throwsA(isA<LxAudioCheckFailure>()),
+    );
+    expect(download.readers.single.offset, 46 + (1 << 20));
+  });
+
   test('stale FLAC STREAMINFO is rejected even when length and preceding CRCs agree', () async {
     for (final large in [false, true]) {
       final wire = _TailTransport(_staleStreamInfo(large: large));

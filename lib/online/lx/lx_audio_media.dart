@@ -84,6 +84,7 @@ Future<ControlledAudioInput> openLxAudio(
         sequential: sequential || first.status == 200 || envelope.tag == null,
       );
       try {
+        inspection?.probeBytes += FixtureWave.headerBytes - magic.length;
         check?.verify(
           'wav',
           wave.frames * 1000 / wave.sampleRate,
@@ -125,6 +126,17 @@ Future<ControlledAudioInput> openLxAudio(
       final info = await probe.read(34);
       final flac = LxFlacIntegrity(info);
       if (!flac.validStreamInfo) throw _formatError;
+      void checkDuration(int samples) => check?.verify(
+        'flac',
+        samples * 1000 / flac.rate,
+        depth: flac.depth,
+        rate: flac.rate,
+      );
+      // STREAMINFO can already rule out a playback candidate. Large picture
+      // blocks must not spend the preload budget on a known wrong track.
+      final early =
+          !sequential && check?.downloadQuality == null && flac.samples > 0;
+      if (early) checkDuration(flac.samples);
       var blocks = 1;
       while (block[0] & 0x80 == 0) {
         if (++blocks > 128) throw _formatError;
@@ -142,17 +154,7 @@ Future<ControlledAudioInput> openLxAudio(
         audio = await probe.read(4);
         if (audio[0] != 255 || (audio[1] & 0xfe) != 0xf8) throw _formatError;
       } else {
-        void checkDuration(int samples) => check.verify(
-          'flac',
-          samples * 1000 / flac.rate,
-          depth: flac.depth,
-          rate: flac.rate,
-        );
-        if (flac.samples > 0) {
-          checkDuration(
-            flac.samples,
-          ); // Reject a known mismatch before a tail request.
-        }
+        if (!early && flac.samples > 0) checkDuration(flac.samples);
         flac.verifySize(audioBytes);
         // Some stream encoders leave the total unset. A modest sequential
         // response can prove it in one pass *before* any download write.
@@ -183,6 +185,7 @@ Future<ControlledAudioInput> openLxAudio(
             count,
             envelope.tag!,
             cancellation,
+            inspection,
           );
           if (tail == null) {
             seekable = false;
@@ -307,7 +310,7 @@ Future<ControlledAudioInput> openLxAudio(
           )
         : const <int>[];
     cancellation.check();
-    // QQ can seek in a fully counted MP3 or ADTS response, including when
+    // Playback can seek in a fully counted MP3 or ADTS response, even when
     // the CDN supplied no validator. Never reopen it under another format.
     final complete =
         !sequential &&
@@ -403,6 +406,7 @@ Future<Uint8List?> _readValidatedTail(
   int count,
   String tag,
   PcmCancellation cancellation,
+  LxMediaInspection? inspection,
 ) async {
   cancellation.check();
   final work = PcmCancellation();
@@ -425,7 +429,7 @@ Future<Uint8List?> _readValidatedTail(
     } on FixtureMediaException {
       return null;
     }
-    return await _Probe(tail.body, work).read(count);
+    return await _Probe(tail.body, work, inspection: inspection).read(count);
   } on PcmCancelled {
     cancellation.check();
     if (!work.cancelled) rethrow;
@@ -931,7 +935,7 @@ final class _Probe {
   Future<Uint8List> read(int count) async {
     _checkBudget(count);
     final result = Uint8List(count);
-    await _readInto(result, 0, cancellation);
+    await _consume(count, cancellation, result: result);
     return result;
   }
 
@@ -941,14 +945,24 @@ final class _Probe {
     final result = Uint8List(size)..setAll(0, prefix);
     final timeout = frameCountTimeout;
     if (timeout == null) {
-      await _readInto(result, prefix.length, cancellation);
+      await _consume(
+        size - prefix.length,
+        cancellation,
+        result: result,
+        start: prefix.length,
+      );
       return result;
     }
     final scope = PcmCancellation();
     final detach = cancellation.listen(scope.cancel);
     final timer = Timer(timeout, scope.cancel);
     try {
-      await _readInto(result, prefix.length, scope);
+      await _consume(
+        size - prefix.length,
+        scope,
+        result: result,
+        start: prefix.length,
+      );
       return result;
     } on PcmCancelled {
       cancellation.check();
@@ -960,12 +974,12 @@ final class _Probe {
     }
   }
 
-  Future<void> _readInto(
-    Uint8List result,
-    int start,
-    PcmCancellation scope,
-  ) async {
-    final count = result.length - start;
+  Future<void> _consume(
+    int count,
+    PcmCancellation scope, {
+    Uint8List? result,
+    int start = 0,
+  }) async {
     _checkBudget(count);
     var done = 0;
     while (done < count) {
@@ -981,21 +995,16 @@ final class _Probe {
       if (budget?.reserveMedia(chunk.length) == false) {
         throw const LxPreloadLimit();
       }
-      result.setRange(start + done, start + done + chunk.length, chunk);
+      result?.setRange(start + done, start + done + chunk.length, chunk);
       done += chunk.length;
       offset += chunk.length;
-      inspection?.probeBytes = offset;
+      inspection?.probeBytes += chunk.length;
     }
   }
 
   Future<void> skip(int count) async {
     if (count > lxMaximumAudioMetadata) throw _formatError;
-    _checkBudget(count);
-    for (var remaining = count; remaining > 0;) {
-      final next = remaining.clamp(1, 32 * 1024);
-      await read(next);
-      remaining -= next;
-    }
+    await _consume(count, cancellation);
   }
 
   void _checkBudget(int count) {

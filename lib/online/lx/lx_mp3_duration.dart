@@ -2,6 +2,7 @@ part of 'lx_audio_media.dart';
 
 const _unknownMp3 = LxAudioCheckFailure(LxAudioCheckIssue.unknownVbrDuration);
 const _mp3SampleBytes = 8192;
+const _mp3SuffixBytes = _mp3SampleBytes + 128;
 
 bool _sig(Uint8List b, int pos, String name) {
   if (pos < 0 || pos + name.length > b.length) return false;
@@ -133,7 +134,7 @@ Future<Uint8List> _withoutCount(
     if (p < 0 ||
         n <= 0 ||
         p + n > size ||
-        n > _mp3SampleBytes ||
+        n > _mp3SuffixBytes ||
         (budget != null && !budget.reserveMedia(n))) {
       if (budget != null) throw const LxPreloadLimit();
       throw _unknownMp3;
@@ -151,7 +152,7 @@ Future<Uint8List> _withoutCount(
       if (r.status != 206) throw _unknownMp3;
       final e = _envelope(r, offset + p);
       if (e.size != total || e.tag != validator) throw _unknownMp3;
-      return await _Probe(r.body, scope).read(n);
+      return await _Probe(r.body, scope, inspection: inspection).read(n);
     } on PcmCancelled {
       work.check();
       throw _unknownMp3;
@@ -164,7 +165,28 @@ Future<Uint8List> _withoutCount(
   }
 
   inspection?.timingStep = Mp3TimingStep.trailingTags;
-  final end = await _mpegEnd(size, read);
+  // One checked range can supply both the tag delimiter and the terminal
+  // frame chain, with or without ID3v1. If a large APE tag moves the end
+  // outside this window, read that chain separately. With little budget
+  // left, keep delimiter-only reads so a tagged file can still qualify.
+  final suffixStart = size - _mp3SuffixBytes;
+  final suffix =
+      suffixStart >= 0 &&
+          (budget == null || budget.mediaBytesLeft >= 3 * _mp3SuffixBytes + 512)
+      ? await read(suffixStart, _mp3SuffixBytes)
+      : null;
+  Future<Uint8List> fromEnd(int p, int count) async {
+    if (suffix != null && p >= suffixStart && p + count <= size) {
+      return Uint8List.sublistView(
+        suffix,
+        p - suffixStart,
+        p - suffixStart + count,
+      );
+    }
+    return read(p, count);
+  }
+
+  final end = await _mpegEnd(size, fromEnd);
   if (end < 2 * _mp3SampleBytes || end <= carrier) throw _unknownMp3;
   // Inspect actual frame chains well beyond the prefix, including one ending
   // precisely at the verified audio boundary. Never use a single sync byte.
@@ -179,7 +201,7 @@ Future<Uint8List> _withoutCount(
   }
   inspection?.timingStep = Mp3TimingStep.endFrames;
   if (!_hasCbrChain(
-    await read(last, _mp3SampleBytes),
+    await fromEnd(last, _mp3SampleBytes),
     reference,
     terminal: true,
   )) {
