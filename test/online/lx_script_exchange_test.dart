@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/lx/fixture/lx_fixture_runtime.dart';
+import 'package:motif/online/lx/lx_native_worker.dart' show LxNativeWorker;
 import 'package:motif/online/lx/lx_script_exchange.dart';
 
 Uint8List _q(Object? id) => Uint8List.fromList([
@@ -23,6 +25,84 @@ final _invalid = throwsA(isA<FormatException>());
 Future<void> _jobs() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test('cancelled native waiters leave immediately while the active worker cleans up', () async {
+    final active = PcmCancellation(), queued = PcmCancellation();
+    final cleanup = Completer<void>();
+    final calls = <String>[];
+    final first = LxFixtureRuntime.exclusive(() async {
+      calls.add('started');
+      await cleanup.future;
+      calls.add('reaped');
+      active.check();
+    }, cancellation: active);
+    final cancelled = throwsA(isA<PcmCancelled>());
+    final stopped = expectLater(first, cancelled);
+    final worker = LxNativeWorker(onDispatch: () => calls.add('cancelled'));
+    final pending = expectLater(
+      worker.run(
+        Uint8List(1),
+        info: {},
+        event: {},
+        onRequest: (_, _) async => {},
+        cancellation: queued,
+      ),
+      cancelled,
+    );
+    final next = LxFixtureRuntime.exclusive(() async {
+      calls.add('next');
+      return 2;
+    }, cancellation: PcmCancellation());
+    active.cancel();
+    queued.cancel();
+    try {
+      await pending.timeout(const Duration(seconds: 1));
+      expect(calls, ['started']);
+    } finally {
+      cleanup.complete();
+    }
+    await stopped;
+    expect(await next, 2);
+    expect(calls, ['started', 'reaped', 'next']);
+  });
+
+  test('queue order survives an error, skipped waiter and cancellation as the turn opens', () async {
+    final calls = <int>[];
+    final gate = Completer<void>();
+    final first = LxFixtureRuntime.exclusive(() async {
+      await gate.future;
+      throw const FormatException();
+    }, cancellation: PcmCancellation());
+    final owners = List.generate(4, (_) => PcmCancellation());
+    final waiters = [
+      for (var n = 0; n < 4; n++)
+        LxFixtureRuntime.exclusive(() async {
+          calls.add(n);
+          return n;
+        }, cancellation: owners[n]),
+    ];
+    final cancelled = throwsA(isA<PcmCancelled>());
+    final checked = Future.wait([
+      expectLater(first, throwsFormatException),
+      expectLater(waiters[0], cancelled),
+      expectLater(waiters[1], completion(1)),
+      expectLater(waiters[2], cancelled),
+      expectLater(waiters[3], completion(3)),
+    ]);
+    owners[2].cancel();
+    gate.complete();
+    scheduleMicrotask(owners.first.cancel);
+    await checked;
+    expect(calls, [1, 3]);
+    await expectLater(
+      LxFixtureRuntime.exclusive(
+        () async => calls.add(4),
+        cancellation: owners.first,
+      ),
+      cancelled,
+    );
+    expect(calls, [1, 3]);
+  });
+
   test(
     'concurrent slots, completion order, one-use IDs, no ID in HTTP options',
     () async {

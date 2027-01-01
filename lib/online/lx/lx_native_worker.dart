@@ -21,7 +21,8 @@ typedef LxRequestHandler = LxExchangeHandler;
 
 /// A single native run finishes only after its isolated process is reaped.
 final class LxNativeWorker {
-  const LxNativeWorker();
+  const LxNativeWorker({this.onDispatch});
+  final void Function()? onDispatch;
 
   bool get available => Platform.isAndroid || Platform.isWindows;
 
@@ -36,6 +37,7 @@ final class LxNativeWorker {
     if (!available || script.isEmpty || script.length > lxScriptLimit) {
       throw const OnlineException(OnlineErrorKind.unsupported);
     }
+    onDispatch?.call();
     final parameters = encodeLxMessage({
       'env': Platform.isAndroid ? 'mobile' : 'desktop',
       'info': info,
@@ -64,7 +66,7 @@ final class LxNativeWorker {
       scope.cancel();
       await exchange.close();
     }
-  });
+  }, cancellation: cancellation);
 
   static Future<Uint8List> _android(
     Uint8List script,

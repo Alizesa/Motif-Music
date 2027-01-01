@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -20,15 +21,43 @@ final class LxFixtureRuntime {
   const LxFixtureRuntime();
 
   static const _channel = MethodChannel('motif/lx_fixture');
-  static Future<void> _tail = Future.value();
+  static final _waiting = Queue<Completer<void>>();
+  static bool _busy = false;
 
   bool get isAvailable =>
       lxAppFixtureEnabled && (Platform.isAndroid || Platform.isWindows);
 
-  static Future<T> exclusive<T>(Future<T> Function() action) {
-    final result = _tail.then((_) => action());
-    _tail = result.then<void>((_) {}, onError: (Object _) {});
-    return result;
+  /// A queued operation may leave immediately. Once dispatched, its process
+  /// must finish cleanup before the next owner may use the native channel.
+  static Future<T> exclusive<T>(
+    Future<T> Function() action, {
+    required PcmCancellation cancellation,
+  }) async {
+    cancellation.check();
+    if (_busy) {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      final detach = cancellation.listen(() {
+        if (_waiting.remove(turn)) turn.completeError(const PcmCancelled());
+      });
+      try {
+        await turn.future;
+      } finally {
+        detach();
+      }
+    } else {
+      _busy = true;
+    }
+    try {
+      cancellation.check();
+      return await action();
+    } finally {
+      if (_waiting.isEmpty) {
+        _busy = false;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
   }
 
   Future<String> resolve(PcmCancellation cancellation) => exclusive(() async {
@@ -40,7 +69,7 @@ final class LxFixtureRuntime {
       expected: 'MOTIF_LX_FIXED_WAVE',
     );
     return lxFixtureWaveUrl;
-  });
+  }, cancellation: cancellation);
 
   Future<void> _verify(
     PcmCancellation cancellation, {

@@ -62,7 +62,7 @@ final class LxAddressResolver {
   });
   final LxStoredSource source;
   final LxSourceStore store;
-  final LxRun run;
+  final LxRun? run;
   final LxFetch fetch;
   final LxPublicDetail? publicDetail;
   final LxPlatformCatalog catalog;
@@ -242,7 +242,6 @@ final class LxAddressResolver {
                 throw const OnlineException(OnlineErrorKind.scriptFailed);
               }
               scope.check();
-              requesting = true;
               uri = await _scriptAddress(
                 document,
                 platform,
@@ -250,6 +249,7 @@ final class LxAddressResolver {
                 actual,
                 scope,
                 trace,
+                onDispatch: () => requesting = true,
                 preloadBudget: preloadBudget,
                 backends: backends,
               );
@@ -436,16 +436,28 @@ final class LxAddressResolver {
     OnlineQuality quality,
     PcmCancellation work,
     DiagnosticTrace? trace, {
+    required void Function() onDispatch,
     LxPreloadBudget? preloadBudget,
     required LxBackendSelection backends,
   }) async {
     final requestScope = PcmCancellation();
     final unlink = work.listen(requestScope.cancel);
     var timedOut = false;
-    final deadline = Timer(lxSourceRequestTimeout, () {
+    void expire() {
       timedOut = true;
       requestScope.cancel();
-    });
+    }
+
+    // LX bounds the wait for the serial worker and starts a fresh action
+    // clock at dispatch. The outer selection and preload clocks never reset.
+    var deadline = Timer(lxSourceRequestTimeout, expire);
+    void dispatched() {
+      requestScope.check();
+      onDispatch();
+      deadline.cancel();
+      deadline = Timer(lxSourceRequestTimeout, expire);
+    }
+
     final broker = _LxRequestBroker(fetch, trace, preloadBudget, backends);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
@@ -456,7 +468,9 @@ final class LxAddressResolver {
       try {
         // The runner finishes only after native cleanup. Cancellation starts
         // at the deadline, but the next script must wait for that cleanup.
-        result = await run(
+        final invoke = run ?? LxNativeWorker(onDispatch: dispatched).run;
+        if (run != null) dispatched();
+        result = await invoke(
           script.bytes,
           info: script.info,
           event: {

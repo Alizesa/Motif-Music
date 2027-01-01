@@ -58,7 +58,7 @@ final class LxSourceManager extends ChangeNotifier {
     this._publicDetail,
     LxPlatformCatalog? catalog,
   }) : _catalog = catalog ?? LxPlatformCatalog(),
-       _run = run ?? const LxNativeWorker().run,
+       _run = run,
        _releases = LxGitHubReleaseClient(
          sourceFetch ?? const LxSourceHttpClient().fetch,
        ),
@@ -66,7 +66,7 @@ final class LxSourceManager extends ChangeNotifier {
 
   final LxSourceStore store;
   final MusicSourceRegistry registry;
-  final LxRun _run;
+  final LxRun? _run;
   final LxFetch _fetch;
   final LxGitHubReleaseClient _releases;
   final bool automaticUpdates;
@@ -445,7 +445,7 @@ final class LxSourceManager extends ChangeNotifier {
     LxScriptDocument document, [
     PcmCancellation? scope,
   ]) async {
-    final result = await _run(
+    final result = await (_run ?? const LxNativeWorker().run)(
       document.bytes,
       info: document.info,
       onRequest: (_, _) async => const {'error': 'denied'},
