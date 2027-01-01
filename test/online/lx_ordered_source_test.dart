@@ -334,6 +334,50 @@ void main() {
   });
 
   for (final code in [404, 410]) {
+    for (final relay in [false, true]) {
+      test(
+        'preload of cached $code leaves a single source eligible (relay: $relay)',
+        () async {
+          expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+          if (relay) redirects['A'] = 'B';
+          (await playOne() as ControlledOnlineStream).input.close();
+          status[relay ? 'B' : 'A'] = code;
+          addresses['tx/A'] = 'C';
+
+          await expectLater(
+            preload(backups: const []),
+            throwsA(isA<LxExpiredMediaAddress>()),
+          );
+          expect(attempts, ['tx/A/128k']);
+          final expiredOpens = relay ? ['A', 'B', 'A', 'B'] : ['A', 'A'];
+          expect(opens, expiredOpens);
+
+          for (var i = 0; i < 2; i++) {
+            final stream = await playOne() as ControlledOnlineStream;
+            expect(stream.sourceId, ids['A']);
+            stream.input.close();
+            stream.owner.cancel();
+          }
+          expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+          expect(opens, [...expiredOpens, 'C', 'C']);
+          expect(bodies.every((t) => t.readers.single.closed), isTrue);
+        },
+      );
+    }
+
+    test('a fresh preload $code still cools the failing source', () async {
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      status['A'] = code;
+      await expectLater(
+        preload(backups: const []),
+        throwsA(isA<LxExpiredMediaAddress>()),
+      );
+      addresses['tx/A'] = 'C';
+      await expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A']);
+    });
+
     for (final ordered in [true, false]) {
       test('refresh cached $code before fallback (ordered $ordered)', () async {
         Future<void> open() async {
@@ -355,15 +399,27 @@ void main() {
     }
   }
 
-  test('preload does not refresh an expired candidate', () async {
-    (await play()).input.close();
-    status['A'] = 404;
-    final stream = (await preload())!;
-    expect(stream.sourceId, ids['B']);
-    stream.input.close();
-    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
-    expect(opens, ['A', 'A', 'B']);
-  });
+  for (final code in [404, 410]) {
+    test(
+      'preload skips cached $code without demoting the foreground primary',
+      () async {
+        (await play()).input.close();
+        status['A'] = code;
+        addresses['tx/A'] = 'C';
+        final stream = (await preload())!;
+        expect(stream.sourceId, ids['B']);
+        stream.input.close();
+        expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+        expect(opens, ['A', 'A', 'B']);
+
+        final foreground = await play();
+        expect(foreground.sourceId, ids['A']);
+        foreground.input.close();
+        expect(attempts, ['tx/A/128k', 'tx/B/128k', 'tx/A/128k']);
+        expect(opens, ['A', 'A', 'B', 'C']);
+      },
+    );
+  }
 
   test('two expired cached sources share one foreground refresh', () async {
     for (final name in ['A', 'B']) {

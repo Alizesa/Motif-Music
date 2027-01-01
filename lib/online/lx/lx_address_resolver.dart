@@ -293,7 +293,15 @@ final class LxAddressResolver {
                   !cache.superseded(key, uri)) {
                 // A relay may choose a different destination on its next GET.
                 final failedKey = destination == uri ? key : null;
-                if (error is LxAudioCheckFailure &&
+                if (preloadBudget != null &&
+                    cached != null &&
+                    error is LxExpiredMediaAddress) {
+                  // Expiry invalidates the cached address, not a fresh script
+                  // result. Leave the foreground free to resolve without a
+                  // source cooldown; preloads never refresh.
+                  await cache.discard(destination);
+                  if (destination != uri) await cache.discardBinding(key, uri);
+                } else if (error is LxAudioCheckFailure &&
                     error.issue == LxAudioCheckIssue.wrongDuration) {
                   await cache.rejectDuration(
                     failedKey,
