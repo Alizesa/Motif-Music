@@ -326,15 +326,19 @@ final class LxAddressResolver {
                   // Expiry invalidates the cached address, not a fresh script
                   // result. Leave the foreground free to resolve without a
                   // source cooldown; preloads never refresh.
-                  await cache.discard(destination);
-                  if (destination != uri) await cache.discardBinding(key, uri);
+                  unawaited(cache.discard(destination));
+                  if (destination != uri) {
+                    unawaited(cache.discardBinding(key, uri));
+                  }
                 } else if (error is LxAudioCheckFailure &&
                     error.issue == LxAudioCheckIssue.wrongDuration) {
-                  await cache.rejectDuration(
-                    failedKey,
-                    destination,
-                    durationScope,
-                    error,
+                  unawaited(
+                    cache.rejectDuration(
+                      failedKey,
+                      destination,
+                      durationScope,
+                      error,
+                    ),
                   );
                 } else {
                   // The same representation can still satisfy another tier.
@@ -345,7 +349,7 @@ final class LxAddressResolver {
                   if (_coolDown(error)) {
                     cache.fail(failedKey, error, destination, onlyQuality);
                   }
-                  await cache.discard(destination, onlyQuality);
+                  unawaited(cache.discard(destination, onlyQuality));
                 }
                 scope.check();
               }
@@ -359,7 +363,9 @@ final class LxAddressResolver {
                   backends.takeCachedRefresh()) {
                 // Otherwise the old relay looks like a concurrent winner
                 // when recording a failure of the refreshed address.
-                if (destination != uri) await cache.discardBinding(key, uri);
+                if (destination != uri) {
+                  unawaited(cache.discardBinding(key, uri));
+                }
                 cached = null;
                 continue;
               }

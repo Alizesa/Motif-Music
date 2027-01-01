@@ -34,6 +34,7 @@ final class LxUrlCache {
   final _sourceUrls = <String, (Uri, OnlineQuality)>{};
   late final Future<void> _loaded = _load();
   Future<void> _pending = Future.value();
+  bool _queued = false;
 
   /// Call before removing the store. Playback never waits for an fsync.
   Future<void> flush() => _pending;
@@ -67,22 +68,29 @@ final class LxUrlCache {
     }
   }
 
-  Future<void> _save() => _pending = _pending.then((_) async {
-    try {
-      await _write(
-        jsonEncode([
-          for (final entry in _entries.entries)
-            {
-              'context': entry.key,
-              'actualQuality': entry.value.actualQuality,
-              'url': entry.value.url.toString(),
-            },
-        ]),
-      );
-    } on Exception {
-      // Playback still owns the validated stream if persistence fails.
-    }
-  });
+  // One write in progress and at most one queued snapshot. A burst of
+  // invalidations and replacements needs only the latest in-memory state.
+  Future<void> _save() {
+    if (_queued) return _pending;
+    _queued = true;
+    return _pending = _pending.then((_) async {
+      _queued = false;
+      try {
+        await _write(
+          jsonEncode([
+            for (final entry in _entries.entries)
+              {
+                'context': entry.key,
+                'actualQuality': entry.value.actualQuality,
+                'url': entry.value.url.toString(),
+              },
+          ]),
+        );
+      } on Exception {
+        // Playback still owns the validated stream if persistence fails.
+      }
+    });
+  }
 
   Future<Uri?> lookup(String key, OnlineQuality quality) async {
     await _loaded;

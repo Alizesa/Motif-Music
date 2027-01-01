@@ -252,6 +252,40 @@ void main() {
     expect(await File('${temp.path}/playback-urls.json').exists(), isTrue);
   });
 
+  for (final expired in [true, false]) {
+    test(
+      'blocked invalidation cannot delay a cached backup (expired: $expired)',
+      () async {
+        (await play()).input.close();
+        order = [ids['B']!];
+        (await play()).input.close();
+        order = [ids['A']!, ids['B']!];
+        await manager.store.urls.flush();
+        final gate = Completer<Directory>();
+        directory = () => gate.future;
+        if (expired) {
+          status['A'] = 410;
+        } else {
+          media['A'] = mp3Fixture(frames: 220, timing: true);
+        }
+        try {
+          final stream = (await preload().timeout(const Duration(seconds: 2)))!;
+          expect(stream.sourceId, ids['B']);
+          stream.input.close();
+          expect(opens, ['A', 'B', 'A', 'B']);
+          expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+        } finally {
+          gate.complete(temp);
+        }
+        await manager.store.urls.flush();
+        final rows = jsonDecode(
+          await File('${temp.path}/playback-urls.json').readAsString(),
+        ) as List;
+        expect(rows.single['url'], endsWith('/B'));
+      },
+    );
+  }
+
   test(
     'a modified script is never run and cannot block a verified backup',
     () async {

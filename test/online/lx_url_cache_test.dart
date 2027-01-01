@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,41 @@ void main() {
     expect(await loaded.lookup(key, OnlineQuality.high), isNull);
     await loaded.discard(url);
     expect(await restart().lookup(key, quality), isNull);
+  });
+
+  test('burst invalidation uses one trailing snapshot and flush persists only the winner', () async {
+    final blocked = Completer<void>(), started = Completer<void>();
+    var writes = 0;
+    final cache = LxUrlCache(
+      read: () async => null,
+      write: (snapshot) async {
+        if (++writes == 1) {
+          started.complete();
+          await blocked.future;
+        }
+        data = snapshot;
+      },
+    );
+    await cache.lookup(key, quality);
+    final first = cache.accept(key, url, quality);
+    await started.future;
+    final latest = url.replace(query: 'v=9');
+    try {
+      for (var i = 0; i < 10; i++) {
+        unawaited(
+          cache.discardBinding(key, (await cache.lookup(key, quality))!),
+        );
+        unawaited(cache.accept(key, url.replace(query: 'v=$i'), quality));
+      }
+      expect(await cache.lookup(key, quality), latest);
+      expect(writes, 1);
+    } finally {
+      blocked.complete();
+    }
+    await first;
+    await cache.flush();
+    expect(writes, 2);
+    expect(await restart().lookup(key, quality), latest);
   });
 
   test('damaged and private addresses are cache misses', () async {
