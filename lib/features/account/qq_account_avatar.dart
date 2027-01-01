@@ -14,7 +14,7 @@ class QqAccountAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = account;
-    final name = user?.name.trim() ?? '';
+    final name = user?.nickname ?? '';
     final placeholder = CircleAvatar(
       radius: _size / 2,
       child: Text(

@@ -344,6 +344,95 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a login avatar without a nickname still resolves one name across account screens',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        const url = 'https://images.example/face';
+        await cacheAvatar(t, url);
+        await sessions.completeLogin(
+          await sessions.beginLogin(),
+          QqCredential.fromLoginData({
+            ...loginData(),
+            'nick': null,
+            'headPic': url,
+          }),
+        );
+        final snapshot = sessions.snapshot;
+        catalog.reply = (r) async => r.jsonBody != null
+            ? accountModuleResponse(r, {})
+            : accountResponse({
+                'code': 0,
+                'data': {
+                  'creator': {'uin': 42, 'nickname': '  小梦 &amp; 风  '},
+                },
+              });
+        await pumpHome(t, sessions: sessions, auth: auth);
+        final requests = catalog.requests.where((r) => r.jsonBody == null);
+        expect(requests, isEmpty);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        expect(find.text('小梦 & 风'), findsOneWidget);
+        expect(find.text('QQ 用户'), findsNothing);
+        expect(find.text('QQ 音乐账号'), findsNothing);
+        expect(find.byKey(ValueKey(Uri.parse(url))), findsOneWidget);
+        await t.tap(find.byKey(const Key('my-qq-account')));
+        await t.pumpAndSettle();
+        expect(find.text('小梦 & 风'), findsOneWidget);
+        expect(find.text('42'), findsOneWidget);
+        await t.tap(find.text('切换账号'));
+        await t.pumpAndSettle();
+        expect(find.textContaining('当前账号：小梦 & 风'), findsOneWidget);
+        expect(requests, hasLength(1));
+        expect(sessions.isCurrent(snapshot), isTrue);
+      });
+    },
+  );
+
+  testWidgets(
+    'switching profiles clears the old nickname before falling back',
+    (t) async {
+      await withSearchAccount(t, (sessions, auth, catalog) async {
+        const picture = 'https://images.example/face';
+        await cacheAvatar(t, picture);
+        Future<void> switchTo(String id) async {
+          await sessions.completeLogin(
+            await sessions.beginLogin(),
+            QqCredential.fromLoginData({
+              ...loginData(id: id),
+              'nick': 'QQ 用户',
+              'headPic': picture,
+            }),
+          );
+        }
+
+        final next = Completer<QqAccountResponse>();
+        catalog.reply = (r) async {
+          if (r.jsonBody != null) return accountModuleResponse(r, {});
+          if (r.uri.queryParameters['userid'] == '84') return next.future;
+          return accountResponse({
+            'code': 0,
+            'data': {'nick': '小梦'},
+          });
+        };
+        await switchTo('42');
+        await pumpHome(t, sessions: sessions, auth: auth);
+        await t.tap(find.text('我的').last);
+        await t.pumpAndSettle();
+        expect(find.text('小梦'), findsOneWidget);
+        await switchTo('84');
+        await t.pumpAndSettle();
+        expect(find.text('小梦'), findsNothing);
+        expect(find.text('QQ 用户'), findsNothing);
+        next.complete(accountResponse({'code': 0, 'data': {}}));
+        await t.pumpAndSettle();
+        expect(find.text('QQ 用户'), findsOneWidget);
+        expect(find.text('小梦'), findsNothing);
+        expect(t.takeException(), isNull);
+      });
+    },
+  );
+
   testWidgets('My and account pages share the QQ avatar and update on logout', (
     t,
   ) async {

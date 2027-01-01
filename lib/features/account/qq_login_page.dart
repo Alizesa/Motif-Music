@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../online/qq/auth/qq_auth_client.dart';
+import '../../online/qq/auth/qq_credential.dart';
 import '../../online/qq/auth/qq_login_controller.dart';
 import '../../online/qq/auth/qq_login_protocol.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
+import '../../online/qq/qq_account_api.dart';
+import 'qq_account_name.dart';
 import 'qq_verification_page.dart';
 
 class QqLoginPage extends StatefulWidget {
@@ -13,10 +16,12 @@ class QqLoginPage extends StatefulWidget {
     super.key,
     required this.sessions,
     required this.client,
+    this.accountApi,
     this.verifier,
   });
   final QqSessionManager sessions;
   final QqAuthClient client;
+  final QqAccountApi? accountApi;
   final QqVerify? verifier;
   @override
   State<QqLoginPage> createState() => _QqLoginPageState();
@@ -30,11 +35,11 @@ class _QqLoginPageState extends State<QqLoginPage> {
   bool _phoneLogin = true;
   QqQrMethod _method = QqQrMethod.qq;
   bool _popping = false;
-  late final String? _previousAccountName;
+  late final QqAccount? _previousAccount;
   @override
   void initState() {
     super.initState();
-    _previousAccountName = widget.sessions.account?.name;
+    _previousAccount = widget.sessions.account;
     _login = QqLoginController(
       sessions: widget.sessions,
       client: widget.client,
@@ -77,7 +82,7 @@ class _QqLoginPageState extends State<QqLoginPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(_previousAccountName == null ? '登录 QQ 音乐' : '切换 QQ 音乐账号'),
+      title: Text(_previousAccount == null ? '登录 QQ 音乐' : '切换 QQ 音乐账号'),
     ),
     body: SafeArea(
       child: LayoutBuilder(
@@ -127,12 +132,16 @@ class _QqLoginPageState extends State<QqLoginPage> {
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
               ),
-              if (_previousAccountName case final name?) ...[
+              if (_previousAccount case final account?) ...[
                 const SizedBox(height: 16),
-                Text(
-                  '当前账号：$name\n新账号登录成功后才替换，取消或失败保留原账号。',
-                  key: const Key('qq-switch-account-notice'),
-                  style: Theme.of(context).textTheme.bodyMedium,
+                QqAccountName(
+                  account: account,
+                  api: widget.accountApi,
+                  builder: (name) => Text(
+                    '当前账号：$name\n新账号登录成功后才替换，取消或失败保留原账号。',
+                    key: const Key('qq-switch-account-notice'),
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                 ),
               ],
               const SizedBox(height: 32),

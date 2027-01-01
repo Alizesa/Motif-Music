@@ -6,6 +6,7 @@ import '../../online/qq/auth/qq_auth_error.dart';
 import '../../online/qq/auth/qq_session_manager.dart';
 import '../../online/qq/qq_account_api.dart';
 import 'qq_account_avatar.dart';
+import 'qq_account_name.dart';
 
 class QqAccountPage extends StatefulWidget {
   const QqAccountPage({
@@ -77,11 +78,9 @@ class _QqAccountPageState extends State<QqAccountPage> {
                     account: account,
                     api: widget.accountApi,
                   ),
-                  title: Text(
-                    account?.name ?? '未登录',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  title: account == null
+                      ? const Text('未登录')
+                      : QqAccountName(account: account, api: widget.accountApi),
                   subtitle: account == null ? null : Text(account.id),
                 ),
                 const SizedBox(height: 20),

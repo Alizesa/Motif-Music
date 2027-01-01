@@ -8,6 +8,7 @@ import '../../online/qq/qq_account_api.dart';
 import '../../online/qq/qq_home_controller.dart';
 import '../../online/qq/qq_home_models.dart';
 import '../account/qq_account_avatar.dart';
+import '../account/qq_account_name.dart';
 import '../player/catalog_player_widgets.dart';
 import 'featured_card.dart';
 
@@ -497,14 +498,12 @@ class MotifMyTab extends StatelessWidget {
                   key: const Key('my-qq-account'),
                   onTap: onOpenAccount,
                   leading: QqAccountAvatar(account: account, api: accountApi),
-                  title: Text(
-                    account?.name ?? 'QQ 音乐账号',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    account == null ? (sessions?.error ?? '未登录') : 'QQ 音乐账号',
-                  ),
+                  title: account == null
+                      ? const Text('QQ 音乐账号')
+                      : QqAccountName(account: account, api: accountApi),
+                  subtitle: account == null
+                      ? Text(sessions?.error ?? '未登录')
+                      : null,
                   trailing: const Icon(Icons.chevron_right_rounded),
                 ),
               ),

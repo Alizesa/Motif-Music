@@ -29,6 +29,15 @@ enum _Comm { playback, personalized, playlist, web, signedApp }
 
 enum _ResponseShape { standard, feed, radio, recentPlaylists }
 
+// Only derive fields that have a consumer. A tile with a known nickname
+// can request just the avatar, and vice versa.
+final class _ProfileFields {
+  _ProfileFields(this._result);
+  final Future<QqProfile?> _result;
+  late final avatar = _result.then((value) => value?.avatar);
+  late final nickname = _result.then((value) => value?.nickname);
+}
+
 /// Authenticated QQ catalog/recommendation operations share one bounded queue.
 /// A captured epoch owns every cache entry and every response publication.
 class QqAccountApi {
@@ -60,9 +69,9 @@ class QqAccountApi {
   bool _closed = false;
   String _verifiedCookie = '';
   int _verificationSequence = 0;
-  Future<Uri?>? _avatar;
-  int? _avatarEpoch;
-  PcmCancellation? _avatarWork;
+  _ProfileFields? _profile;
+  int? _profileEpoch;
+  PcmCancellation? _profileWork;
   Future<void>? _renewing;
   int? _renewingEpoch;
   DateTime? _renewFailedAt;
@@ -73,7 +82,7 @@ class QqAccountApi {
     if (sessions.epoch == _epoch) return;
     _epoch = sessions.epoch;
     _verifiedCookie = '';
-    _setAvatarEpoch(_epoch);
+    _setProfileEpoch(_epoch);
     _expiry?.cancel();
     _membershipWork?.cancel();
     _memberFlight = null;
@@ -86,81 +95,131 @@ class QqAccountApi {
     );
   }
 
-  void _setAvatarEpoch(int? epoch) {
-    if (_avatarEpoch == epoch) return;
-    _avatarEpoch = epoch;
-    _avatar = null;
-    _avatarWork?.cancel();
-    _avatarWork = null;
+  void _setProfileEpoch(int? epoch) {
+    if (_profileEpoch == epoch) return;
+    _profileEpoch = epoch;
+    _profile = null;
+    _profileWork?.cancel();
+    _profileWork = null;
   }
 
-  // Both account surfaces share one web lookup per session. A missing image
-  // lets the widget use qlogo without making a signed account RPC.
-  Future<Uri?> profileAvatar(QqAccount account) {
+  Future<Uri?> profileAvatar(QqAccount account) =>
+      _profileFor(account)?.avatar ?? Future.value();
+
+  Future<String?> profileNickname(QqAccount account) =>
+      _profileFor(account)?.nickname ?? Future.value();
+
+  // Both account surfaces share one lookup per credential epoch. The result
+  // is display data only and must never replace a login or restart playback.
+  _ProfileFields? _profileFor(QqAccount account) {
     final snapshot = sessions.snapshot;
     if (_closed || !identical(snapshot.credential?.account, account)) {
-      return Future.value();
+      return null;
     }
-    _setAvatarEpoch(snapshot.epoch);
-    return _avatar ??= _getProfileAvatar(snapshot);
+    _setProfileEpoch(snapshot.epoch);
+    return _profile ??= _ProfileFields(_getProfile(snapshot));
   }
 
-  Future<Uri?> _getProfileAvatar(QqSessionSnapshot snapshot) async {
+  Future<QqProfile?> _getProfile(QqSessionSnapshot snapshot) async {
     final credential = snapshot.credential!;
     final id = credential.accountId;
-    final work = _avatarWork = PcmCancellation();
+    final work = _profileWork = PcmCancellation();
     final limit = Timer(const Duration(seconds: 5), work.cancel);
     try {
-      _active(snapshot);
-      // Keep this optional GET out of the playback queue and its cooldowns.
-      final response = await work.until(
-        _transport.send(
-          QqAccountRequest(
-            uri: Uri.https(
-              'c6.y.qq.com',
-              '/rsc/fcgi-bin/fcg_get_profile_homepage.fcg',
-              {
-                'g_tk': '${qqQrToken(credential.musicKey, seed: 5381)}',
-                'format': 'json',
-                'inCharset': 'utf-8',
-                'outCharset': 'utf-8',
-                'notice': '0',
-                'cid': '205360838',
-                'needNewCode': '0',
-                'loginUin': id,
-                'hostUin': '0',
-                'userid': id,
-                'reqfrom': '1',
-              },
-            ),
-            cookie: credential.cookie,
-            userAgent: qqWebUserAgent,
-            origin: 'https://y.qq.com',
-            cancellation: work,
-          ),
-        ),
-      );
-      work.check();
-      _active(snapshot);
-      if (response.status != 200) return null;
-      // The web endpoint can wrap its JSON object in a callback.
-      final text = response.text;
-      final start = text.indexOf('{'), end = text.lastIndexOf('}');
-      if (start < 0 || end < start) return null;
-      final root = qqObject(jsonDecode(text.substring(start, end + 1)));
-      final data = root['data'];
-      if (qqInt(root['code'] ?? 0) != 0 || data is! Map<String, Object?>) {
-        return null;
+      QqProfile? web;
+      try {
+        web = await _getWebProfile(snapshot, work);
+      } on Exception {
+        _active(snapshot);
+        work.check();
       }
-      // The homepage can also contain other users and playlist logos.
-      final profile = data['creator'] ?? data['user'] ?? data['profile'];
-      return qqProfileAvatar(profile ?? data, id, nested: profile != null);
+      if (credential.account.nickname != null || web?.nickname != null) {
+        return web;
+      }
+
+      // Some phone logins only expose the nickname in the app profile. Share
+      // the five-second budget, outside the playback queue. Speculation cannot
+      // request verification, renew or expire the active session.
+      try {
+        final result = await work.until(
+          _post(
+            snapshot,
+            'music.UserInfo.userInfoServer',
+            'GetLoginUserInfo',
+            const {},
+            'userInfo',
+            _Comm.signedApp,
+            _ResponseShape.standard,
+            speculative: work,
+          ),
+        );
+        _active(snapshot);
+        final app = qqProfile(result.data, id);
+        return (nickname: app.nickname, avatar: web?.avatar ?? app.avatar);
+      } on Exception {
+        _active(snapshot);
+        return web;
+      }
     } on Exception {
       return null;
     } finally {
       limit.cancel();
-      if (identical(_avatarWork, work)) _avatarWork = null;
+      if (identical(_profileWork, work)) _profileWork = null;
     }
+  }
+
+  Future<QqProfile?> _getWebProfile(
+    QqSessionSnapshot snapshot,
+    PcmCancellation work,
+  ) async {
+    _active(snapshot);
+    work.check();
+    final credential = snapshot.credential!;
+    final id = credential.accountId;
+    // Keep this optional GET out of the playback queue and its cooldowns.
+    final response = await work.until(
+      _transport.send(
+        QqAccountRequest(
+          uri: Uri.https(
+            'c6.y.qq.com',
+            '/rsc/fcgi-bin/fcg_get_profile_homepage.fcg',
+            {
+              'g_tk': '${qqQrToken(credential.musicKey, seed: 5381)}',
+              'format': 'json',
+              'inCharset': 'utf-8',
+              'outCharset': 'utf-8',
+              'notice': '0',
+              'cid': '205360838',
+              'needNewCode': '0',
+              'loginUin': id,
+              'hostUin': '0',
+              'userid': id,
+              'reqfrom': '1',
+            },
+          ),
+          cookie: credential.cookie,
+          userAgent: qqWebUserAgent,
+          origin: 'https://y.qq.com',
+          cancellation: work,
+        ),
+      ),
+    );
+    work.check();
+    _active(snapshot);
+    if (response.status != 200) return null;
+    // The web endpoint can wrap its JSON object in a callback.
+    final text = response.text;
+    final start = text.indexOf('{'), end = text.lastIndexOf('}');
+    if (start < 0 || end < start) return null;
+    final root = qqObject(jsonDecode(text.substring(start, end + 1)));
+    final data = root['data'];
+    if (qqInt(root['code'] ?? 0) != 0 || data is! Map<String, Object?>) {
+      return null;
+    }
+    // The homepage can also contain other users and playlist logos.
+    final profile =
+        data['creator'] ?? data['user'] ?? data['profile'] ?? data['userInfo'];
+    return qqProfile(profile ?? data, id, nested: profile != null);
   }
 
   final bool monitorMembership;
@@ -1174,7 +1233,7 @@ class QqAccountApi {
     if (_closed) return;
     _closed = true;
     _likes?._close();
-    _setAvatarEpoch(null);
+    _setProfileEpoch(null);
     unawaited(_subscription.cancel());
     _membershipWork?.cancel();
     _expiry?.cancel();

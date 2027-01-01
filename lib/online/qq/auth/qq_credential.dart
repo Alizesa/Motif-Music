@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../qq_artwork_uri.dart';
+import '../qq_response_parser.dart' show qqText;
 import 'qq_auth_error.dart';
 
 String? normalizeQqAccountId(Object? value) {
@@ -63,11 +64,39 @@ const _avatarFields = [
   'logo',
 ];
 
-Uri? qqProfileAvatar(Object? data, String accountId, {bool nested = true}) {
+const _nicknameFields = [
+  'nick',
+  'nickname',
+  'strnickname',
+  'strnick',
+  'displayname',
+  'username',
+  'hostname',
+  'name',
+];
+
+final _fallbackName = RegExp(r'^QQ\s*(?:用户|音乐账号)$');
+
+String? _nickname(String? raw) {
+  final name = raw?.trim();
+  if (name == null ||
+      name.isEmpty ||
+      name == 'null' ||
+      _fallbackName.hasMatch(name)) {
+    return null;
+  }
+  return name.length > 512 ? String.fromCharCodes(name.runes.take(512)) : name;
+}
+
+typedef QqProfile = ({String? nickname, Uri? avatar});
+
+QqProfile qqProfile(Object? data, String accountId, {bool nested = true}) {
   Uri? avatar;
-  var priority = _avatarFields.length;
+  String? nickname;
+  var avatarPriority = _avatarFields.length;
+  var namePriority = _nicknameFields.length;
   void visit(Object? value, int depth) {
-    if (depth > 6 || priority == 0) return;
+    if (depth > 6 || (avatarPriority == 0 && namePriority == 0)) return;
     if (value is List) {
       for (final item in value) {
         visit(item, depth + 1);
@@ -81,11 +110,19 @@ Uri? qqProfileAvatar(Object? data, String accountId, {bool nested = true}) {
             .toLowerCase()
             .replaceAll('_', '')
             .replaceAll('-', '');
-        final index = _avatarFields.indexOf(field);
-        if (index < 0 || index >= priority) continue;
-        if (qqArtworkUri(entry.value) case final uri?) {
-          avatar = uri;
-          priority = index;
+        final image = _avatarFields.indexOf(field);
+        if (image >= 0 && image < avatarPriority) {
+          if (qqArtworkUri(entry.value) case final uri?) {
+            avatar = uri;
+            avatarPriority = image;
+          }
+        }
+        final name = _nicknameFields.indexOf(field);
+        if (name >= 0 && name < namePriority) {
+          if (_nickname(qqText(entry.value)) case final text?) {
+            nickname = text;
+            namePriority = name;
+          }
         }
       }
       if (nested) {
@@ -97,10 +134,28 @@ Uri? qqProfileAvatar(Object? data, String accountId, {bool nested = true}) {
   }
 
   visit(data, 0);
-  return avatar;
+  return (nickname: nickname, avatar: avatar);
 }
 
 const _avatarCookies = {'avatar', 'avatarUrl', 'headpic'};
+const _nicknameCookies = {'nickname', 'nick', 'nickName'};
+
+String? _cookieNickname(Map<String, String> values) {
+  for (final key in _nicknameCookies) {
+    final raw = values[key];
+    if (raw == null) continue;
+    try {
+      if (_nickname(qqText(Uri.decodeComponent(raw))) case final name?) {
+        return name;
+      }
+    } on ArgumentError {
+      continue;
+    } on FormatException {
+      continue;
+    }
+  }
+  return null;
+}
 
 Uri? _cookieAvatar(Map<String, String> values) {
   for (final key in _avatarCookies) {
@@ -122,9 +177,11 @@ Uri? _cookieAvatar(Map<String, String> values) {
 
 class QqAccount {
   const QqAccount({required this.id, required this.name, this.avatar});
+  static const fallbackName = 'QQ 用户';
   final String id;
   final String name;
   final Uri? avatar;
+  String? get nickname => _nickname(name);
 
   Uri? get fallbackAvatar {
     final uin = normalizeQqAccountId(id);
@@ -187,13 +244,15 @@ class QqCredential {
       throw const QqAuthException(QqAuthErrorKind.malformed);
     }
     final cookie = value['cookie']! as String;
+    final cookies = qqCookieValues(cookie);
     return QqCredential(
       account: QqAccount(
         id: value['id']! as String,
-        name: value['name']! as String,
-        avatar:
-            qqArtworkUri(value['avatar']) ??
-            _cookieAvatar(qqCookieValues(cookie)),
+        name:
+            _nickname(value['name']! as String) ??
+            _cookieNickname(cookies) ??
+            QqAccount.fallbackName,
+        avatar: qqArtworkUri(value['avatar']) ?? _cookieAvatar(cookies),
       ),
       cookie: cookie,
     );
@@ -240,7 +299,10 @@ class QqCredential {
     final cookies = qqCookieValues(cookie);
     final cookieOwner = accountIdFromCookies(cookies);
     if (cookieOwner != null && cookieOwner != id) {
-      cookies.removeWhere((key, _) => _avatarCookies.contains(key));
+      cookies.removeWhere(
+        (key, _) =>
+            _avatarCookies.contains(key) || _nicknameCookies.contains(key),
+      );
     }
     final values = <String, String>{
       ...cookies,
@@ -258,20 +320,16 @@ class QqCredential {
     };
     // Renewal can omit profile fields. Only reuse them for the same account.
     final previous = previousAccount?.id == id ? previousAccount : null;
-    final name = ['nick', 'nickname', 'nickName', 'name']
-        .map((field) => data[field])
-        .whereType<String>()
-        .where((name) => name.trim().isNotEmpty)
-        .firstOrNull;
-    final avatar = qqProfileAvatar(data, id) ?? _cookieAvatar(cookies);
-    final displayName = name?.trim() ?? previous?.name ?? 'QQ 用户';
+    final profile = qqProfile(data, id);
     return QqCredential(
       account: QqAccount(
         id: id,
-        name: displayName.length > 512
-            ? displayName.substring(0, 512)
-            : displayName,
-        avatar: avatar ?? previous?.avatar,
+        name:
+            profile.nickname ??
+            _cookieNickname(cookies) ??
+            previous?.nickname ??
+            QqAccount.fallbackName,
+        avatar: profile.avatar ?? _cookieAvatar(cookies) ?? previous?.avatar,
       ),
       cookie: qqCookieHeader(values),
     );
