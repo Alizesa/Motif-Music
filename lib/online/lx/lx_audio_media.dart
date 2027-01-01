@@ -316,7 +316,8 @@ Future<ControlledAudioInput> openLxAudio(
         !sequential &&
         ((format == ControlledAudioFormat.mp3 && keepCountedMp3) ||
             (format == ControlledAudioFormat.aac &&
-                check?.allowAacPlayback == true &&
+                check?.playbackQuality != null &&
+                check?.downloadQuality == null &&
                 verifiedDuration != null)) &&
         audio.length == envelope.size - dataOffset;
     if (complete) first.body.close();

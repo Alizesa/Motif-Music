@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../audio/controlled_audio_lease.dart';
+import '../../audio/controlled_encoded.dart';
 import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
@@ -16,6 +17,7 @@ import 'fixture/lx_fixture_wave.dart';
 import 'lx_native_worker.dart';
 import 'lx_audio_media.dart';
 import 'lx_audio_check.dart';
+import 'lx_media_inspection.dart';
 import 'lx_ordered_source.dart';
 import 'lx_preload_budget.dart';
 import 'lx_download.dart';
@@ -904,6 +906,47 @@ final class _ManagedLxSource implements LxPreloadSource {
     }
     final probe = PcmCancellation();
     final unlink = selection.listen(probe.cancel);
+    // Bound the complete probe, including redirects, drip-fed metadata and
+    // auxiliary ranges. This deadline must never follow an accepted stream.
+    final deadline = Timer(const Duration(seconds: 15), probe.cancel);
+    final inspection = useMediaChecks && trace?.active == true
+        ? LxMediaInspection()
+        : null;
+    final watch = inspection == null ? null : (Stopwatch()..start());
+    void record({ControlledAudioInput? input, Object? failure}) {
+      if (inspection == null || selection.cancelled) return;
+      trace?.record(
+        failure == null
+            ? DiagnosticEvent.lxMediaReady
+            : DiagnosticEvent.lxMediaFailure,
+        {
+          DiagnosticField.source: DiagnosticSource.lx,
+          DiagnosticField.platform: platform,
+          DiagnosticField.quality: target.quality,
+          DiagnosticField.cached: target.cached,
+          DiagnosticField.elapsedMs: watch!.elapsedMilliseconds,
+          DiagnosticField.durationMs: target.durationMs,
+          DiagnosticField.measuredMs: inspection.measuredMs,
+          DiagnosticField.medium: inspection.measuredMedium,
+          DiagnosticField.probeBytes: inspection.probeBytes,
+          DiagnosticField.timingMethod: inspection.timingMethod,
+          DiagnosticField.timingStep: inspection.timingStep,
+          DiagnosticField.timingIssue: inspection.timingIssue,
+          DiagnosticField.strongEtag: inspection.strongEtag,
+          DiagnosticField.contentType: inspection.contentType,
+          DiagnosticField.signature: inspection.signature,
+          if (input is ControlledEncodedInput)
+            DiagnosticField.seekable: input.seekable,
+          if (input is ControlledPcmInput)
+            DiagnosticField.seekable: input.seekable,
+          if (failure != null) ...{
+            DiagnosticField.stage: inspection.stage,
+            ...diagnosticFailure(failure),
+          },
+        },
+      );
+    }
+
     var accepted = false;
     try {
       probe.check();
@@ -922,7 +965,12 @@ final class _ManagedLxSource implements LxPreloadSource {
                 check: LxAudioCheck(
                   target.durationMs,
                   playbackQuality: target.quality,
+                  inspection: inspection,
                 ),
+                keepCountedMp3: true,
+                frameCountTimeout: preloadBudget == null
+                    ? const Duration(seconds: 3)
+                    : null,
                 preload: preloadBudget,
               )
             : open!(target.uri, owner, probe),
@@ -933,12 +981,16 @@ final class _ManagedLxSource implements LxPreloadSource {
         probe.check();
       }
       accepted = true;
+      record(input: input);
       return input;
+    } on PcmCancelled {
+      selection.check();
+      if (!probe.cancelled) rethrow;
+      const failure = LxRequestException(LxRequestFailure.timeout);
+      record(failure: failure);
+      throw failure;
     } on LxAudioCheckFailure catch (error) {
-      trace?.record(DiagnosticEvent.lxMediaFailure, {
-        DiagnosticField.platform: platform,
-        ...diagnosticFailure(error),
-      });
+      record(failure: error);
       if (preloadBudget != null &&
           const {
             LxAudioCheckIssue.unknownDuration,
@@ -949,10 +1001,7 @@ final class _ManagedLxSource implements LxPreloadSource {
       }
       rethrow;
     } on FixtureMediaException catch (error) {
-      trace?.record(DiagnosticEvent.lxMediaFailure, {
-        DiagnosticField.platform: platform,
-        DiagnosticField.reason: error.kind,
-      });
+      record(failure: error);
       throw switch (error.kind) {
         FixtureMediaFailure.range => const LxInconclusiveRange(),
         FixtureMediaFailure.format => const OnlineException(
@@ -964,11 +1013,19 @@ final class _ManagedLxSource implements LxPreloadSource {
           OnlineErrorKind.rejected,
         ),
       };
-    } on IOException {
+    } on LxRequestException catch (error) {
+      // Transport open failures are recorded per hop by LxMediaTransport.
+      if (inspection?.stage != LxMediaProbeStage.openResponse) {
+        record(failure: error);
+      }
+      rethrow;
+    } on IOException catch (error) {
+      record(failure: error);
       throw const OnlineException(OnlineErrorKind.transport);
     } finally {
       // Keep the winning HTTP body attached to the source owner, not to the
       // selection deadline that is cancelled as soon as a winner is found.
+      deadline.cancel();
       unlink();
       if (!accepted) probe.cancel();
     }

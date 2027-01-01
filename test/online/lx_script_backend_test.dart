@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
@@ -487,6 +488,104 @@ void main() {
     expect(media.single.path, '/B.mp3');
     expect(qq.calls, isEmpty);
   });
+  for (final adts in [false, true]) {
+    test(
+      'managed playback seeks within counted bytes and traces verified cache hits (ADTS: $adts)',
+      () async {
+        final data = adts ? aacFixture() : mp3Fixture(id3: false);
+        final backend = EncodedFixtureTransport(data)
+          ..ranges = false
+          ..tag = null;
+        mediaWire = (_, _, scope) => backend.open(0, null, scope);
+        a = (_, _) async => {'url': 'https://$cdn/private-audio?key=unlogged'};
+        final stream = await registry.resolve(
+          track,
+          quality,
+          preferredSourceId: ids['A']!,
+          fallbackOrder: const [],
+          cancellation: owner,
+          trace: recorder.begin(DiagnosticOperation.playback),
+        ) as ControlledOnlineStream;
+        final input = stream.input as ControlledEncodedInput;
+        expect(input.seekable, isTrue);
+        expect(backend.readers.single.closed, isTrue);
+        final reader = await input.openAt(2500, PcmCancellation());
+        expect(await reader.read(20), data.sublist(2500, 2520));
+        reader.close();
+        input.close();
+        stream.owner.cancel();
+        expect(backend.opens, hasLength(1));
+        expect(await play(), ids['A']);
+        expect(scripts, ['A']);
+        final ready = events().where((e) => e['event'] == 'lxMediaReady');
+        expect(ready.map((e) => e['cached']), [false, true]);
+        for (final event in ready) {
+          expect(event['probeBytes'], data.length);
+          expect(event['elapsedMs'], isA<int>());
+          expect(event['platform'], 'tx');
+          expect(event['medium'], adts ? 'aac' : 'mp3');
+          expect(event['measuredMs'], closeTo(12000, 100));
+          if (!adts) expect(event['timingMethod'], 'countedFrames');
+        }
+        expect(jsonEncode(events()), isNot(contains('unlogged')));
+      },
+    );
+  }
+
+  test('a stalled preload probe stops at 15s, advances once and preserves a verified URL', () async {
+    a = (_, _) async => {'url': 'https://$cdn/A.mp3'};
+    expect(await play(), ids['A']);
+    final normal = mediaWire;
+    PcmCancellation? stalled;
+    mediaWire = (uri, headers, scope) {
+      if (uri.path != '/A.mp3') return normal(uri, headers, scope);
+      stalled = scope;
+      return scope.until(Completer<FixtureRangeResponse>().future);
+    };
+    final watch = Stopwatch()..start();
+    expect(await play(warm: true), ids['B']);
+    expect(watch.elapsed, greaterThanOrEqualTo(const Duration(seconds: 14)));
+    expect(stalled!.cancelled, isTrue);
+    final timed = events().singleWhere((e) => e['event'] == 'lxMediaFailure');
+    expect(timed['reason'], 'timeout');
+    expect(timed['stage'], 'openResponse');
+    expect(timed['cached'], isTrue);
+    expect(owner.cancelled, isFalse);
+    mediaWire = normal;
+    expect(await play(), ids['A']);
+    expect(scripts, ['A', 'B']);
+    expect(media.map((u) => u.path), ['/A.mp3', '/A.mp3', '/B.mp3', '/A.mp3']);
+  }, timeout: const Timeout(Duration(seconds: 24)));
+
+  test(
+    'a stalled foreground frame count times out without demoting the next play',
+    () async {
+      a = (_, _) async => {'url': 'https://$cdn/A.mp3'};
+      final normal = mediaWire;
+      final slow = _StalledCount(mp3Fixture(id3: false));
+      mediaWire = (uri, headers, scope) async {
+        if (uri.path != '/A.mp3') return normal(uri, headers, scope);
+        return FixtureRangeResponse(
+          status: 200,
+          headers: {
+            'content-length': ['${slow.bytes.length}'],
+          },
+          body: slow,
+        );
+      };
+      expect(await play(), ids['B']);
+      expect(slow.closed, isTrue);
+      final timed = events().singleWhere((e) => e['event'] == 'lxMediaFailure');
+      expect(timed['reason'], 'timeout');
+      expect(timed['timingStep'], 'readForCount');
+      expect(timed['elapsedMs'], greaterThanOrEqualTo(2900));
+      mediaWire = normal;
+      expect(await play(), ids['A']);
+      expect(scripts, ['A', 'B', 'A']);
+    },
+    timeout: const Timeout(Duration(seconds: 9)),
+  );
+
   test('an encoded body limit or timeout only fails that callback', () async {
     final started = Completer<void>(), release = Completer<void>();
     wire = (u, _, _, _, w) async {
@@ -924,4 +1023,22 @@ void main() {
     expect(sizes, [bytes.length]);
     expect(sink.takeBytes(), orderedEquals(bytes));
   });
+}
+
+final class _StalledCount implements ControlledPcmRead {
+  _StalledCount(this.bytes);
+  final Uint8List bytes;
+  int offset = 0;
+  bool closed = false;
+
+  @override
+  Future<Uint8List> read(int maximum) async {
+    if (offset >= 4096) return Completer<Uint8List>().future;
+    final start = offset;
+    offset += maximum.clamp(0, 4096 - offset);
+    return Uint8List.sublistView(bytes, start, offset);
+  }
+
+  @override
+  void close() => closed = true;
 }

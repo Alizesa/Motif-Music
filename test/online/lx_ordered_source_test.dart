@@ -1134,7 +1134,8 @@ void main() {
   });
   test('one selected script advances after a preview without enrolling other scripts', () async {
     media['A'] = mp3Fixture(frames: 250, timing: true);
-    media['A-kw'] = mp3Fixture();
+    // A timed stream leaves the winning response open after validation.
+    media['A-kw'] = mp3Fixture(timing: true);
     addresses['kw/A'] = 'A-kw';
     final stream = await playOne() as ControlledOnlineStream;
     final input = stream.input as ControlledEncodedInput;

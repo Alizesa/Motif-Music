@@ -40,6 +40,7 @@ typedef LxPublicDetail = Future<QqTrack> Function(
 
 typedef LxAudioTarget = ({
   Uri uri,
+  bool cached,
   int? durationMs,
   OnlineQuality quality,
   void Function(Uri)? onRedirect,
@@ -277,6 +278,7 @@ final class LxAddressResolver {
               final result = await accept(
                 (
                   uri: uri,
+                  cached: cached != null,
                   durationMs: prepared.durationMs,
                   quality: actual,
                   onRedirect: cache == null ? null : redirect,
