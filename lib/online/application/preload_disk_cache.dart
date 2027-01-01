@@ -200,6 +200,8 @@ final class CachedPreloadInput
   Future<void>? _released;
   File? _file;
   ControlledPcmRead? _cursor;
+  bool _cursorBusy = false;
+  Completer<void>? _handoff;
   Uint8List? _spill;
   int _written = 0;
   bool _stop = false;
@@ -228,6 +230,15 @@ final class CachedPreloadInput
     stopFilling();
   }
 
+  // A claimant only waits for an actual open/read on the shared cursor.
+  // Directory setup, the pending chunk write and writer cleanup can finish
+  // independently. After claim() the fill loop cannot start another read.
+  void _releaseCursor() {
+    _cursorBusy = false;
+    _handoff?.complete();
+    _handoff = null;
+  }
+
   Future<void> _fill() async {
     RandomAccessFile? writer;
     try {
@@ -240,13 +251,16 @@ final class CachedPreloadInput
       _lifetime.check();
       if (_stop) return;
       try {
+        _cursorBusy = true;
         _cursor = await _lifetime.until<ControlledPcmRead>(
           _source.openAt(0, _lifetime),
           discard: (late) => late.close(),
         );
+        _releaseCursor();
         final proof = CompletionCheckedAudio.start(_source);
         while (!_stop && _written < _budget) {
           final limit = min(32 * 1024, _budget - _written);
+          _cursorBusy = true;
           final chunk = await _lifetime.until(_cursor!.read(limit));
           if (chunk.isEmpty || chunk.length > limit) {
             throw const FormatException('Truncated preload');
@@ -256,6 +270,8 @@ final class CachedPreloadInput
             proof?.close(); // Before exposing complete/seekable.
           }
           _spill = chunk;
+          _releaseCursor();
+          if (_stop) break;
           try {
             await _cache._writeChunk(writer, chunk);
           } on FileSystemException {
@@ -283,6 +299,7 @@ final class CachedPreloadInput
     } catch (_) {
       // Missing platform cache provider. Playback does not depend on it.
     } finally {
+      _releaseCursor();
       try {
         await writer?.close();
       } on FileSystemException {
@@ -363,6 +380,7 @@ final class _CacheRead implements ControlledPcmRead {
   final _scope = PcmCancellation();
   void Function()? _unlink;
   RandomAccessFile? _disk;
+  int _diskPosition = 0;
   Future<Uint8List>? _diskRead;
   ControlledPcmRead? _live;
   Future<void>? _released;
@@ -375,16 +393,22 @@ final class _CacheRead implements ControlledPcmRead {
     if (offset == entry.size) return Uint8List(0);
     if (maximum <= 0) throw ArgumentError.value(maximum, 'maximum');
     final count = min(maximum, min(32 * 1024, entry.size - offset));
-    if (offset >= entry._written && useCursor) {
-      await _scope.until(entry._filled);
+    if (offset >= entry._written && useCursor && entry._cursorBusy) {
+      final ready = entry._handoff ??= Completer<void>();
+      await _scope.until(ready.future);
+      _scope.check();
     }
     if (offset < entry._written) {
       final limit = min(count, entry._written - offset);
       final pending = _diskRead = () async {
         final file = _disk ??= await entry._file!.open();
         _scope.check();
-        await file.setPosition(offset);
-        return file.read(limit);
+        // A partial read of the in-memory spill can become a disk read
+        // when its write finishes. Otherwise sequential reads need no seek.
+        if (_diskPosition != offset) await file.setPosition(offset);
+        final bytes = await file.read(limit);
+        _diskPosition = offset + bytes.length;
+        return bytes;
       }();
       final bytes = await _scope.until(pending);
       if (bytes.length != limit) {

@@ -76,6 +76,81 @@ void main() {
     expect(await _scratchFiles(root), isEmpty);
   });
 
+  test(
+    'handoff during directory setup takes the untouched cursor immediately',
+    () async {
+      final opened = Completer<Directory>();
+      final slow = PreloadDiskCache(() => opened.future);
+      final source = _Source(data);
+      final input =
+          slow.wrap(_stream(source), data.length * 2).input
+              as CachedPreloadInput;
+      try {
+        final reader = await input.openAt(0, PcmCancellation());
+        expect(await _drain(reader).timeout(const Duration(seconds: 1)), data);
+        expect(source.opens, 1);
+        expect(slow.bytes, 0);
+        reader.close();
+      } finally {
+        opened.complete(root);
+        input.close();
+        await slow.close();
+      }
+      expect(source.opens, 1);
+      expect(await _scratchFiles(root), isEmpty);
+    },
+  );
+
+  for (final finishWrite in [false, true]) {
+    test(
+      'handoff reads an in-flight write exactly once (finish during spill: $finishWrite)',
+      () async {
+        final paused = Completer<void>(), release = Completer<void>();
+        var writes = 0;
+        final slow = PreloadDiskCache(
+          () async => root,
+          writeChunk: (file, part) async {
+            if (++writes == 2) {
+              paused.complete();
+              await release.future;
+            }
+            await file.writeFrom(part);
+          },
+        );
+        final source = _Source(data);
+        final input =
+            slow.wrap(_stream(source), data.length * 2).input
+                as CachedPreloadInput;
+        try {
+          await paused.future;
+          final reader = await input.openAt(0, PcmCancellation());
+          const first = 32 * 1024;
+          expect(await reader.read(first), data.sublist(0, first));
+          expect(
+            await reader.read(123).timeout(const Duration(seconds: 1)),
+            data.sublist(first, first + 123),
+          );
+          if (finishWrite) {
+            release.complete();
+            await _until(() => slow.bytes == 2 * first);
+          }
+          expect(
+            await _drain(reader).timeout(const Duration(seconds: 1)),
+            data.sublist(first + 123),
+          );
+          expect(source.opens, 1);
+          expect(writes, 2);
+          reader.close();
+        } finally {
+          if (!release.isCompleted) release.complete();
+          input.close();
+          await slow.close();
+        }
+        expect(await _scratchFiles(root), isEmpty);
+      },
+    );
+  }
+
   test('disk budgets are aggregate; reserve at most half or 64 MiB per next track', () async {
     const mib = 1024 * 1024;
     expect(PreloadDiskCache.trackBudget(1024 * mib), 64 * mib);
