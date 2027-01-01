@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
+import 'package:motif/online/qq/qq_track.dart';
 
 import '../support/lx_catalog_fixture.dart';
 
@@ -94,6 +97,68 @@ void main() {
     expect(cached.quality, OnlineQuality.lossless);
     expect(wire.queries, hasLength(3));
   });
+  test('one selection reuses a page across different script tiers', () async {
+    final order = LxCatalogSelection();
+    Future<LxPlatformMatch> lookup(OnlineQuality tier) => catalog.match(
+      LxPlatform.kg,
+      catalogTrack(),
+      OnlineQuality.hiRes,
+      PcmCancellation(),
+      allowQualityFallback: true,
+      supportedQualities: {tier},
+      selection: order,
+    );
+    final high = await lookup(OnlineQuality.high);
+    expect(high.music, isNull);
+    final lossless = await lookup(OnlineQuality.lossless);
+    expect(lossless.quality, OnlineQuality.lossless);
+    expect(lossless.cached, isTrue);
+    expect(wire.queries, [LxPlatform.kg]);
+  });
+
+  test(
+    'a failed page is not fetched by every script or kept across selections',
+    () async {
+      final order = LxCatalogSelection();
+      Future<LxPlatformMatch> lookup(LxCatalogSelection scope) => catalog.match(
+        LxPlatform.kw,
+        catalogTrack(),
+        OnlineQuality.lossless,
+        PcmCancellation(),
+        selection: scope,
+      );
+      wire.status = 503;
+      await expectLater(lookup(order), throwsA(isA<OnlineException>()));
+      wire.status = 200;
+      await expectLater(lookup(order), throwsA(isA<OnlineException>()));
+      expect((await lookup(LxCatalogSelection())).music, isNotNull);
+      expect(wire.queries, [LxPlatform.kw, LxPlatform.kw]);
+    },
+  );
+
+  testWidgets('a timed out detail has one five-second budget per traversal', (
+    tester,
+  ) async {
+    final order = LxCatalogSelection();
+    var calls = 0;
+    Future<QqTrack> load() {
+      calls++;
+      return Completer<QqTrack>().future;
+    }
+
+    final first = expectLater(
+      order.detail(catalogTrack(), load),
+      throwsA(isA<TimeoutException>()),
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await first;
+    await expectLater(
+      order.detail(catalogTrack(), load),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(calls, 1);
+  });
+
   test('zero-size entry is not an available quality', () async {
     wire.rows[LxPlatform.kw] = [
       kwRow({'N_MINFO': 'level:ff,bitrate:2000,format:flac,size:0.0M'}),

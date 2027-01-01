@@ -5,6 +5,11 @@ final class LxExpiredMediaAddress extends OnlineException {
   const LxExpiredMediaAddress() : super(OnlineErrorKind.unavailable);
 }
 
+/// A range response was insufficient to authenticate this representation.
+final class LxInconclusiveRange extends OnlineException {
+  const LxInconclusiveRange() : super(OnlineErrorKind.unsupportedFormat);
+}
+
 /// Problems with one server reply, never a permission to follow a refused hop.
 /// These are callback failures; don't cancel the other requests of the script.
 enum LxApiReplyIssue {

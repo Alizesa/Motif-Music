@@ -163,6 +163,7 @@ void main() {
     manager.dispose();
     registry.close();
     recorder.dispose();
+    await manager.store.urls.flush();
     final originalRoot = await root.resolveSymbolicLinks();
     expect(
       Directory(originalRoot).parent.path,

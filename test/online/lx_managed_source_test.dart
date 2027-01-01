@@ -233,6 +233,7 @@ void main() {
   tearDown(() async {
     manager.dispose();
     registry.close();
+    await store.urls.flush();
     await root.delete(recursive: true);
   });
 

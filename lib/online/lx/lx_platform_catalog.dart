@@ -28,6 +28,20 @@ typedef LxPlatformMatch = ({
 });
 typedef _Match = ({LxMatchReason reason, _Song? song, OnlineQuality? quality});
 
+/// A single traversal may reach the same public endpoint via several scripts.
+/// Share its result (including a timeout) only until that traversal ends.
+/// Each script still intersects its own tiers with the returned catalog.
+final class LxCatalogSelection {
+  final _pages = <Uri, Future<List<_Song>>>{};
+  final _details = <String, Future<QqTrack>>{};
+
+  Future<QqTrack> detail(QqTrack track, Future<QqTrack> Function() load) =>
+      _details.putIfAbsent(
+        track.identity,
+        () => Future.sync(load).timeout(const Duration(seconds: 5)),
+      );
+}
+
 /// Host-owned, anonymous first-page lookups, not a search API for scripts.
 /// Cache only bounded public metadata (including misses), never audio URLs.
 final class LxPlatformCatalog {
@@ -48,6 +62,7 @@ final class LxPlatformCatalog {
     PcmCancellation cancellation, {
     bool allowQualityFallback = false,
     Set<OnlineQuality>? supportedQualities,
+    LxCatalogSelection? selection,
   }) async {
     cancellation.check();
     const insufficient = (
@@ -130,6 +145,39 @@ final class LxPlatformCatalog {
         cached: true,
       );
     }
+    final pages = selection?._pages;
+    final reused = pages?.containsKey(uri) ?? false;
+    Future<List<_Song>> load() => _query(platform, uri, cancellation);
+    final rows = await (pages?.putIfAbsent(uri, load) ?? load());
+    cancellation.check();
+    _Match result = (
+      reason: LxMatchReason.missingQuality,
+      song: null,
+      quality: null,
+    );
+    for (final tier in tiers) {
+      result = _match(rows, track, tier);
+      if (result.reason != LxMatchReason.missingQuality) break;
+    }
+    _cache.remove(key);
+    if (_cache.length >= 48) _cache.remove(_cache.keys.first);
+    _cache[key] = (
+      until: _now().add(Duration(seconds: result.song == null ? 30 : 300)),
+      match: result,
+    );
+    return (
+      reason: result.reason,
+      music: result.song?.musicInfo(),
+      quality: result.quality,
+      cached: reused,
+    );
+  }
+
+  Future<List<_Song>> _query(
+    LxPlatform platform,
+    Uri uri,
+    PcmCancellation cancellation,
+  ) async {
     final scope = PcmCancellation();
     final unlink = cancellation.listen(scope.cancel);
     final timer = Timer(lxWireTimeout, scope.cancel);
@@ -162,27 +210,11 @@ final class LxPlatformCatalog {
       final bytes = await readLxResponseBody(reply, 'GET', maximum: 256 * 1024);
       scope.check();
       final rows = _rows(platform, jsonDecode(utf8.decode(bytes)));
-      _Match result = (
-        reason: LxMatchReason.missingQuality,
-        song: null,
-        quality: null,
-      );
-      for (final tier in tiers) {
-        result = _match(rows, platform, track, tier);
-        if (result.reason != LxMatchReason.missingQuality) break;
-      }
-      _cache.remove(key);
-      if (_cache.length >= 48) _cache.remove(_cache.keys.first);
-      _cache[key] = (
-        until: _now().add(Duration(seconds: result.song == null ? 30 : 300)),
-        match: result,
-      );
-      return (
-        reason: result.reason,
-        music: result.song?.musicInfo(),
-        quality: result.quality,
-        cached: false,
-      );
+      return rows
+          .whereType<Map>()
+          .map(platform == LxPlatform.kw ? _kw : _kg)
+          .whereType<_Song>()
+          .toList(growable: false);
     } on PcmCancelled {
       cancellation.check();
       throw const LxRequestException(LxRequestFailure.timeout);
@@ -233,21 +265,14 @@ List<dynamic> _rows(LxPlatform platform, Object? body) {
   return flat;
 }
 
-_Match _match(
-  List<dynamic> rows,
-  LxPlatform platform,
-  QqTrack track,
-  OnlineQuality quality,
-) {
+_Match _match(List<_Song> rows, QqTrack track, OnlineQuality quality) {
   final title = TrackNormalization.key(track.title);
   final artists = _artistKey(track.artists);
   final album = TrackNormalization.key(track.album);
   final matches = <(String, String?, Object?), _Song>{};
   var missingQuality = false;
-  for (final raw in rows.whereType<Map>()) {
-    final song = platform == LxPlatform.kw ? _kw(raw) : _kg(raw);
-    if (song == null ||
-        TrackNormalization.key(song.title) != title ||
+  for (final song in rows) {
+    if (TrackNormalization.key(song.title) != title ||
         _artistKey(song.artists) != artists ||
         (song.seconds * 1000 - track.durationMs!).abs() > 5000) {
       continue;

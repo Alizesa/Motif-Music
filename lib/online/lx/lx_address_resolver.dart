@@ -124,14 +124,14 @@ final class LxAddressResolver {
             : tiers.where((q) => source.supports(LxPlatform.tx, q)).firstOrNull,
         scope,
         trace,
+        backends.catalog,
       );
       scope.check();
       if ((requireDuration || onlyPlatform != null) &&
           (prepared.durationMs ?? 0) <= 0) {
         throw const LxAudioCheckFailure.missingTrackDuration();
       }
-      final script = await store.read(source);
-      scope.check();
+      late final script = store.read(source);
       final cache = playback ? store.urls : null;
       final canRefresh = playback && preloadBudget == null;
       final durationScope = (
@@ -186,6 +186,7 @@ final class LxAddressResolver {
                 scope,
                 allowQualityFallback: allowQualityFallback,
                 supportedQualities: supported,
+                selection: backends.catalog,
               );
             } on OnlineException catch (error) {
               trace?.record(DiagnosticEvent.lxPlatformMatch, {
@@ -220,7 +221,9 @@ final class LxAddressResolver {
           key = cache == null
               ? ''
               : _cacheKey(prepared, platform, music, actual);
-          var cached = cache == null ? null : await cache.lookup(key, actual);
+          var cached = cache == null
+              ? null
+              : await scope.until(cache.lookup(key, actual));
           while (true) {
             final Uri uri;
             scope.check();
@@ -228,9 +231,20 @@ final class LxAddressResolver {
               backends.check(cached);
               uri = cached;
             } else {
+              // Check the digest immediately before executing. A catalog miss,
+              // cooldown or verified URL hit needs no script bytes at all.
+              final LxScriptDocument document;
+              try {
+                document = await scope.until(script);
+              } on FileSystemException {
+                throw const OnlineException(OnlineErrorKind.scriptFailed);
+              } on FormatException {
+                throw const OnlineException(OnlineErrorKind.scriptFailed);
+              }
+              scope.check();
               requesting = true;
               uri = await _scriptAddress(
-                script,
+                document,
                 platform,
                 music,
                 actual,
@@ -241,6 +255,7 @@ final class LxAddressResolver {
               );
             }
             requesting = false;
+            backends.checkProbe(uri);
             cache?.candidate(key, uri, actual, durationScope: durationScope);
             scope.check();
             var destination = uri;
@@ -248,6 +263,7 @@ final class LxAddressResolver {
             void redirect(Uri next) {
               destination = next;
               alreadyCooled = true;
+              backends.checkProbe(next);
               cache?.candidate(
                 null,
                 next,
@@ -270,25 +286,34 @@ final class LxAddressResolver {
               );
               deadline.cancel();
               if (cache != null && !scope.cancelled) {
-                await cache.accept(
-                  key,
-                  uri,
-                  actual,
-                  durationScope: durationScope,
-                  resolvedUrl: destination,
+                // accept publishes in memory synchronously. Disk persistence
+                // is serialized by the cache and may finish after playback.
+                unawaited(
+                  cache.accept(
+                    key,
+                    uri,
+                    actual,
+                    durationScope: durationScope,
+                    resolvedUrl: destination,
+                  ),
                 );
               }
               return result;
             } on OnlineException catch (error) {
               scope.check();
-              // A speculative budget limit cannot prove that a verified URL
-              // is bad, so it must never evict or cool the foreground cache.
-              final inconclusivePreload =
-                  preloadBudget != null &&
-                  (error is LxPreloadLimit ||
-                      (error is LxAudioCheckFailure && !error.provesBadMedia));
+              final inconclusive =
+                  error is LxPreloadLimit ||
+                  error is LxInconclusiveRange ||
+                  error.kind == OnlineErrorKind.transport ||
+                  (error is LxAudioCheckFailure && !error.provesBadMedia);
+              if (inconclusive &&
+                  !alreadyCooled &&
+                  canTryNextSource(error) &&
+                  !(error is LxRequestException && error.isTlsFailure)) {
+                backends.failedProbe(destination, error);
+              }
               if (cache != null &&
-                  !inconclusivePreload &&
+                  !inconclusive &&
                   !alreadyCooled &&
                   !cache.superseded(key, uri)) {
                 // A relay may choose a different destination on its next GET.
@@ -517,6 +542,7 @@ final class LxAddressResolver {
     OnlineQuality? quality,
     PcmCancellation work,
     DiagnosticTrace? trace,
+    LxCatalogSelection selection,
   ) async {
     final detail = publicDetail;
     if (detail == null ||
@@ -540,18 +566,13 @@ final class LxAddressResolver {
       // The public client owns caching, coalescing and rate limits. Do not let
       // a queued catalog lookup indefinitely delay or block script resolution.
       final extra = await work.until(
-        detail(
-          track.mid,
-          songType: track.songType,
-        ).timeout(const Duration(seconds: 5)),
+        selection.detail(
+          track,
+          () => detail(track.mid, songType: track.songType),
+        ),
       );
       work.check();
-      if (extra.mid != track.mid ||
-          (extra.songType != track.songType &&
-              (extra.songId == null || extra.songId != track.songId)) ||
-          (track.songId != null &&
-              extra.songId != null &&
-              extra.songId != track.songId)) {
+      if (!track.matchesDetail(extra)) {
         trace?.record(DiagnosticEvent.lxCatalog, {
           DiagnosticField.state: DiagnosticResult.mismatched,
         });

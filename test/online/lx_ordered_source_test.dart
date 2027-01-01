@@ -54,6 +54,7 @@ void main() {
   late List<int> totals;
   late int? duration, detailDuration;
   late int detailCalls, scriptRequests, admittedRequests;
+  Future<Directory> Function()? directory;
   late Map<String, int> requestsForSource;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
@@ -85,11 +86,12 @@ void main() {
     totals = [];
     truncate = false;
     beforeMedia = null;
+    directory = null;
     media = {
       for (final name in ['A', 'B', 'C']) name: mp3Fixture(timing: true),
     };
     manager = LxSourceManager(
-      store: LxSourceStore(() async => temp),
+      store: LxSourceStore(() => directory?.call() ?? Future.value(temp)),
       registry: registry,
       catalog: LxPlatformCatalog(open: catalog.open),
       publicDetail: (_, {required songType}) async {
@@ -180,6 +182,7 @@ void main() {
     owner.cancel();
     manager.dispose();
     registry.close();
+    await manager.store.urls.flush();
     await temp.delete(recursive: true);
   });
   Future<ControlledOnlineStream> play([
@@ -226,6 +229,97 @@ void main() {
     cancellation: owner,
     mayUseOnline: () async => true,
   );
+
+  test('pending persistence and a warm URL hit leave the script file off the playback path', () async {
+    final waiting = Completer<Directory>();
+    var reads = 0;
+    beforeMedia = (_) async {
+      directory = () {
+        reads++;
+        return waiting.future;
+      };
+    };
+    try {
+      (await play().timeout(const Duration(seconds: 2))).input.close();
+      (await play().timeout(const Duration(seconds: 2))).input.close();
+      expect(reads, 1, reason: 'only the pending URL write needs the store');
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A', 'A']);
+    } finally {
+      waiting.complete(temp);
+    }
+    await manager.store.urls.flush();
+    expect(await File('${temp.path}/playback-urls.json').exists(), isTrue);
+  });
+
+  test(
+    'a modified script is never run and cannot block a verified backup',
+    () async {
+      final digest = manager.sources.firstWhere((s) => s.id == ids['A']).digest;
+      await File('${temp.path}/$digest.js').writeAsString('/* changed */');
+      final stream = await play();
+      stream.input.close();
+      expect(stream.sourceId, ids['B']);
+      expect(attempts, ['tx/B/128k']);
+    },
+  );
+
+  for (final warm in [false, true]) {
+    test(
+      'one detail enrichment rejects a different media ID across all TX scripts (warm=$warm)',
+      () async {
+        unavailable.add('tx/A');
+        final track = QqTrack(
+          mid: 'originalQQ',
+          songType: 7,
+          songId: 456,
+          mediaMid: 'otherRecording',
+          title: '曲目',
+          artists: const ['甲', '乙'],
+          album: '专辑',
+          durationMs: 12000,
+        );
+        final stream = warm
+            ? (await registry.preload(
+                track,
+                OnlineQuality.high,
+                preferredSourceId: ids['A']!,
+                fallbackOrder: [ids['B']!],
+                scriptOrder: const [],
+                cancellation: owner,
+                mayUseOnline: () async => true,
+              ))!
+            : await registry.resolve(
+                track,
+                OnlineQuality.high,
+                preferredSourceId: ids['A']!,
+                fallbackOrder: [ids['B']!],
+                cancellation: owner,
+              ) as ControlledOnlineStream;
+        stream.input.close();
+        expect(detailCalls, 1);
+        expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+      },
+    );
+  }
+
+  test('a media timeout is shared within one preload but leaves the verified foreground URL eligible', () async {
+    for (final name in ['A', 'B']) {
+      await manager.selectPlatform(ids[name]!, LxPlatform.tx);
+    }
+    addresses['tx/B'] = 'A';
+    (await play()).input.close();
+    beforeMedia = (_) async =>
+        throw const LxRequestException(LxRequestFailure.timeout);
+    await expectLater(preload(), throwsA(isA<LxRequestException>()));
+    expect(opens, ['A', 'A']);
+    beforeMedia = null;
+    final next = await play();
+    next.input.close();
+    expect(next.sourceId, ids['A']);
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+    expect(opens, ['A', 'A', 'A']);
+  });
 
   test('playback rechecks cached media and downloads resolve independently', () async {
     (await play()).input.close();

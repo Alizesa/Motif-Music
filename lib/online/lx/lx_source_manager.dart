@@ -585,7 +585,7 @@ final class LxSourceManager extends ChangeNotifier {
           store: store,
           run: _run,
           fetch: _fetch,
-          publicDetail: _publicDetail,
+          publicDetail: _publicDetail ?? registry.publicDetail,
           catalog: _catalog,
         ),
         _open,
@@ -953,13 +953,17 @@ final class _ManagedLxSource implements LxPreloadSource {
         DiagnosticField.platform: platform,
         DiagnosticField.reason: error.kind,
       });
-      throw OnlineException(switch (error.kind) {
-        FixtureMediaFailure.format ||
-        FixtureMediaFailure.range => OnlineErrorKind.unsupportedFormat,
-        FixtureMediaFailure.transport ||
-        FixtureMediaFailure.truncated => OnlineErrorKind.transport,
-        FixtureMediaFailure.denied => OnlineErrorKind.rejected,
-      });
+      throw switch (error.kind) {
+        FixtureMediaFailure.range => const LxInconclusiveRange(),
+        FixtureMediaFailure.format => const OnlineException(
+          OnlineErrorKind.unsupportedFormat,
+        ),
+        FixtureMediaFailure.transport || FixtureMediaFailure.truncated =>
+          const OnlineException(OnlineErrorKind.transport),
+        FixtureMediaFailure.denied => const OnlineException(
+          OnlineErrorKind.rejected,
+        ),
+      };
     } on IOException {
       throw const OnlineException(OnlineErrorKind.transport);
     } finally {

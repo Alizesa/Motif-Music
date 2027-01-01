@@ -135,6 +135,7 @@ void main() {
     diagnostics.dispose();
     manager.dispose();
     registry.close();
+    await store.urls.flush();
     await root.delete(recursive: true);
   });
   Future<void> install() async {

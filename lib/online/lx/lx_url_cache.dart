@@ -35,6 +35,9 @@ final class LxUrlCache {
   late final Future<void> _loaded = _load();
   Future<void> _pending = Future.value();
 
+  /// Call before removing the store. Playback never waits for an fsync.
+  Future<void> flush() => _pending;
+
   void _remember<K, V>(Map<K, V> map, K key, V value) {
     map.remove(key);
     map[key] = value;

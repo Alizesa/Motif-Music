@@ -418,8 +418,10 @@ class MusicSourceRegistry {
         (preferredSourceId != 'qq' ||
             fallbackSourceId != null ||
             (fallbackOrder?.isNotEmpty ?? false))) {
-      await ensureSources();
+      final pending = ensureSources();
+      await (cancellation?.until(pending) ?? pending);
       _checkActive(checkActive);
+      cancellation?.check();
     }
     final backends = LxBackendSelection();
     var scriptTrack = track;
@@ -428,10 +430,10 @@ class MusicSourceRegistry {
     Future<void> prepareDetail(PcmCancellation? scope) async {
       needsDetail = false;
       try {
-        final pending = publicDetail!(
-          track.mid,
-          songType: track.songType,
-        ).timeout(const Duration(seconds: 5));
+        final pending = backends.catalog.detail(
+          track,
+          () => publicDetail!(track.mid, songType: track.songType),
+        );
         final detail = await (scope?.until(pending) ?? pending);
         if (track.matchesDetail(detail) && detail.qualitySizes.isNotEmpty) {
           scriptTrack = track.withDetail(detail);
@@ -450,33 +452,22 @@ class MusicSourceRegistry {
       scope?.check();
     }
 
-    bool usesTx(PlaybackUrlResolver? source, LxPlatform? platform) {
-      if (platform != null) return platform == LxPlatform.tx;
-      if (source is! OrderedLxSource) return true;
-      return lxQualityCandidates(
-        quality,
-        allowQualityFallback: true,
-      ).any((q) => source.supports(LxPlatform.tx, q));
-    }
-
     Future<OnlineStream> play(
       String id,
       PcmCancellation? scope, {
       LxPlatform? platform,
     }) async {
       final source = _registration(id)?.resolver;
-      if (needsDetail && id != 'qq' && usesTx(source, platform)) {
-        await prepareDetail(scope);
-      }
       // Multi-platform LX resolvers intersect the preference with each
       // catalog independently. Only legacy QQ-only scripts need a cap here.
-      final effective = id == 'qq' || source is OrderedLxSource
-          ? quality
-          : legacyTier;
+      final legacy = id != 'qq' && source is! OrderedLxSource;
+      if (legacy && needsDetail) await prepareDetail(scope);
       final stream = await _attempt(
         id,
-        id == 'qq' ? track : scriptTrack,
-        effective,
+        // A managed resolver enriches the original row itself. It must keep
+        // the original recording's duration even when detail timing differs.
+        legacy ? scriptTrack : track,
+        legacy ? legacyTier : quality,
         checkActive,
         scope,
         trace,
