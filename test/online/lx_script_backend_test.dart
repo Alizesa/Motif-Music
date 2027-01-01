@@ -10,6 +10,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
+import 'package:motif/online/lx/lx_address_resolver.dart';
 import 'package:motif/online/lx/lx_http_connection.dart';
 import 'package:motif/online/lx/lx_native_worker.dart';
 import 'package:motif/online/lx/lx_network.dart';
@@ -209,6 +210,78 @@ void main() {
       stream.owner.cancel();
     }
   }
+
+  for (final warm in [false, true]) {
+    test(
+      'the source request deadline cancels I/O and waits for worker cleanup (preload: $warm)',
+      () async {
+        final entered = Completer<void>();
+        final stopped = Completer<void>();
+        final cleanup = Completer<void>();
+        PcmCancellation? apiScope;
+        wire = (_, _, _, _, scope) {
+          apiScope = scope;
+          entered.complete();
+          return scope.until(Completer<LxWireResponse>().future);
+        };
+        a = (send, scope) async {
+          try {
+            await ask(send, scope, first, {'timeout': 30000});
+          } on PcmCancelled {
+            stopped.complete();
+            await cleanup.future;
+          }
+          return {'url': 'https://$cdn/late.mp3'};
+        };
+        final result = play(warm: warm);
+        try {
+          await entered.future;
+          await stopped.future.timeout(
+            lxSourceRequestTimeout + const Duration(seconds: 2),
+          );
+          expect(apiScope!.cancelled, isTrue);
+          expect(owner.cancelled, isFalse);
+          expect(scripts, ['A']);
+          expect(media, isEmpty);
+        } finally {
+          cleanup.complete();
+        }
+        expect(await result, ids['B']);
+        expect(scripts, ['A', 'B']);
+        expect(media.single.path, '/B.mp3');
+        expect(
+          events()
+              .where((e) => e['event'] == 'lxScript' && e['state'] == 'failed')
+              .single['reason'],
+          'scriptTimeout',
+        );
+      },
+    );
+  }
+
+  test(
+    'foreground cancellation during source resolution never starts a backup',
+    () async {
+      final entered = Completer<void>();
+      PcmCancellation? apiScope;
+      wire = (_, _, _, _, scope) {
+        apiScope = scope;
+        entered.complete();
+        return scope.until(Completer<LxWireResponse>().future);
+      };
+      a = (send, scope) async {
+        await ask(send, scope, first, {'timeout': 30000});
+        return {'url': 'https://$cdn/late.mp3'};
+      };
+      final result = expectLater(play(), throwsA(isA<PcmCancelled>()));
+      await entered.future;
+      owner.cancel();
+      await result;
+      expect(apiScope!.cancelled, isTrue);
+      expect(scripts, ['A']);
+      expect(media, isEmpty);
+    },
+  );
 
   test('desktop PUT and binary reply cross the JS and HTTP bridges', () async {
     final payload = Uint8List(512 * 1024)..last = 255;

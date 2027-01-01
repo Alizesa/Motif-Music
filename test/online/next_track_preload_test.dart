@@ -413,21 +413,25 @@ void main() {
   }
 
   test(
-    'manual next only waits briefly and closes the late speculative stream',
+    'manual next adopts an in-flight matching attempt without resolving again',
     () async {
       final gate = Completer<ControlledOnlineStream>();
       source.warm = (_, _, _) => gate.future;
       await start();
       await progress();
       expect(source.warmed, [tracks[1]]);
-      expect(await playback.next().timeout(const Duration(seconds: 2)), isTrue);
-      expect(source.warmScope!.cancelled, isTrue);
-      final late = source.create(OnlineQuality.standard);
-      gate.complete(late);
+      final moving = playback.next();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(source.warmScope!.cancelled, isFalse);
+      expect(source.played, [tracks[0]]);
+      final ready = source.create(OnlineQuality.standard);
+      gate.complete(ready);
+      expect(await moving.timeout(const Duration(seconds: 2)), isTrue);
       await _flush();
-      expect((late.input as _WarmInput).closed, isTrue);
-      expect(late.owner.cancelled, isTrue);
-      expect(source.played, tracks.take(2));
+      expect(playback.currentTrack, tracks[1]);
+      expect(engine.controlled, same(ready.input));
+      expect(source.played, [tracks[0]]);
+      expect(ready.owner.cancelled, isFalse);
     },
   );
 
@@ -624,7 +628,7 @@ void main() {
     preload.reset();
   });
 
-  testWidgets('a matching handoff can wait up to, but not past, 500 ms', (
+  testWidgets('a matching handoff adopts an in-flight task beyond any grace', (
     tester,
   ) async {
     final gate = Completer<ControlledOnlineStream>();
@@ -634,20 +638,65 @@ void main() {
     final claimed = preload
         .take(tracks[1], settings.value, PcmCancellation())
         .whenComplete(() => done = true);
-    await tester.pump(const Duration(milliseconds: 499));
+    await tester.pump(const Duration(seconds: 15));
     expect(done, isFalse);
-    await tester.pump(const Duration(milliseconds: 1));
-    expect(done, isTrue);
-    expect(await claimed, isNull);
-    final late = source.create(OnlineQuality.standard);
-    gate.complete(late);
+    expect(preload.hasUnclaimedTask, isFalse);
+    final ready = source.create(OnlineQuality.standard);
+    gate.complete(ready);
     await tester.pump();
-    expect((late.input as _WarmInput).closed, isTrue);
+    expect(done, isTrue);
+    expect(await claimed, same(ready));
+    expect(ready.owner.cancelled, isFalse);
+    expect(
+      await preload.take(tracks[1], settings.value, PcmCancellation()),
+      isNull,
+    );
+    ready.input.close();
+    ready.owner.cancel();
     preload.reset();
   });
 
+  for (final handoff in [false, true]) {
+    testWidgets(
+      'the total preparation deadline survives progress and handoff=$handoff without retrying',
+      (tester) async {
+        final gate = Completer<ControlledOnlineStream>();
+        PcmCancellation? scope;
+        var attempts = 0;
+        final preload = NextTrackPreloader(
+          prepare: (_, _, work, _) {
+            attempts++;
+            scope = work;
+            return gate.future;
+          },
+        );
+        preload.onEligibleProgress(tracks[1], settings.value);
+        for (var second = 0; second < 59; second++) {
+          preload.onEligibleProgress(tracks[1], settings.value);
+          await tester.pump(const Duration(seconds: 1));
+        }
+        final claiming = handoff
+            ? preload.take(tracks[1], settings.value, PcmCancellation())
+            : null;
+        expect(scope!.cancelled, isFalse);
+        await tester.pump(const Duration(seconds: 1));
+        expect(scope!.cancelled, isTrue);
+        if (claiming != null) expect(await claiming, isNull);
+        preload.onEligibleProgress(tracks[1], settings.value);
+        await tester.pump(const Duration(seconds: 61));
+        expect(attempts, 1);
+        final late = source.create(OnlineQuality.standard);
+        gate.complete(late);
+        await tester.pump();
+        expect(late.owner.cancelled, isTrue);
+        expect((late.input as _WarmInput).closed, isTrue);
+        preload.reset();
+      },
+    );
+  }
+
   testWidgets(
-    'the preparation budget cancels a stalled attempt and discards its late result',
+    'cancelling an adopted handoff stops upstream work and closes its late result',
     (tester) async {
       final gate = Completer<ControlledOnlineStream>();
       PcmCancellation? scope;
@@ -659,6 +708,15 @@ void main() {
       );
       preload.onEligibleProgress(tracks[1], settings.value);
       await tester.pump(const Duration(seconds: 10));
+      expect(scope!.cancelled, isFalse);
+      final cancel = PcmCancellation();
+      final claimed = expectLater(
+        preload.take(tracks[1], settings.value, cancel),
+        throwsA(isA<PcmCancelled>()),
+      );
+      await tester.pump();
+      cancel.cancel();
+      await claimed;
       expect(scope!.cancelled, isTrue);
       final late = source.create(OnlineQuality.standard);
       gate.complete(late);

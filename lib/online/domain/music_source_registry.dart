@@ -306,7 +306,8 @@ class MusicSourceRegistry {
     }
   }
 
-  /// Prepare at most a short prefix of the foreground order.
+  /// Prepare the foreground order until one candidate yields a checked input.
+  /// Eligible candidate failures advance to later enabled sources.
   Future<ControlledOnlineStream?> preload(
     QqTrack track,
     OnlineQuality quality, {
@@ -322,21 +323,14 @@ class MusicSourceRegistry {
     if ((track.durationMs ?? 0) <= 0) {
       return null;
     }
-    final needsTxDetail = _needsQualityDetail(track, quality);
     final failedScripts = LxScriptFailures();
-    // Keep filtering lazy so a failed script's later platforms do not use
-    // one of the remaining speculative attempts.
-    final selected =
-        _preloadCandidates(
-              preferredSourceId,
-              fallbackOrder,
-              scriptOrder,
-              quality,
-            )
-            .takeWhile((entry) => entry.$2 != LxPlatform.tx || !needsTxDetail)
-            .where((entry) => failedScripts.allows(entry.$1))
-            .take(LxPreloadBudget.maxCandidates)
-            .iterator;
+    // Keep filtering lazy so a failed script is skipped on later platforms.
+    final selected = _preloadCandidates(
+      preferredSourceId,
+      fallbackOrder,
+      scriptOrder,
+      quality,
+    ).where((entry) => failedScripts.allows(entry.$1)).iterator;
     if (!selected.moveNext()) return null;
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
@@ -352,7 +346,7 @@ class MusicSourceRegistry {
       cancellation.check();
       if (revision != _changes.value ||
           !_registered(source) ||
-          !budget.canProbe) {
+          !budget.beginCandidate()) {
         break;
       }
       if (failure != null) {

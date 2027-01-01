@@ -45,6 +45,11 @@ typedef LxAudioTarget = ({
   void Function(Uri)? onRedirect,
 });
 
+/// Cancel a script URL request after twelve seconds, then await worker cleanup
+/// before admitting another candidate. The worker and source-order deadlines
+/// remain wider.
+const lxSourceRequestTimeout = Duration(seconds: 12);
+
 /// Resolves candidates for one enabled script revision.
 final class LxAddressResolver {
   const LxAddressResolver({
@@ -112,18 +117,14 @@ final class LxAddressResolver {
     final deadline = Timer(lxWorkerTimeout, scope.cancel);
     try {
       scope.check();
-      final prepared = preloadBudget != null
-          ? track
-          : await _prepareTrack(
-              track,
-              onlyPlatform != null && onlyPlatform != LxPlatform.tx
-                  ? null
-                  : tiers
-                        .where((q) => source.supports(LxPlatform.tx, q))
-                        .firstOrNull,
-              scope,
-              trace,
-            );
+      final prepared = await _prepareTrack(
+        track,
+        onlyPlatform != null && onlyPlatform != LxPlatform.tx
+            ? null
+            : tiers.where((q) => source.supports(LxPlatform.tx, q)).firstOrNull,
+        scope,
+        trace,
+      );
       scope.check();
       if ((requireDuration || onlyPlatform != null) &&
           (prepared.durationMs ?? 0) <= 0) {
@@ -131,7 +132,8 @@ final class LxAddressResolver {
       }
       final script = await store.read(source);
       scope.check();
-      final cache = playback && preloadBudget == null ? store.urls : null;
+      final cache = playback ? store.urls : null;
+      final canRefresh = playback && preloadBudget == null;
       final durationScope = (
         prepared.identity,
         prepared.songId,
@@ -279,7 +281,14 @@ final class LxAddressResolver {
               return result;
             } on OnlineException catch (error) {
               scope.check();
+              // A speculative budget limit cannot prove that a verified URL
+              // is bad, so it must never evict or cool the foreground cache.
+              final inconclusivePreload =
+                  preloadBudget != null &&
+                  (error is LxPreloadLimit ||
+                      (error is LxAudioCheckFailure && !error.provesBadMedia));
               if (cache != null &&
+                  !inconclusivePreload &&
                   !alreadyCooled &&
                   !cache.superseded(key, uri)) {
                 // A relay may choose a different destination on its next GET.
@@ -307,7 +316,8 @@ final class LxAddressResolver {
               }
               // One refresh across the foreground order, within the original
               // deadline. Fresh URLs, downloads and preloads never retry.
-              if (cached != null &&
+              if (canRefresh &&
+                  cached != null &&
                   cache != null &&
                   !cache.superseded(key, uri) &&
                   error is LxExpiredMediaAddress &&
@@ -396,6 +406,13 @@ final class LxAddressResolver {
     LxPreloadBudget? preloadBudget,
     required LxBackendSelection backends,
   }) async {
+    final requestScope = PcmCancellation();
+    final unlink = work.listen(requestScope.cancel);
+    var timedOut = false;
+    final deadline = Timer(lxSourceRequestTimeout, () {
+      timedOut = true;
+      requestScope.cancel();
+    });
     final broker = _LxRequestBroker(fetch, trace, preloadBudget, backends);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
@@ -403,17 +420,36 @@ final class LxAddressResolver {
     });
     final Map<String, Object?> result;
     try {
-      result = await run(
-        script.bytes,
-        info: script.info,
-        event: {
-          'source': platform.name,
-          'action': 'musicUrl',
-          'info': {'type': quality.lxValue, 'musicInfo': music},
-        },
-        onRequest: broker.request,
-        cancellation: work,
-      );
+      try {
+        // The runner finishes only after native cleanup. Cancellation starts
+        // at the deadline, but the next script must wait for that cleanup.
+        result = await run(
+          script.bytes,
+          info: script.info,
+          event: {
+            'source': platform.name,
+            'action': 'musicUrl',
+            'info': {'type': quality.lxValue, 'musicInfo': music},
+          },
+          onRequest: broker.request,
+          cancellation: requestScope,
+        );
+        if (timedOut) {
+          work.check();
+          throw const LxRequestException(LxRequestFailure.scriptTimeout);
+        }
+        work.check();
+      } on PcmCancelled {
+        work.check();
+        if (!timedOut) rethrow;
+        throw const LxRequestException(LxRequestFailure.scriptTimeout);
+      } on OnlineException catch (error) {
+        work.check();
+        if (timedOut) {
+          throw const LxRequestException(LxRequestFailure.scriptTimeout);
+        }
+        throw broker.terminal ?? error;
+      }
     } on OnlineException catch (error) {
       work.check();
       final failure = broker.terminal ?? error;
@@ -424,7 +460,10 @@ final class LxAddressResolver {
       });
       throw failure;
     } finally {
+      deadline.cancel();
+      unlink();
       broker.close();
+      requestScope.cancel();
     }
     work.check();
     final uri = checkedLxUrl(result['url'], allowPublicIp: true);
@@ -679,7 +718,10 @@ final class _LxRequestBroker {
       });
       return refused;
     }
-    if (preloadBudget?.reserveScriptRequest() == false) return refused;
+    if (preloadBudget?.reserveScriptRequest() == false) {
+      terminal ??= const LxPreloadLimit();
+      return refused;
+    }
     var currentHop = uri;
     final plainHops = <Uri>{if (uri.scheme == 'http') uri};
     final watch = trace?.active == true ? (Stopwatch()..start()) : null;

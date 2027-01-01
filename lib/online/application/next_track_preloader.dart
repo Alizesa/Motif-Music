@@ -17,19 +17,20 @@ typedef PrepareNextTrack = Future<ControlledOnlineStream?> Function(
 );
 
 /// One checked next-track lease. Only matching playback progress can keep an
-/// unused lease alive; a foreground handoff has its own bounded grace period.
+/// unused lease alive; a foreground handoff adopts the in-flight task instead
+/// of starting a second resolution.
 final class NextTrackPreloader {
   NextTrackPreloader({required this.prepare, this.diagnostics, this.diskCache});
 
   final PrepareNextTrack prepare;
   final DiagnosticRecorder? diagnostics;
   final PreloadDiskCache? diskCache;
-  static const _workTimeout = Duration(seconds: 10);
+  // Match the foreground selection budget across metadata and all sources.
+  static const _workTimeout = Duration(seconds: 60);
   static const _idleTimeout = Duration(seconds: 20);
-  static const _handoffGrace = Duration(milliseconds: 500);
   QqTrack? _attempted;
   _PreloadTask? _slot;
-  bool get hasUnclaimedTask => _slot != null;
+  bool get hasUnclaimedTask => _slot != null && !_slot!.claimed;
 
   void onEligibleProgress(
     QqTrack track,
@@ -38,6 +39,7 @@ final class NextTrackPreloader {
     if (identical(_attempted, track)) {
       final task = _slot;
       if (task != null &&
+          !task.claimed &&
           task.ready != null &&
           identical(task.preferences, preferences)) {
         if (task.idle.elapsed >= _idleTimeout) {
@@ -52,10 +54,16 @@ final class NextTrackPreloader {
     _attempted = track;
     final trace = diagnostics?.begin(DiagnosticOperation.preload);
     final task = _slot = _PreloadTask(track, preferences, trace);
-    trace?.record(DiagnosticEvent.preloadStarted);
+    trace?.record(DiagnosticEvent.preloadStarted, {
+      DiagnosticField.timeoutMs: _workTimeout.inMilliseconds,
+    });
     task.timer = Timer(
       _workTimeout,
-      () => _discard(task, DiagnosticResult.failed),
+      () => _discard(
+        task,
+        DiagnosticResult.failed,
+        error: TimeoutException('Preload preparation', _workTimeout),
+      ),
     );
     unawaited(_run(task));
   }
@@ -77,11 +85,14 @@ final class NextTrackPreloader {
       }
       final ready =
           diskCache?.wrap(result, task.preferences.preloadCacheBytes) ?? result;
+      task.timer?.cancel();
       task.ready = ready;
-      _renewReadyLease(task);
-      task.unwatch = ready.owner.listen(
-        () => _discard(task, DiagnosticResult.cancelled),
-      );
+      if (!task.claimed) {
+        _renewReadyLease(task);
+        task.unwatch = ready.owner.listen(
+          () => _discard(task, DiagnosticResult.cancelled),
+        );
+      }
       task.trace?.record(DiagnosticEvent.preloadReady);
       task.finish();
     } catch (error) {
@@ -118,19 +129,19 @@ final class NextTrackPreloader {
     final task = _slot;
     if (task == null) return null;
     if (!identical(track, task.track) ||
-        !identical(preferences, task.preferences)) {
-      _discard(task, DiagnosticResult.skipped);
+        !identical(preferences, task.preferences) ||
+        task.claimed) {
+      if (!task.claimed) _discard(task, DiagnosticResult.skipped);
       return null;
     }
     if (task.ready == null) {
+      task.claimed = true;
       final unlink = cancellation.listen(
         () => _discard(task, DiagnosticResult.cancelled),
       );
-      task.trace?.record(DiagnosticEvent.preloadHandoffWaiting, {
-        DiagnosticField.timeoutMs: _handoffGrace.inMilliseconds,
-      });
+      task.trace?.record(DiagnosticEvent.preloadHandoffWaiting);
       try {
-        await task.settled.future.timeout(_handoffGrace, onTimeout: () {});
+        await task.settled.future;
         cancellation.check();
       } finally {
         unlink();
@@ -199,6 +210,7 @@ final class _PreloadTask {
   final work = PcmCancellation();
   final settled = Completer<void>();
   final idle = Stopwatch();
+  bool claimed = false;
   ControlledOnlineStream? ready;
   void Function()? unwatch;
   Timer? timer;

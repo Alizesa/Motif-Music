@@ -361,7 +361,7 @@ void main() {
     final stream = (await preload())!;
     expect(stream.sourceId, ids['B']);
     stream.input.close();
-    expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k']);
+    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
     expect(opens, ['A', 'A', 'B']);
   });
 
@@ -473,7 +473,7 @@ void main() {
     cold.input.close();
     cold.owner.cancel();
     const expected = ['tx/A/128k', 'tx/B/128k', 'kw/A/flac'];
-    expect(attempts, [...expected, ...expected]);
+    expect(attempts, expected);
     expect(detailCalls, 0);
   });
 
@@ -518,7 +518,7 @@ void main() {
     expect(cold.requestedQuality, OnlineQuality.hiRes);
     cold.input.close();
     cold.owner.cancel();
-    expect(attempts, ['tx/A/320k', 'tx/A/320k']);
+    expect(attempts, ['tx/A/320k']);
     final direct = await registry.resolve(
       t,
       OnlineQuality.high,
@@ -529,7 +529,7 @@ void main() {
     expect(direct.effectiveQuality, OnlineQuality.high);
     direct.input.close();
     direct.owner.cancel();
-    expect(attempts, hasLength(2));
+    expect(attempts, hasLength(1));
     addresses['tx/A'] = 'C';
     final standard = await registry.resolve(
       t,
@@ -541,7 +541,7 @@ void main() {
     expect(standard.effectiveQuality, OnlineQuality.standard);
     standard.input.close();
     standard.owner.cancel();
-    expect(attempts, ['tx/A/320k', 'tx/A/320k', 'tx/A/128k']);
+    expect(attempts, ['tx/A/320k', 'tx/A/128k']);
     expect(opens, ['A', 'A', 'A', 'C']);
     expect(qq.calls, isEmpty);
     await expectLater(
@@ -554,8 +554,37 @@ void main() {
         ),
       ),
     );
-    expect(attempts, hasLength(3));
+    expect(attempts, hasLength(2));
   });
+
+  test(
+    'sparse TX preload obtains public quality metadata before choosing a tier',
+    () async {
+      media['A'] = mp3Fixture(kbps: 320, timing: true);
+      final stream = (await registry.preload(
+        QqTrack(
+          mid: 'originalQQ',
+          songId: 456,
+          songType: 7,
+          title: '曲目',
+          artists: const ['甲', '乙'],
+          album: '专辑',
+          durationMs: 12000,
+        ),
+        OnlineQuality.high,
+        preferredSourceId: ids['A']!,
+        fallbackOrder: [ids['B']!],
+        scriptOrder: const [],
+        cancellation: owner,
+        mayUseOnline: () async => true,
+      ))!;
+      expect(stream.effectiveQuality, OnlineQuality.high);
+      expect(detailCalls, 1);
+      expect(attempts, ['tx/A/320k']);
+      stream.input.close();
+      stream.owner.cancel();
+    },
+  );
 
   test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
     scriptRequests = 6;
@@ -563,7 +592,7 @@ void main() {
     final input = stream.input as ControlledEncodedInput;
     try {
       expect(attempts, ['tx/A/128k']);
-      expect(admittedRequests, 4);
+      expect(admittedRequests, 6);
       expect(detailCalls, 0);
       expect(opens, ['A']);
       expect(bodies.single.readers.single.offset, 74 + lxPreloadHeadBytes);
@@ -578,8 +607,8 @@ void main() {
     next.input.close();
     expect(
       admittedRequests,
-      10,
-      reason: 'the foreground script budget is unchanged',
+      6,
+      reason: 'foreground rechecks the warm URL without rerunning the script',
     );
     expect(opens, ['A', 'A']);
   });
@@ -617,6 +646,7 @@ void main() {
       ...tag,
       ...mp3Fixture(id3: false),
     ]);
+    (await play()).input.close(); // Seed the checked foreground URL.
     await expectLater(
       preload(),
       throwsA(
@@ -627,35 +657,84 @@ void main() {
         ),
       ),
     );
-    expect(opens, ['A']);
-    expect(bodies.single.readers.single.closed, isTrue);
+    expect(opens, ['A', 'A']);
+    expect(bodies.last.readers.single.closed, isTrue);
     final result = await play();
     expect(result.sourceId, ids['A']);
     result.input.close();
-    expect(opens, ['A', 'A']);
+    expect(opens, ['A', 'A', 'A']);
+    expect(attempts, ['tx/A/128k']);
   });
-  test('preload skips the same failed scripts as foreground playback', () async {
-    brokenScripts.add('A');
-    unavailable.add('tx/B');
-    for (final warm in [true, false]) {
-      attempts.clear();
-      final stream = warm ? (await preload())! : await play();
+  test(
+    'preload skips the same failed scripts as foreground playback',
+    () async {
+      brokenScripts.add('A');
+      unavailable.add('tx/B');
+      for (final warm in [true, false]) {
+        attempts.clear();
+        final stream = warm ? (await preload())! : await play();
+        expect(stream.sourceId, ids['B']);
+        expect(
+          attempts,
+          warm ? ['tx/A/128k', 'tx/B/128k', 'kw/B/128k'] : isEmpty,
+        );
+        stream.input.close();
+      }
+    },
+  );
+
+  test(
+    'each selected source gets its own warm script request budget',
+    () async {
+      requestsForSource = {
+        'A': LxPreloadBudget.maxScriptRequests,
+        'B': LxPreloadBudget.maxScriptRequests,
+      };
+      unavailable.add('tx/A');
+      final stream = (await preload())!;
       expect(stream.sourceId, ids['B']);
-      expect(attempts, ['tx/A/128k', 'tx/B/128k', 'kw/B/128k']);
+      expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+      expect(admittedRequests, LxPreloadBudget.maxScriptRequests * 2);
+      expect(opens, ['B']);
       stream.input.close();
-    }
+    },
+  );
+
+  test('exhausting the speculative script budget leaves foreground resolution eligible', () async {
+    scriptRequests = LxPreloadBudget.maxScriptRequests + 1;
+    await expectLater(preload(), throwsA(isA<LxPreloadLimit>()));
+    expect(admittedRequests, LxPreloadBudget.maxScriptRequests);
+    expect(attempts, ['tx/A/128k']);
+    expect(opens, isEmpty);
+    final stream = await play();
+    expect(stream.sourceId, ids['A']);
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(
+      admittedRequests,
+      LxPreloadBudget.maxScriptRequests + scriptRequests,
+    );
+    stream.input.close();
+    stream.owner.cancel();
   });
 
-  test('the warm script budget is shared by primary and backup', () async {
-    requestsForSource = {'A': 3, 'B': 3};
-    unavailable.add('tx/A');
-    final stream = (await preload())!;
-    expect(stream.sourceId, ids['B']);
-    expect(attempts, ['tx/A/128k', 'tx/B/128k']);
-    expect(admittedRequests, LxPreloadBudget.maxScriptRequests);
-    expect(opens, ['B']);
-    stream.input.close();
-  });
+  test(
+    'preload can reach a checked candidate beyond the old three-attempt prefix',
+    () async {
+      unavailable.addAll(['tx/A', 'tx/B', 'tx/C', 'kw/A']);
+      final stream = (await preload(backups: [ids['B']!, ids['C']!]))!;
+      expect(stream.sourceId, ids['B']);
+      expect(attempts, [
+        'tx/A/128k',
+        'tx/B/128k',
+        'tx/C/128k',
+        'kw/A/128k',
+        'kw/B/128k',
+      ]);
+      expect(opens, ['B']);
+      stream.input.close();
+      stream.owner.cancel();
+    },
+  );
 
   test(
     'discarded candidates count toward the same media byte budget',
@@ -700,7 +779,9 @@ void main() {
         throwsA(isA<LxAudioCheckFailure>()),
       );
       expect(attempts, ['tx/A/128k', 'kw/A/128k']);
-      expect(opens, ['A', 'A']);
+      expect(opens, [
+        'A',
+      ]); // The shared URL's proven preview is not fetched again.
       expect(catalog.queries, [LxPlatform.kw]);
       expect(qq.calls, isEmpty);
     },
