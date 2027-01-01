@@ -589,14 +589,17 @@ class QqMusicClient
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
       final initial = sessions?.snapshot;
-      if (initial?.credential != null && account!.monitorMembership) {
+      // Membership can cap a higher tier but cannot change a standard ticket.
+      // Keep session validation and the signed ticket exchange on both paths.
+      if (quality != OnlineQuality.standard &&
+          initial?.credential != null &&
+          account!.monitorMembership) {
         if (!speculative) {
           await work.until(account.refreshMembership());
           if (!sessions!.isCurrent(initial!)) {
             throw const OnlineException(OnlineErrorKind.sessionChanged);
           }
-        } else if (account.membership == null &&
-            quality != OnlineQuality.standard) {
+        } else if (account.membership == null) {
           throw const LxPreloadLimit();
         }
       }

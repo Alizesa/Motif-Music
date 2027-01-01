@@ -56,6 +56,63 @@ void main() {
     expect(parse({'HugeVip': 1})?.vip, true);
     expect(parseQqMembership({}, now), isNull);
   });
+  test('standard QQ playback only needs the signed ticket, including a cold membership cache', () async {
+    final clock = TestClock();
+    final sessions = await signedSession(MemoryQqVault());
+    final signed = FakeQqAccountTransport();
+    final tickets = <String>[];
+    signed.reply = (request) async {
+      expect(request.cookie, contains('fixture-key'));
+      expect(request.jsonBody!, isNot(contains('membership')));
+      final param = (request.jsonBody!['req_1'] as Map)['param'] as Map;
+      final file = (param['filename'] as List).first as String;
+      tickets.add(file);
+      return accountModuleResponse(request, {
+        'midurlinfo': [
+          {'result': 0, 'purl': file},
+        ],
+        'sip': ['https://audio.fixture.invalid/'],
+      });
+    };
+    final api = QqAccountApi(
+      sessions: sessions,
+      transport: signed,
+      coordinator: clock.coordinator(),
+      monitorMembership: true,
+      now: clock.now,
+    );
+    final public = FakeQqTransport();
+    final client = QqMusicClient(
+      accountApi: api,
+      transport: public,
+      mediaOpen: (_, _, s) =>
+          EncodedFixtureTransport(mp3Fixture(timing: true)).open(0, null, s),
+    );
+    addTearDown(() async {
+      client.close();
+      api.close();
+      await sessions.close();
+    });
+    final track = _song({std: 100});
+    final cold = await client.resolve(track, std) as ControlledOnlineStream;
+    expect(cold.effectiveQuality, std);
+    cold.input.close();
+    cold.owner.cancel();
+    final warm = await client.preload(
+      track,
+      std,
+      PcmCancellation(),
+      budget: LxPreloadBudget(),
+    );
+    expect(warm.effectiveQuality, std);
+    warm.input.close();
+    warm.owner.cancel();
+    expect(api.membership, isNull);
+    expect(tickets, ['M500media1.mp3']);
+    expect(signed.requests, hasLength(1));
+    expect(public.requests, isEmpty);
+  });
+
   for (final vip in [false, true, null]) {
     test(
       'QQ caps only confirmed non-members, both warm and cold: $vip',
