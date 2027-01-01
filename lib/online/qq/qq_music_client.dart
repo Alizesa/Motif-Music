@@ -687,6 +687,21 @@ class QqMusicClient
           if (e.issue == QqTicketIssue.invalidRow) rethrow;
           failure ??= e;
           continue;
+        } on QqRpcException catch (e) {
+          check();
+          if (e.kind != OnlineErrorKind.operationRejected ||
+              e.apiCode != 104003) {
+            rethrow;
+          }
+          // A ticket entitlement miss leaves the selected backups eligible.
+          // Keep the response codes for diagnostics and QQ-only playback.
+          throw QqRpcException(
+            OnlineErrorKind.unavailable,
+            httpStatus: e.httpStatus,
+            level: e.level,
+            apiCode: e.apiCode,
+            retryAt: e.retryAt,
+          );
         }
         check();
         timeout ??= Timer(const Duration(seconds: 15), work.cancel);
