@@ -589,8 +589,9 @@ void main() {
   test('an encoded body limit or timeout only fails that callback', () async {
     final started = Completer<void>(), release = Completer<void>();
     wire = (u, _, _, _, w) async {
-      if (u.host == old)
+      if (u.host == old) {
         throw const LxRequestException(LxRequestFailure.timeout);
+      }
       started.complete();
       await release.future;
       w.check();

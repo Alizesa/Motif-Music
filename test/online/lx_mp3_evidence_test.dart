@@ -476,11 +476,12 @@ void main() {
           ]);
           expect(wire.readers.every((r) => r.closed), isTrue);
           expect(info.probeBytes, wire.readers.first.offset + 8320 + 8192);
-          if (budget != null)
+          if (budget != null) {
             expect(
               LxPreloadBudget.maxMediaBytes - budget.mediaBytesLeft,
               info.probeBytes,
             );
+          }
         }
         // A terminal frame must still end exactly at the audio boundary.
         data[audio.length - 1045] = 0;

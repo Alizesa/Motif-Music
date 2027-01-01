@@ -73,8 +73,9 @@ void main() {
       );
       expect(wire.readers.single.offset, 42);
       expect(wire.readers.single.closed, isTrue);
-      if (budget != null)
+      if (budget != null) {
         expect(budget.mediaBytesLeft, LxPreloadBudget.maxMediaBytes - 42);
+      }
     }
     // A matching STREAMINFO does not skip frame validation or probe limits.
     await expectLater(

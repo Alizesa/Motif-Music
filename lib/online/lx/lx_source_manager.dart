@@ -50,7 +50,7 @@ final class LxSourceManager extends ChangeNotifier {
   LxSourceManager({
     required this.store,
     required this.registry,
-    LxRun? run,
+    this._run,
     LxFetch? fetch,
     LxSourceFetch? sourceFetch,
     this.automaticUpdates = true,
@@ -60,7 +60,6 @@ final class LxSourceManager extends ChangeNotifier {
     this._publicDetail,
     LxPlatformCatalog? catalog,
   }) : _catalog = catalog ?? LxPlatformCatalog(),
-       _run = run,
        _releases = LxGitHubReleaseClient(
          sourceFetch ?? const LxSourceHttpClient().fetch,
        ),
