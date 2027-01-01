@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_http_connection.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
 
@@ -23,6 +26,72 @@ void main() {
     sockets = [];
   });
   tearDown(() => expect(ports, everyElement(8443)));
+
+  LxSocketBody reply(String text, [int chunk = 1024]) {
+    final body = LxSocketBody(
+      _Bytes(text, chunk),
+      PcmCancellation(),
+      () {},
+      lxWireTimeout,
+    );
+    addTearDown(body.close);
+    return body;
+  }
+
+  const hints = 'HTTP/1.1 103 Early Hints\r\nLink: <other>\r\n\r\n';
+  const ok = 'HTTP/1.1 200 OK\r\nX_Trace: b\r\nContent-Length: 2\r\n\r\nok';
+  for (final use in [LxWireUse.scriptApi, LxWireUse.scriptMedia]) {
+    test(
+      'script replies keep final headers and body after interim blocks for $use',
+      () async {
+        for (final chunk in [1, 17, 1024]) {
+          final body = reply('HTTP/1.1 100 Continue\r\n\r\n$hints$ok', chunk);
+          final finalBlock = await body.readHeaders(use);
+          expect(finalBlock.status, 200);
+          expect(finalBlock.reason, 'OK');
+          expect(finalBlock.headers, {
+            'content-length': ['2'],
+            'x_trace': ['b'],
+          });
+          final payload = <int>[];
+          while (payload.length < 2) {
+            payload.addAll(await body.read(2 - payload.length));
+          }
+          expect(ascii.decode(payload), 'ok');
+        }
+        final http10 = reply('HTTP/1.0 403 Forbidden\r\n\r\n');
+        expect((await http10.readHeaders(use)).status, 403);
+      },
+    );
+  }
+
+  test('interim headers cannot exceed shared limits, mask framing or switch protocols', () async {
+    for (final invalid in [
+      'HTTP/1.1 101 Switching Protocols\r\n\r\n$ok',
+      'HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n$ok',
+      'HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n',
+      'HTTP/1.1 200 OK\r\nBad Field: value\r\n\r\n',
+      'HTTP/1.1 200 OK\r\nBad: value\n\r\n\r\n',
+      '${hints * 5}$ok',
+      'HTTP/1.1 103 Hints\r\n${'X: y\r\n' * 63}\r\n$ok',
+      'HTTP/1.1 103 Hints\r\n${'X: ${"a" * 2040}\r\n' * 8}\r\n$ok',
+    ]) {
+      await expectLater(
+        reply(invalid).readHeaders(LxWireUse.scriptApi),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+    for (final use in [LxWireUse.scriptDownload, LxWireUse.managedHttps]) {
+      await expectLater(
+        reply(ok).readHeaders(use),
+        throwsA(isA<FixtureMediaException>()),
+      );
+      await expectLater(
+        reply('HTTP/1.0 200 OK\r\n\r\n').readHeaders(use),
+        throwsA(isA<FixtureMediaException>()),
+      );
+    }
+  });
 
   Future<RawSocket> connect(
     List<InternetAddress> ips, [
@@ -164,6 +233,21 @@ void main() {
       sockets.single.complete(socket);
       expect(await result, same(socket));
     });
+  }
+}
+
+class _Bytes extends _Peer {
+  _Bytes(String text, this.chunk)
+    : remaining = ascii.encode(text),
+      super(InternetAddress('8.8.8.8'));
+  Uint8List remaining;
+  final int chunk;
+  @override
+  Uint8List read([int? len]) {
+    final size = (len ?? chunk).clamp(1, chunk).clamp(0, remaining.length);
+    final data = Uint8List.sublistView(remaining, 0, size);
+    remaining = Uint8List.sublistView(remaining, size);
+    return data;
   }
 }
 

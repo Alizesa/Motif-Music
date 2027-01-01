@@ -158,7 +158,7 @@ Future<LxWireResponse> openLxWeb(
       request.write('\r\n');
       await body.send(ascii.encode(request.toString()));
       if (payload != null) await body.send(payload);
-      final metadata = await body._readHeaders(16 * 1024, urlLimit);
+      final metadata = await body.readHeaders(use);
       stopping.check();
       return (
         status: metadata.status,
@@ -387,7 +387,7 @@ bool _sameAddress(InternetAddress a, InternetAddress b) {
   return true;
 }
 
-typedef _Headers = ({
+typedef LxResponseHeaders = ({
   int status,
   String reason,
   Map<String, List<String>> headers,
@@ -427,7 +427,12 @@ final class LxSocketBody implements LxWireBody {
     _socket.readEventsEnabled = true;
   }
 
-  Future<_Headers> _readHeaders(int capacity, int locationLimit) async {
+  Future<LxResponseHeaders> readHeaders(LxWireUse use) async {
+    final script = use == LxWireUse.scriptApi || use == LxWireUse.scriptMedia;
+    final locationLimit = use == LxWireUse.scriptApi
+        ? lxApiRedirectUrlLimit
+        : lxScriptUrlLimit;
+    var remaining = 16 * 1024, interim = 0, fields = 64;
     final bytes = <int>[];
     for (;;) {
       final part = await _receive(1024);
@@ -435,7 +440,7 @@ final class LxSocketBody implements LxWireBody {
         throw const FixtureMediaException(FixtureMediaFailure.transport);
       }
       for (var i = 0; i < part.length; i++) {
-        if (bytes.length == capacity) {
+        if (remaining-- <= 0) {
           throw const FixtureMediaException(FixtureMediaFailure.transport);
         }
         bytes.add(part[i]);
@@ -445,8 +450,31 @@ final class LxSocketBody implements LxWireBody {
             bytes[end - 3] == 10 &&
             bytes[end - 2] == 13 &&
             bytes[end - 1] == 10) {
+          final block = _parseHeaders(
+            bytes.sublist(0, end - 4),
+            locationLimit,
+            script,
+          );
+          for (final field in block.headers.values) {
+            fields -= field.length;
+          }
+          if (fields < 0) {
+            throw const FixtureMediaException(FixtureMediaFailure.transport);
+          }
+          if (script && block.status < 200) {
+            // Some CDNs send Early Hints in the same read as the response.
+            // Share the byte, field and time limits across all blocks.
+            if (++interim > 4 ||
+                !const {100, 102, 103}.contains(block.status) ||
+                block.headers.containsKey('content-length') ||
+                block.headers.containsKey('transfer-encoding')) {
+              throw const FixtureMediaException(FixtureMediaFailure.transport);
+            }
+            bytes.clear();
+            continue;
+          }
           _remaining = Uint8List.sublistView(part, i + 1);
-          return _parseHeaders(bytes.sublist(0, end - 4), locationLimit);
+          return block;
         }
       }
     }
@@ -531,7 +559,15 @@ final class LxSocketBody implements LxWireBody {
   }
 }
 
-_Headers _parseHeaders(List<int> bytes, int locationLimit) {
+final _statusLine = RegExp(r'^HTTP/1\.([01]) ([1-5]\d\d)(?: ([\x20-\x7e]*))?$');
+final _fieldName = RegExp(r"^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$");
+final _managedFieldName = RegExp(r'^[a-zA-Z0-9-]+$');
+
+LxResponseHeaders _parseHeaders(
+  List<int> bytes,
+  int locationLimit,
+  bool script,
+) {
   if (bytes.any(
     (byte) =>
         byte > 126 || (byte < 32 && byte != 13 && byte != 10 && byte != 9),
@@ -539,29 +575,31 @@ _Headers _parseHeaders(List<int> bytes, int locationLimit) {
     throw const FixtureMediaException(FixtureMediaFailure.transport);
   }
   final lines = ascii.decode(bytes).split('\r\n');
-  final status = RegExp(r'^HTTP/1\.1 ([1-5]\d\d)(?: ([\x20-\x7e]*))?$')
-      .firstMatch(lines.first);
-  if (status == null || lines.length > 65) {
+  final status = _statusLine.firstMatch(lines.first);
+  if (status == null || (!script && status[1] != '1') || lines.length > 65) {
     throw const FixtureMediaException(FixtureMediaFailure.transport);
   }
   final headers = <String, List<String>>{};
   for (final line in lines.skip(1)) {
     final colon = line.indexOf(':');
     if (colon < 1 ||
-        !RegExp(r'^[a-zA-Z0-9-]+$').hasMatch(line.substring(0, colon))) {
+        !(script ? _fieldName : _managedFieldName).hasMatch(
+          line.substring(0, colon),
+        )) {
       throw const FixtureMediaException(FixtureMediaFailure.transport);
     }
     final value = line.substring(colon + 1).trim();
     final name = line.substring(0, colon).toLowerCase();
     if (value.length > (name == 'location' ? locationLimit : 2048) ||
-        RegExp(r'[\r\n]').hasMatch(value)) {
+        (status[1] == '0' && name == 'transfer-encoding') ||
+        RegExp(r'[\r\n]').hasMatch(line)) {
       throw const FixtureMediaException(FixtureMediaFailure.transport);
     }
     (headers[name] ??= []).add(value);
   }
   return (
-    status: int.parse(status[1]!),
-    reason: status[2] ?? '',
+    status: int.parse(status[2]!),
+    reason: status[3] ?? '',
     headers: headers,
   );
 }

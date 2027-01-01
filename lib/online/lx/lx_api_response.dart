@@ -44,7 +44,9 @@ Future<Map<String, Object?>> decodeLxApiReply(
   if (compressed) bytes = _gunzip(bytes, entityLimit, reply.status);
   Object? body;
   if (!binary) {
-    final text = utf8.decode(bytes, allowMalformed: true);
+    final text = desktopBytes
+        ? utf8.decode(bytes, allowMalformed: true)
+        : _mobileText(bytes, reply.headers['content-type']?.singleOrNull);
     try {
       body = jsonDecode(text);
     } on FormatException {
@@ -71,6 +73,45 @@ Future<Map<String, Object?>> decodeLxApiReply(
     if (binary) '_binary': true,
     if (desktopBytes) '_desktop': true,
   };
+}
+
+final _charset = RegExp(
+  r'''(?:^|;)\s*charset\s*=\s*["']?([a-z0-9_-]+)''',
+  caseSensitive: false,
+);
+
+// LX mobile calls FileReader.readAsText before trying JSON. A byte order
+// mark takes precedence. Unknown encodings retain the UTF-8 fallback.
+String _mobileText(Uint8List bytes, String? type) {
+  final name = _charset.firstMatch(type ?? '')?[1]?.toLowerCase();
+  final bom = bytes.length < 2
+      ? null
+      : ByteData.sublistView(bytes).getUint16(0);
+  if (bom == 0xefbb && bytes.length >= 3 && bytes[2] == 0xbf) {
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+  final order = switch (bom) {
+    0xfffe => Endian.little,
+    0xfeff => Endian.big,
+    _ => switch (name) {
+      'utf-16le' || 'utf16le' || 'utf-16' || 'utf16' => Endian.little,
+      'utf-16be' || 'utf16be' => Endian.big,
+      _ => null,
+    },
+  };
+  if (order == null) {
+    if (const {'iso-8859-1', 'iso8859-1', 'latin1', 'latin-1'}.contains(name)) {
+      return latin1.decode(bytes);
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+  final data = ByteData.sublistView(bytes);
+  var start = bom == 0xfffe || bom == 0xfeff ? 2 : 0;
+  final units = Uint16List((bytes.length - start + 1) ~/ 2);
+  for (var i = 0; i < units.length; i++, start += 2) {
+    units[i] = start + 1 < bytes.length ? data.getUint16(start, order) : 0xfffd;
+  }
+  return String.fromCharCodes(units);
 }
 
 /// Do not use gzip.decode(): that allocates all output, and the Dart zlib

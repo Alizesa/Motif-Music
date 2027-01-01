@@ -31,6 +31,46 @@ Matcher _issue(LxApiReplyIssue issue, {int status = 200}) => throwsA(
 );
 
 void main() {
+  test('mobile text respects charset and BOM without mutating binary or desktop bytes', () async {
+    const json = '{"value":"音符🎵"}';
+    final le = [
+      for (final u in json.codeUnits) ...[u & 255, u >> 8],
+    ];
+    final be = [
+      for (final u in json.codeUnits) ...[u >> 8, u & 255],
+    ];
+    for (final (type, plain, expected) in <(String, List<int>, Object)>[
+      ('text/plain; charset=ISO-8859-1', latin1.encode('café'), 'café'),
+      ('application/json; Charset = "UTF-16LE"', le, jsonDecode(json)),
+      ("application/json;charset='utf-16be'", be, jsonDecode(json)),
+      ('application/json; charset=latin1', [255, 254, ...le], jsonDecode(json)),
+      (
+        'application/json; charset=utf-16le',
+        [254, 255, ...be],
+        jsonDecode(json),
+      ),
+      ('text/plain; charset=latin1', [239, 187, 191, ...utf8.encode('歌')], '歌'),
+      ('text/plain; charset=unknown', utf8.encode('歌'), '歌'),
+      ('text/plain; charset=utf-16le', [65, 0, 9], 'A�'),
+    ]) {
+      final headers = {
+        'content-type': [type],
+        'content-encoding': ['gzip'],
+      };
+      final wire = gzip.encode(plain);
+      final mobile = await _read(_Body(wire), headers);
+      expect(mobile['body'], expected);
+      for (final opts in [
+        {'binary': true},
+        {'_responseBytes': true},
+      ]) {
+        final reply = await _read(_Body(wire), headers, options: opts);
+        expect(base64Decode(reply['_rawBase64'] as String), plain);
+        if (opts['binary'] == true) expect(reply['body'], isNull);
+      }
+    }
+  });
+
   test('only script traffic admits canonical globally routable IP literals on valid ports', () async {
     // No network I/O. The managed (non-script) path keeps its hostname policy.
     for (final authority in ['8.8.8.8', '[2606:4700:4700::1111]']) {
