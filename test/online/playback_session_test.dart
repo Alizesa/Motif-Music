@@ -14,6 +14,7 @@ import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/online/qq/qq_response_parser.dart';
 import 'package:motif/settings/online_playback_preferences.dart';
 import 'package:motif/settings/online_playback_settings_controller.dart';
 import 'package:motif/settings/playback_session_store.dart';
@@ -73,6 +74,23 @@ void main() {
   }
 
   Future<LocalAudioFile?> lookup(int id) async => playbackFile(id);
+
+  test('session round trips keep display and original titles and accept older queues', () {
+    final track = parseQqTrack({
+      'mid': 'song1',
+      'name': 'Original',
+      'title': '译名',
+      'subtitle': 'Live',
+    });
+    final json = PlaybackSession(tracks: [track]).toJson();
+    final restored = PlaybackSession.fromJson(json).tracks.single;
+    expect(restored.title, '译名 (Live)');
+    expect(restored.metadata.title, 'Original (Live)');
+    ((json['tracks'] as List).single as Map).remove('originalTitle');
+    final legacy = PlaybackSession.fromJson(json).tracks.single;
+    expect(legacy.title, track.title);
+    expect(legacy.metadata.title, track.title);
+  });
 
   test(
     'large fixed catalog round trip keeps metadata, never resolved addresses',

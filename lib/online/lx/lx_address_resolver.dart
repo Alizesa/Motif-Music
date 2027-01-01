@@ -572,7 +572,7 @@ final class LxAddressResolver {
         (!selection.hasDetailRequest(track) &&
             (track.durationMs ?? 0) > 0 &&
             track.artists.isNotEmpty &&
-            track.title.trim().isNotEmpty &&
+            track.matchingTitle.trim().isNotEmpty &&
             (quality == null ||
                 (track.mediaMid != null &&
                     (track.qualityCatalogKnown ||
@@ -608,6 +608,7 @@ final class LxAddressResolver {
       return QqTrack(
         mid: track.mid,
         title: track.title.trim().isEmpty ? extra.title : track.title,
+        originalTitle: track.originalTitle ?? extra.originalTitle,
         artists: track.artists.isEmpty ? extra.artists : track.artists,
         album: track.album.trim().isEmpty ? extra.album : track.album,
         songType: track.songType,

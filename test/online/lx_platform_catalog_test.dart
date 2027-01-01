@@ -7,6 +7,7 @@ import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
 import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/online/qq/qq_response_parser.dart';
 
 import '../support/lx_catalog_fixture.dart';
 
@@ -24,6 +25,44 @@ void main() {
     OnlineQuality q = OnlineQuality.lossless,
   ]) async =>
       (await catalog.match(p, catalogTrack(), q, PcmCancellation())).music;
+
+  for (final platform in [LxPlatform.kw, LxPlatform.kg]) {
+    for (final subtitle in ['', 'Live']) {
+      test(
+        'translated QQ titles match original ${platform.name} songs with subtitle=$subtitle',
+        () async {
+          final title = subtitle.isEmpty ? '曲目' : '曲目 (Live)';
+          wire.rows[platform] = [
+            if (platform == LxPlatform.kw) kwRow({'SONGNAME': title}),
+            if (platform == LxPlatform.kg)
+              kgRow({'Suffix': subtitle.isEmpty ? '' : '(Live)'}),
+          ];
+          final track = parseQqTrack({
+            'mid': 'song1',
+            'name': '曲目',
+            'title': '译名',
+            'subtitle': subtitle,
+            'singer': [
+              {'name': '甲'},
+              {'name': '乙'},
+            ],
+            'album': {'name': '专辑'},
+            'interval': 180,
+          });
+          final result = await catalog.match(
+            platform,
+            track,
+            OnlineQuality.lossless,
+            PcmCancellation(),
+          );
+          expect(result.reason, LxMatchReason.matched);
+          final key = platform == LxPlatform.kw ? 'all' : 'keyword';
+          expect(wire.requests.single.queryParameters[key], '$title 甲、乙');
+          expect(track.title, subtitle.isEmpty ? '译名' : '译名 (Live)');
+        },
+      );
+    }
+  }
 
   test('KW builds the anonymous first page and sends native RID, specs and sanitized LX fields', () async {
     wire.rows[LxPlatform.kw] = [

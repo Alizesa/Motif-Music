@@ -615,8 +615,18 @@ class QqMusicClient
         }
       }
 
+      // Sparse lower-tier hints cannot establish a ceiling. Check the exact
+      // recording before selecting a file; preloads keep their bounded budget.
+      final onlyLowerHints =
+          !track.qualityCatalogKnown &&
+          track.qualitySizes.entries.any((e) => e.value > 0) &&
+          !track.qualitySizes.entries.any(
+            (e) => e.value > 0 && e.key.index >= quality.index,
+          );
       if (!speculative &&
-          (track.mediaMid == null || (track.durationMs ?? 0) <= 0)) {
+          (track.mediaMid == null ||
+              (track.durationMs ?? 0) <= 0 ||
+              onlyLowerHints)) {
         final extra = await exactDetail();
         if (extra != null) track = track.withDetail(extra);
       }
@@ -625,8 +635,8 @@ class QqMusicClient
       }
       var ms = track.durationMs ?? 0;
       if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
-      // A missing media MID or duration may have just supplied a complete
-      // catalog. Pick an available file before checking account entitlements.
+      // Detail may have just supplied a complete catalog. Pick an available
+      // file before checking account entitlements.
       quality = track.qqPlaybackQuality(quality);
       if (quality != OnlineQuality.standard &&
           initial?.credential != null &&

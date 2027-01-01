@@ -46,6 +46,7 @@ final class NextTrackPreloader {
           a.qualityCatalogKnown == b.qualityCatalogKnown &&
           mapEquals(a.qualitySizes, b.qualitySizes) &&
           a.title == b.title &&
+          a.matchingTitle == b.matchingTitle &&
           a.album == b.album &&
           a.albumMid == b.albumMid &&
           listEquals(a.artists, b.artists);

@@ -468,6 +468,84 @@ void main() {
       expect((request['param'] as Map)['filename'].first, file);
     },
   );
+  for (final detail in [
+    'high',
+    'standard',
+    'absent',
+    'different',
+    'transport',
+  ]) {
+    test(
+      'a sparse 128k list row checks exact detail before its first ticket: $detail',
+      () async {
+        final sparse = parseQqTrack({
+          'mid': 'song1',
+          'id': 42,
+          'type': 7,
+          'name': 'Fixture',
+          'interval': 12,
+          'file': {'media_mid': 'media1', 'size_128mp3': 100},
+        });
+        expect(sparse.qualityCatalogKnown, isFalse);
+        public.reply = (r) async {
+          if (detail == 'transport') {
+            throw const OnlineException(OnlineErrorKind.transport);
+          }
+          return moduleResponse({
+            'track_info': {
+              'mid': 'song1',
+              'id': 42,
+              'type': 7,
+              'name': 'Fixture',
+              'interval': 12,
+              'file': {
+                'media_mid': detail == 'different' ? 'other' : 'media1',
+                if (detail != 'absent') 'size_128mp3': 100,
+                if (detail == 'high') 'size_320mp3': 300,
+              },
+            },
+          });
+        };
+        final expected = detail == 'standard' ? OnlineQuality.standard : high;
+        final expectedFile = detail == 'standard' ? 'M500media1.mp3' : file;
+        full = mp3Fixture(kbps: detail == 'standard' ? 128 : 320, timing: true);
+        signed.reply = (r) async {
+          expect(public.requests, hasLength(1));
+          final p = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+          expect((p['filename'] as List).first, expectedFile);
+          return accountModuleResponse(r, ticket(expectedFile));
+        };
+        final stream =
+            await client.resolve(sparse, high) as ControlledOnlineStream;
+        addTearDown(() {
+          stream.input.close();
+          stream.owner.cancel();
+        });
+        expect(stream.requestedQuality, high);
+        expect(stream.effectiveQuality, expected);
+        expect(public.requests, hasLength(1));
+        expect(signed.requests, hasLength(1));
+      },
+    );
+  }
+  test(
+    'preloading a partial catalog keeps the requested tier within its budget',
+    () async {
+      final sparse = parseQqTrack({
+        'mid': 'song1',
+        'id': 42,
+        'type': 7,
+        'name': 'Fixture',
+        'interval': 12,
+        'file': {'media_mid': 'media1', 'size_128mp3': 100},
+      });
+      await play(sparse, warm: true);
+      expect(public.requests, isEmpty);
+      final p =
+          (signed.requests.single.jsonBody!['req_1'] as Map)['param'] as Map;
+      expect((p['filename'] as List).first, file);
+    },
+  );
   test('one identity-checked detail can correct stale duration; a different recording cannot', () async {
     await play(song(ms: 30000));
     expect(signed.requests, hasLength(1));

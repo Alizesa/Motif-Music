@@ -157,6 +157,32 @@ void main() {
     expect(track.metadata.quality.hasKnownMetric, isFalse);
   });
 
+  test('display translations preserve decoded original names and version markers for matching', () {
+    for (final legacy in [true, false]) {
+      final track = parseQqTrack({
+        ...songJson(legacy: legacy),
+        if (legacy) 'songname': 'Song &amp; Remix',
+        if (!legacy) 'name': 'Song &amp; Remix',
+        'title': '译名',
+        'subtitle': 'Live',
+      });
+      expect(track.title, '译名 (Live)');
+      expect(track.metadata.title, 'Song & Remix (Live)');
+      final detail = parseQqTrack({
+        ...songJson(),
+        'title': '另一译名',
+        'subtitle': 'Live',
+      }, detail: true);
+      expect(track.withDetail(detail).metadata.title, 'Song & Remix (Live)');
+      final displayOnly = parseQqTrack({'mid': track.mid, 'title': '译名'});
+      expect(displayOnly.metadata.title, '译名');
+      expect(
+        displayOnly.withDetail(track).metadata.title,
+        'Song & Remix (Live)',
+      );
+    }
+  });
+
   test(
     'invalid siblings are dropped and duplicate mids do not create duplicates',
     () async {

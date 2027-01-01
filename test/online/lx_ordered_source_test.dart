@@ -1,4 +1,5 @@
 import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/online/qq/qq_response_parser.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -875,6 +876,37 @@ void main() {
       stream.owner.cancel();
     },
   );
+
+  for (final warm in [false, true]) {
+    test(
+      'QQ detail enrichment keeps the original name for KW fallback (warm=$warm)',
+      () async {
+        final track = parseQqTrack({
+          'mid': 'originalQQ',
+          'id': 456,
+          'type': 7,
+          'name': '曲目',
+          'title': '译名',
+          'singer': [
+            {'name': '甲'},
+            {'name': '乙'},
+          ],
+          'album': {'name': '专辑'},
+          'interval': 12,
+        });
+        unavailable.add('tx/A');
+        final stream = warm
+            ? (await preload(track: track, backups: const []))!
+            : await playOne(track: track) as ControlledOnlineStream;
+        stream.input.close();
+        stream.owner.cancel();
+        expect(detailCalls, 1);
+        expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+        expect(catalog.requests.single.queryParameters['all'], '曲目 甲、乙');
+        expect(track.title, '译名');
+      },
+    );
+  }
 
   test('managed preload reads a bounded verified MP3 head and consumes the same body', () async {
     scriptRequests = 6;

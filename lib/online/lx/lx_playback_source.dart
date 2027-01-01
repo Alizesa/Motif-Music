@@ -127,7 +127,7 @@ Map<String, Object?> lxQqMusicInfo(QqTrack track) {
     'songmid': track.mid,
     'songId': track.songId,
     'strMediaMid': track.mediaMid,
-    'name': track.title,
+    'name': track.matchingTitle,
     'singer': track.artists.join('、'),
     'albumName': track.album,
     'albumId': albumMid,

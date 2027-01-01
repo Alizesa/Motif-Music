@@ -68,14 +68,19 @@ QqTrack parseQqTrack(Object? value, {bool detail = false}) {
       qqText(item['mid']) ??
       qqText(item['song_mid']);
   // QQ's display title can include a translation absent from name/subtitle.
-  var title =
-      qqText(item['title']) ?? qqText(item['songname']) ?? qqText(item['name']);
+  var originalTitle = qqText(item['songname']) ?? qqText(item['name']);
+  var title = qqText(item['title']) ?? originalTitle;
   if (mid == null || !validQqMid(mid) || title == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }
   final subtitle = qqText(item['subtitle']);
   if (subtitle != null && !title.contains(subtitle)) {
     title = '$title ($subtitle)';
+  }
+  if (subtitle != null &&
+      originalTitle != null &&
+      !originalTitle.contains(subtitle)) {
+    originalTitle = '$originalTitle ($subtitle)';
   }
   final album = item['album'] is Map<String, Object?>
       ? qqObject(item['album'])
@@ -132,6 +137,7 @@ QqTrack parseQqTrack(Object? value, {bool detail = false}) {
     mid: mid,
     songId: songId != null && songId > 0 ? songId : null,
     title: title,
+    originalTitle: originalTitle,
     artists: artists,
     artistMids: artistMids,
     album: qqText(item['albumname']) ?? qqText(album['name']) ?? '',

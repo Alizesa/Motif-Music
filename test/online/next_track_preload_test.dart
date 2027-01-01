@@ -739,30 +739,35 @@ void main() {
     },
   );
 
-  test(
-    'a changed duration for the same ID invalidates the ready representation',
-    () async {
-      final ready = source.create(OnlineQuality.standard);
-      final preload = NextTrackPreloader(prepare: (_, _, _, _) async => ready);
-      preload.onEligibleProgress(tracks[1], settings.value);
-      await _flush();
-      final row = QqTrack(
-        mid: tracks[1].mid,
-        title: tracks[1].title,
-        artists: tracks[1].artists,
-        album: tracks[1].album,
-        mediaMid: tracks[1].mediaMid,
-        durationMs: 30000,
-      );
-      preload.keepFor(row);
-      expect(ready.owner.cancelled, isTrue);
-      expect(
-        await preload.take(row, settings.value, PcmCancellation()),
-        isNull,
-      );
-      preload.reset();
-    },
-  );
+  for (final change in ['duration', 'originalTitle']) {
+    test(
+      'a changed $change for the same ID invalidates the ready representation',
+      () async {
+        final ready = source.create(OnlineQuality.standard);
+        final preload = NextTrackPreloader(
+          prepare: (_, _, _, _) async => ready,
+        );
+        preload.onEligibleProgress(tracks[1], settings.value);
+        await _flush();
+        final row = QqTrack(
+          mid: tracks[1].mid,
+          title: tracks[1].title,
+          originalTitle: change == 'originalTitle' ? 'Other recording' : null,
+          artists: tracks[1].artists,
+          album: tracks[1].album,
+          mediaMid: tracks[1].mediaMid,
+          durationMs: change == 'duration' ? 30000 : tracks[1].durationMs,
+        );
+        preload.keepFor(row);
+        expect(ready.owner.cancelled, isTrue);
+        expect(
+          await preload.take(row, settings.value, PcmCancellation()),
+          isNull,
+        );
+        preload.reset();
+      },
+    );
+  }
 
   testWidgets('a matching handoff adopts an in-flight task beyond any grace', (
     tester,

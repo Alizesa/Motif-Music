@@ -131,6 +131,7 @@ void main() {
     addTearDown(api.close);
     final track = await api.publicDetail(mid);
     expect(track.title, title);
+    expect(track.metadata.title, '風が冴えるより疾く');
     expect(track.metadata.artist, '少女フラクタル、柚木梨沙');
     expect(track.album, '無邪気と言う名の正義');
   });

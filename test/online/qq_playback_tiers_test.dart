@@ -45,6 +45,13 @@ void main() {
     expect(song.capPlaybackQuality(std), std);
     expect(_song({}, known: false).capPlaybackQuality(hires), hires);
   });
+  test('partial catalog sizes cannot lower a requested quality', () {
+    final song = _song({std: 500}, known: false);
+    for (final quality in OnlineQuality.values) {
+      expect(song.capPlaybackQuality(quality), quality);
+      expect(song.qqPlaybackQuality(quality), quality);
+    }
+  });
 
   test('membership is tri-state, considers all music membership flags and uses the end of a Shanghai date', () {
     final now = DateTime.utc(2026, 12, 10, 15, 59, 59);
@@ -299,6 +306,7 @@ void main() {
   for (final detail in [
     'lossless',
     'absent',
+    'partial',
     'different',
     'timeout',
     'refused',
@@ -319,13 +327,18 @@ void main() {
           if (detail == 'refused') {
             throw const OnlineException(OnlineErrorKind.rejected);
           }
-          return _song({
-            if (detail != 'absent') sq: 200,
-          }, media: detail == 'different' ? 'other' : 'media1');
+          return _song(
+            {
+              if (detail == 'partial') std: 100,
+              if (detail != 'absent' && detail != 'partial') sq: 200,
+            },
+            known: detail != 'partial',
+            media: detail == 'different' ? 'other' : 'media1',
+          );
         },
       );
       addTearDown(registry.close);
-      final t = _song({}, known: false);
+      final t = _song({std: 100}, known: false);
       await registry.resolve(
         t,
         hires,

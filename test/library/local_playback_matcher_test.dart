@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/library/domain/audio_quality.dart';
 import 'package:motif/library/domain/library_models.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/online/qq/qq_response_parser.dart';
 import 'package:motif/settings/playback_quality_settings.dart';
 
 const song = TrackMetadata(
@@ -61,6 +62,28 @@ LocalPlaybackResolution resolve(
 );
 
 void main() {
+  test('a translated QQ display title still matches the original local title and version', () {
+    final track = parseQqTrack({
+      'mid': 'song1',
+      'name': 'Song',
+      'title': '译名',
+      'subtitle': 'Live',
+      'singer': [
+        {'name': 'Artist'},
+      ],
+      'album': {'name': 'Album'},
+      'interval': 180,
+    });
+    final result = resolve([
+      candidate(1, title: 'Song (Live)'),
+      candidate(2),
+    ], track: track.metadata);
+    expect(result.status, LocalPlaybackStatus.selected);
+    expect(result.selected?.id, 1);
+    expect(result.candidates, hasLength(1));
+    expect(track.title, '译名 (Live)');
+  });
+
   test(
     'inclusive five-second tolerance and normalization keep version markers',
     () {

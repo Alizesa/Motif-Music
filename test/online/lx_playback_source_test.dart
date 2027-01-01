@@ -72,6 +72,10 @@ void main() {
     'maps QQ metadata to LX legacy musicInfo without downloading any details',
     () {
       final info = lxQqMusicInfo(parseQqTrack(songJson()));
+      final translated = lxQqMusicInfo(
+        parseQqTrack({...songJson(), 'title': '译名', 'subtitle': 'Live'}),
+      );
+      expect(translated['name'], 'Song (Live)');
       expect(info['source'], 'tx');
       expect(info['songmid'], 'songMid001');
       expect(info['songId'], 42);

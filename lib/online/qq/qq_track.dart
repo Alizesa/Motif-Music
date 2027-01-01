@@ -6,6 +6,7 @@ class QqTrack {
   QqTrack({
     required this.mid,
     required this.title,
+    this.originalTitle,
     required List<String> artists,
     required this.album,
     Map<String, String> artistMids = const {},
@@ -23,6 +24,10 @@ class QqTrack {
   final String mid;
   final int? songId;
   final String title;
+
+  /// The catalog name with version markers, without display translations.
+  final String? originalTitle;
+  String get matchingTitle => originalTitle ?? title;
   final List<String> artists;
   final String album;
   final Map<String, String> artistMids;
@@ -53,6 +58,7 @@ class QqTrack {
   QqTrack withDetail(QqTrack detail) => QqTrack(
     mid: mid,
     title: title,
+    originalTitle: originalTitle ?? detail.originalTitle,
     artists: artists,
     album: album,
     artistMids: artistMids,
@@ -69,6 +75,7 @@ class QqTrack {
 
   /// Unknown sizes don't establish a ceiling. Never upgrade a lower choice.
   OnlineQuality capPlaybackQuality(OnlineQuality preferred) {
+    if (!qualityCatalogKnown) return preferred;
     final highest = OnlineQuality.values.reversed
         .where((q) => (qualitySizes[q] ?? 0) > 0)
         .firstOrNull;
@@ -80,7 +87,7 @@ class QqTrack {
   /// QQ tickets require an existing file, including when a tier between
   /// two available qualities is missing. Other platforms have their own files.
   OnlineQuality qqPlaybackQuality(OnlineQuality preferred) {
-    if (!qualityCatalogKnown) return capPlaybackQuality(preferred);
+    if (!qualityCatalogKnown) return preferred;
     return OnlineQuality.values.reversed.firstWhere(
       (q) => q.index <= preferred.index && (qualitySizes[q] ?? 0) > 0,
       orElse: () => OnlineQuality.standard,
@@ -88,7 +95,7 @@ class QqTrack {
   }
 
   TrackMetadata get metadata => TrackMetadata(
-    title: title,
+    title: matchingTitle,
     artist: artists.join('、'),
     album: album,
     durationMs: durationMs,

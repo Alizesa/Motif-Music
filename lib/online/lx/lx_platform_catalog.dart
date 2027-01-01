@@ -73,7 +73,7 @@ final class LxPlatformCatalog {
       quality: null,
       cached: false,
     );
-    final title = track.title.trim();
+    final title = track.matchingTitle.trim();
     final artists = track.artists;
     final duration = track.durationMs ?? 0;
     if (platform == LxPlatform.tx ||
@@ -268,7 +268,7 @@ List<dynamic> _rows(LxPlatform platform, Object? body) {
 }
 
 _Match _match(List<_Song> rows, QqTrack track, OnlineQuality quality) {
-  final title = TrackNormalization.key(track.title);
+  final title = TrackNormalization.key(track.matchingTitle);
   final artists = _artistKey(track.artists);
   final album = TrackNormalization.key(track.album);
   final matches = <(String, String?, Object?), _Song>{};
