@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
+import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/qq/qq_track_comments.dart';
 
 import 'request_coordinator_test.dart' show kind;
@@ -96,6 +97,44 @@ class FakeClient extends Fake implements HttpClient {
 
 void main() {
   final endpoint = Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg');
+  test('QQ UTF-8 song detail preserves the bilingual display title', () async {
+    const mid = '0031Qj052MQBy1';
+    const title = '風が冴えるより疾く (寒风凛冽)';
+    final bytes = utf8.encode(
+      jsonEncode({
+        'code': 0,
+        'req_1': {
+          'code': 0,
+          'data': {
+            'track_info': {
+              'mid': mid,
+              'name': '風が冴えるより疾く',
+              'title': title,
+              'subtitle': '',
+              'singer': [
+                {'name': '少女フラクタル'},
+                {'name': '柚木梨沙'},
+              ],
+              'album': {'name': '無邪気と言う名の正義'},
+            },
+          },
+        },
+      }),
+    );
+    final split = bytes.indexOf(utf8.encode('風').first) + 1;
+    final response = FakeResponse([
+      bytes.sublist(0, split),
+      bytes.sublist(split),
+    ]);
+    final client = FakeClient(() async => FakeRequest(response));
+    final api = QqMusicClient(transport: IoQqHttpTransport(client: client));
+    addTearDown(api.close);
+    final track = await api.publicDetail(mid);
+    expect(track.title, title);
+    expect(track.metadata.artist, '少女フラクタル、柚木梨沙');
+    expect(track.album, '無邪気と言う名の正義');
+  });
+
   test('hot comments send anonymous JSON with LX origin and referer', () async {
     final request = FakeRequest(FakeResponse([utf8.encode('{"code":0}')]));
     final client = FakeClient(() async => request);

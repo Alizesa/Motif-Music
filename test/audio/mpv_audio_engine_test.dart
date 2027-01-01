@@ -6,6 +6,7 @@ import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 import 'package:motif/audio/mpv_audio_engine.dart';
 import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 
 void main() {
@@ -113,6 +114,7 @@ void main() {
       final cover = Uri.https('y.gtimg.cn', '/album.jpg');
       final track = AudioTrack(
         uri: 'https://audio.example/song.mp3',
+        isCatalogStream: true,
         title: 'Song',
         artist: 'Artist',
         album: 'Album',
@@ -135,6 +137,9 @@ void main() {
         ]),
       );
       expect(session.artwork, MediaSessionArtwork.embedded);
+      expect(session.title, 'Song');
+      expect(session.artist, 'Artist');
+      expect(session.album, 'Album');
       expect(player.opened.single.extras, {
         'title': 'Song',
         'artist': 'Artist',
@@ -147,6 +152,37 @@ void main() {
       ]);
       expect(player.opened.single.extras, {'title': 'Local'});
       expect(player.sessions.last.autoApplyPlaylistNavigation, isTrue);
+      expect(player.sessions.last.title, isNull);
+      expect(player.sessions.last.artist, isNull);
+      expect(player.sessions.last.album, isNull);
+    },
+  );
+
+  test(
+    'controlled streams override embedded tags on OS media surfaces',
+    () async {
+      addTearDown(engine.dispose);
+      const title = '風が冴えるより疾く (寒风凛冽)';
+      const artist = '少女フラクタル、柚木梨沙';
+      const album = '無邪気と言う名の正義';
+      await engine.openControlledEncoded(
+        _EncodedInput(),
+        title: title,
+        artist: artist,
+        album: album,
+        identity: 'motif-controlled:test/1',
+      );
+      final session = player.sessions.single;
+      expect(session.title, title);
+      expect(session.artist, artist);
+      expect(session.album, album);
+      expect(player.opened.single.extras?['title'], title);
+      expect(session.copyWith(artwork: MediaSessionArtwork.none).title, title);
+      await engine.openQueue(const [
+        AudioTrack(uri: 'content://library/1', title: 'Local 1'),
+        AudioTrack(uri: 'content://library/2', title: 'Local 2'),
+      ]);
+      expect(player.sessions.last.title, isNull);
     },
   );
 
@@ -288,6 +324,15 @@ void main() {
   );
 }
 
+class _EncodedInput extends Fake implements ControlledEncodedInput {
+  @override
+  ControlledAudioFormat get format => ControlledAudioFormat.mp3;
+  @override
+  bool get seekable => true;
+  @override
+  void close() {}
+}
+
 final class RecordingPlayer implements PlayerApi {
   RecordingPlayer({PlayerStream? stream})
     : stream = stream ?? RecordingPlayerStream();
@@ -307,6 +352,19 @@ final class RecordingPlayer implements PlayerApi {
 
   @override
   Future<void> dispose() async {}
+
+  @override
+  Future<void> registerHook(
+    Hook hook, {
+    int priority = 0,
+    Duration? timeout,
+  }) async {}
+
+  @override
+  Future<void> open(Media media, {bool? play}) async => opened = [media];
+
+  @override
+  Future<void> stop() async {}
 
   @override
   Future<void> setVolumeGain(double gainDb) async {
@@ -343,6 +401,9 @@ final class RecordingPlayer implements PlayerApi {
 }
 
 class RecordingPlayerStream implements PlayerStream {
+  @override
+  Stream<MpvHookEvent> get hook => const Stream.empty();
+
   @override
   Stream<MediaSessionCommand> get mediaSessionCommands => Stream.fromIterable([
     MediaSessionCommand.play,

@@ -67,8 +67,9 @@ QqTrack parseQqTrack(Object? value, {bool detail = false}) {
       qqText(item['songmid']) ??
       qqText(item['mid']) ??
       qqText(item['song_mid']);
+  // QQ's display title can include a translation absent from name/subtitle.
   var title =
-      qqText(item['songname']) ?? qqText(item['name']) ?? qqText(item['title']);
+      qqText(item['title']) ?? qqText(item['songname']) ?? qqText(item['name']);
   if (mid == null || !validQqMid(mid) || title == null) {
     throw const OnlineException(OnlineErrorKind.malformedResponse);
   }

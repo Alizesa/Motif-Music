@@ -366,7 +366,13 @@ final class MpvAudioEngine
         await _stopRetired(retired);
         await _stopEncoded(retiredEncoded);
         pending.check();
-        await _preparePlayer();
+        final entry = tracks.singleOrNull;
+        final catalog = entry?.isCatalogStream == true ? entry : null;
+        await _preparePlayer(
+          title: catalog?.title,
+          artist: catalog?.artist,
+          album: catalog?.album,
+        );
         pending.check();
         final media = tracks
             .map(
@@ -394,6 +400,9 @@ final class MpvAudioEngine
   }
 
   Future<void> _preparePlayer({
+    String? title,
+    String? artist,
+    String? album,
     Duration? duration,
     bool useEmbedded = true,
   }) async {
@@ -413,6 +422,11 @@ final class MpvAudioEngine
     await _player.setMediaSession(
       MediaSession(
         appName: 'Motif',
+        // mpv tags take precedence over Media.extras. Catalog streams can
+        // carry misencoded tags, so publish their display text explicitly.
+        title: title,
+        artist: artist,
+        album: album,
         duration: duration,
         // Android publishes the composed bitmap asynchronously after open.
         artwork: _androidArtwork == null && useEmbedded
@@ -520,6 +534,9 @@ final class MpvAudioEngine
         // Only publish the catalog image for a controlled stream. Keep the
         // decoder's embedded pictures disabled even when no cover is known.
         await _preparePlayer(
+          title: title,
+          artist: artist,
+          album: album,
           duration: VerifiedAudioDuration.of(input),
           useEmbedded: false,
         );
@@ -682,7 +699,14 @@ final class MpvAudioEngine
         if (_disposed || (!replace && !identical(track, _controlled))) {
           throw const PcmCancelled();
         }
-        if (replace) await _preparePlayer(duration: track.duration);
+        if (replace) {
+          await _preparePlayer(
+            title: track.extras['title'],
+            artist: track.extras['artist'],
+            album: track.extras['album'],
+            duration: track.duration,
+          );
+        }
         await _stopEncoded(_takeEncoded());
         operation.check();
         final play = replace || _player.state.playback.playWhenReady;

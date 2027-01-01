@@ -587,6 +587,7 @@ void main() {
       expect(await playback.playQueue([track]), isTrue);
       expect(track.artwork, isNotNull);
       expect(engine.opened.single.artwork, track.artwork);
+      expect(engine.opened.single.isCatalogStream, isTrue);
       final file = playbackFile(1);
       match = (_) async => LocalPlaybackResolution(
         status: LocalPlaybackStatus.selected,
@@ -597,6 +598,7 @@ void main() {
       expect(await playback.playQueue([track]), isTrue);
       expect(engine.opened.single.uri, file.location.locator);
       expect(engine.opened.single.artwork, isNull);
+      expect(engine.opened.single.isCatalogStream, isFalse);
     },
   );
 

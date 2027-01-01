@@ -818,6 +818,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           await engine.openQueue([
             AudioTrack(
               uri: resolved.uri,
+              isCatalogStream: resolved.stream != null,
               title: track.title,
               start: start,
               artist: track.artists.join('、'),

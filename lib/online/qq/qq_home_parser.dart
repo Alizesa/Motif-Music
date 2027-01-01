@@ -66,9 +66,9 @@ QqRecommendedSong? parseQqRecommendedSong(
   } on OnlineException {
     final id = qqInt(item['ID']) ?? qqInt(item['id']) ?? qqInt(item['songid']);
     final title =
+        qqText(item['title']) ??
         qqText(item['Name']) ??
         qqText(item['name']) ??
-        qqText(item['title']) ??
         fallbackTitle;
     if (id == null || id <= 0 || title == null || title.isEmpty) return null;
     final artist = qqText(item['SingerName']) ?? qqText(item['subtitle']);

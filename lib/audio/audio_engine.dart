@@ -26,6 +26,7 @@ class AudioTrack {
     this.album,
     this.artwork,
     this.start,
+    this.isCatalogStream = false,
   });
 
   final String uri;
@@ -34,6 +35,9 @@ class AudioTrack {
   final String? album;
   final Uri? artwork;
   final Duration? start;
+
+  /// Use the catalog's metadata for this stream even if the file has tags.
+  final bool isCatalogStream;
 }
 
 @immutable
