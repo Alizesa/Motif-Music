@@ -443,6 +443,31 @@ void main() {
     await play(song(media: null, ms: null, type: 0));
     expect(opens, hasLength(1));
   });
+  test(
+    'the first ticket uses the ceiling from newly acquired QQ detail',
+    () async {
+      public.reply = (r) async => moduleResponse({
+        'track_info': {
+          'mid': 'song1',
+          'id': 42,
+          'type': 7,
+          'name': 'Fixture',
+          'interval': 12,
+          'file': {'mediaMid': 'media1', 'size_320mp3': 480000},
+        },
+      });
+      final stream = await client.resolve(
+        song(media: null),
+        OnlineQuality.hiRes,
+      ) as ControlledOnlineStream;
+      addTearDown(stream.input.close);
+      expect(stream.requestedQuality, OnlineQuality.hiRes);
+      expect(stream.effectiveQuality, high);
+      expect(public.requests, hasLength(1));
+      final request = signed.requests.single.jsonBody!['req_1'] as Map;
+      expect((request['param'] as Map)['filename'].first, file);
+    },
+  );
   test('one identity-checked detail can correct stale duration; a different recording cannot', () async {
     await play(song(ms: 30000));
     expect(signed.requests, hasLength(1));

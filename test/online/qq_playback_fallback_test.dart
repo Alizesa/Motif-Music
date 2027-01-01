@@ -65,7 +65,7 @@ void main() {
     backups = [
       for (final id in ['A', 'B', 'C']) _BackupSource(id, attempts),
     ];
-    registry = MusicSourceRegistry(qq: qq);
+    registry = MusicSourceRegistry(qq: qq, publicDetail: qq.publicDetail);
     for (final source in backups) {
       registry.registerManaged(
         MusicSourceRegistration(name: source.sourceId, resolver: source),
@@ -83,16 +83,19 @@ void main() {
 
   Future<OnlineStream?> select({
     bool warm = false,
-    List<String> order = const ['A', 'B', 'C'],
+    QqTrack? song,
+    OnlineQuality preferred = quality,
+    List<String>? order = const ['A', 'B', 'C'],
   }) {
     final trace = diagnostics.begin(
       warm ? DiagnosticOperation.preload : DiagnosticOperation.playback,
     );
     if (warm) {
       return registry.preload(
-        track,
-        quality,
+        song ?? track,
+        preferred,
         preferredSourceId: 'qq',
+        fallbackSourceId: order == null ? 'B' : null,
         fallbackOrder: order,
         scriptOrder: const [],
         cancellation: cancellation,
@@ -101,9 +104,10 @@ void main() {
       );
     }
     return registry.resolve(
-      track,
-      quality,
+      song ?? track,
+      preferred,
       preferredSourceId: 'qq',
+      fallbackSourceId: order == null ? 'B' : null,
       fallbackOrder: order,
       cancellation: cancellation,
       trace: trace,
@@ -121,6 +125,90 @@ void main() {
       jsonDecode(utf8.decode(diagnostics.export({}).bytes))['events'] as List;
 
   for (final warm in [false, true]) {
+    for (final legacy in [false, true]) {
+      test(
+        'QQ first caps tickets and backups at 320k (warm=$warm, legacy=$legacy)',
+        () async {
+          final song = QqTrack(
+            mid: track.mid,
+            mediaMid: track.mediaMid,
+            durationMs: track.durationMs,
+            title: track.title,
+            artists: track.artists,
+            album: track.album,
+            qualityCatalogKnown: true,
+            qualitySizes: const {
+              OnlineQuality.high: 900,
+              OnlineQuality.hiRes: 0,
+            },
+          );
+          backups.first.failure = const OnlineException(
+            OnlineErrorKind.unavailable,
+          );
+          final stream = await select(
+            song: song,
+            warm: warm,
+            preferred: OnlineQuality.hiRes,
+            order: legacy ? null : ['A', 'B'],
+          );
+          addTearDown(() => closeStream(stream));
+          expect(attempts, ['qq', if (!legacy) 'A', 'B']);
+          final request = signed.requests.single.jsonBody!['req_1'] as Map;
+          expect(
+            (request['param'] as Map)['filename'].first,
+            startsWith('M800'),
+          );
+          expect(public.requests, isEmpty);
+          expect(
+            backups.expand((s) => s.tiers),
+            everyElement(OnlineQuality.high),
+          );
+          expect(stream?.requestedQuality, OnlineQuality.hiRes);
+          expect(stream?.effectiveQuality, OnlineQuality.high);
+          expect(stream?.accountStandardOnly, isFalse);
+        },
+      );
+    }
+
+    test(
+      'sparse QQ row shares one matching detail across backups (warm=$warm)',
+      () async {
+        final song = QqTrack(
+          mid: track.mid,
+          mediaMid: track.mediaMid,
+          durationMs: track.durationMs,
+          title: track.title,
+          artists: track.artists,
+          album: track.album,
+        );
+        public.reply = (_) async => moduleResponse({
+          'track_info': {
+            'mid': song.mid,
+            'name': song.title,
+            'file': {'media_mid': song.mediaMid, 'size_320mp3': 900},
+          },
+        });
+        backups.first.failure = const OnlineException(
+          OnlineErrorKind.unavailable,
+        );
+        final stream = await select(
+          song: song,
+          warm: warm,
+          preferred: OnlineQuality.lossless,
+        );
+        addTearDown(() => closeStream(stream));
+        expect(public.requests, hasLength(1));
+        expect(attempts, ['qq', 'A', 'B']);
+        expect(backups.expand((s) => s.tiers), [
+          OnlineQuality.high,
+          OnlineQuality.high,
+        ]);
+        expect(stream?.requestedQuality, OnlineQuality.lossless);
+        expect(stream?.effectiveQuality, OnlineQuality.high);
+        expect(song.qualitySizes, isEmpty);
+      },
+    );
+
     for (final level in QqRpcLevel.values) {
       test(
         'QQ 104003 at ${level.name} advances in order (warm=$warm)',
@@ -358,6 +446,7 @@ class _BackupSource extends OrderedScriptStub implements LxPreloadSource {
   _BackupSource(super.sourceId, this.attempts);
 
   final List<String> attempts;
+  final tiers = <OnlineQuality>[];
   OnlineException? failure;
 
   ControlledOnlineStream _select(
@@ -366,6 +455,7 @@ class _BackupSource extends OrderedScriptStub implements LxPreloadSource {
   ) {
     cancellation.check();
     attempts.add(sourceId);
+    tiers.add(quality);
     if (failure case final error?) throw error;
     return ControlledOnlineStream(
       uri: Uri(scheme: 'motif-controlled', path: sourceId),

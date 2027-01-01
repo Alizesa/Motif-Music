@@ -67,13 +67,24 @@ class QqTrack {
         : {...qualitySizes, ...detail.qualitySizes},
   );
 
-  OnlineQuality scriptTier(OnlineQuality preferred) {
+  /// Unknown sizes don't establish a ceiling. Never upgrade a lower choice.
+  OnlineQuality capPlaybackQuality(OnlineQuality preferred) {
     final highest = OnlineQuality.values.reversed
         .where((q) => (qualitySizes[q] ?? 0) > 0)
         .firstOrNull;
     return highest != null && highest.index < preferred.index
         ? highest
         : preferred;
+  }
+
+  /// QQ tickets require an existing file, including when a tier between
+  /// two available qualities is missing. Other platforms have their own files.
+  OnlineQuality qqPlaybackQuality(OnlineQuality preferred) {
+    if (!qualityCatalogKnown) return capPlaybackQuality(preferred);
+    return OnlineQuality.values.reversed.firstWhere(
+      (q) => q.index <= preferred.index && (qualitySizes[q] ?? 0) > 0,
+      orElse: () => OnlineQuality.standard,
+    );
   }
 
   TrackMetadata get metadata => TrackMetadata(

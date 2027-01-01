@@ -53,12 +53,6 @@ class MusicSourceRegistry {
   StreamSubscription<void>? _policy;
   final List<MusicSourceRegistration> _builtIn;
 
-  bool _needsQualityDetail(QqTrack t, OnlineQuality q) =>
-      publicDetail != null &&
-      q != OnlineQuality.standard &&
-      !t.qualityCatalogKnown &&
-      !t.qualitySizes.entries.any((e) => e.value > 0 && e.key.index >= q.index);
-
   final Map<String, MusicSourceRegistration> _managed = {};
   final _changes = ValueNotifier(0);
   Listenable get changes => _changes;
@@ -253,6 +247,23 @@ class MusicSourceRegistry {
     ];
   }
 
+  _PlaybackTiers _playbackTiers(
+    QqTrack track,
+    OnlineQuality quality,
+    String preferred,
+    List<String>? fallbackOrder,
+  ) {
+    final first = fallbackOrder == null
+        ? effectivePrimary(preferred)
+        : [preferred, ...fallbackOrder].where(contains).firstOrNull;
+    return _PlaybackTiers(
+      track,
+      quality,
+      qqFirst: first == 'qq',
+      publicDetail: publicDetail,
+    );
+  }
+
   Iterable<(PlaybackUrlResolver, LxPlatform?)> _preloadCandidates(
     String preferred,
     String? fallback,
@@ -307,6 +318,12 @@ class MusicSourceRegistry {
       _checkActive(null);
       cancellation.check();
     }
+    final tiers = _playbackTiers(
+      track,
+      quality,
+      preferredSourceId,
+      fallbackOrder,
+    );
     final failedScripts = LxScriptFailures();
     // Only warm a prefix of the real order. Never jump over an unsupported
     // provider, or a QQ request that needs foreground preparation.
@@ -316,7 +333,7 @@ class MusicSourceRegistry {
               fallbackSourceId,
               fallbackOrder,
               scriptOrder,
-              quality,
+              tiers.ceiling,
             )
             .takeWhile((entry) {
               final (source, platform) = entry;
@@ -337,17 +354,23 @@ class MusicSourceRegistry {
       final source = resolver as PreloadPlaybackSource;
       _checkActive(null);
       cancellation.check();
+      if (platform != null && tiers.qqFirst && tiers.needsDetail) {
+        await tiers.prepareDetail(budget.backends, cancellation);
+        _checkActive(null);
+        cancellation.check();
+      }
       if (revision != _changes.value ||
           !_registered(source) ||
           !budget.beginCandidate()) {
         break;
       }
+      final target = tiers.ceiling;
       if (failure != null) {
-        _orderedFallback(trace, source.sourceId, quality, platform);
+        _orderedFallback(trace, source.sourceId, target, platform);
       }
       trace?.record(
         DiagnosticEvent.sourceRequest,
-        _sourceFacts(source.sourceId, quality),
+        _sourceFacts(source.sourceId, target),
       );
       ControlledOnlineStream? stream;
       var accepted = false;
@@ -355,7 +378,7 @@ class MusicSourceRegistry {
         stream = source is LxPreloadSource
             ? await source.preload(
                 track,
-                quality,
+                target,
                 cancellation,
                 budget: budget,
                 trace: trace,
@@ -363,7 +386,7 @@ class MusicSourceRegistry {
               )
             : await source.preload(
                 track,
-                quality,
+                target,
                 cancellation,
                 budget: budget,
                 trace: trace,
@@ -376,13 +399,13 @@ class MusicSourceRegistry {
           throw const OnlineException(OnlineErrorKind.closed);
         }
         if (stream.sourceId != source.sourceId ||
-            stream.requestedQuality != quality ||
+            stream.requestedQuality != target ||
             stream.uri.scheme != 'motif-controlled') {
           throw const OnlineException(OnlineErrorKind.malformedResponse);
         }
         trace?.record(DiagnosticEvent.sourceReady);
         accepted = true;
-        return stream;
+        return stream.forPreference(quality);
       } on OnlineException catch (error) {
         trace?.record(DiagnosticEvent.sourceFailure, diagnosticFailure(error));
         cancellation.check();
@@ -424,33 +447,12 @@ class MusicSourceRegistry {
       cancellation?.check();
     }
     final backends = LxBackendSelection();
-    var scriptTrack = track;
-    var needsDetail = _needsQualityDetail(track, quality);
-    var legacyTier = needsDetail ? quality : track.scriptTier(quality);
-    Future<void> prepareDetail(PcmCancellation? scope) async {
-      needsDetail = false;
-      try {
-        final pending = backends.catalog.detail(
-          track,
-          () => publicDetail!(track.mid, songType: track.songType),
-        );
-        final detail = await (scope?.until(pending) ?? pending);
-        if (track.matchesDetail(detail) && detail.qualitySizes.isNotEmpty) {
-          scriptTrack = track.withDetail(detail);
-          legacyTier = scriptTrack.scriptTier(quality);
-        }
-      } on TimeoutException {
-        // Continue with the original catalog row.
-      } on OnlineException catch (e) {
-        if (e.kind != OnlineErrorKind.unavailable &&
-            e.kind != OnlineErrorKind.transport &&
-            e.kind != OnlineErrorKind.malformedResponse) {
-          rethrow;
-        }
-      }
-      _checkActive(checkActive);
-      scope?.check();
-    }
+    final tiers = _playbackTiers(
+      track,
+      quality,
+      preferredSourceId,
+      fallbackOrder,
+    );
 
     Future<OnlineStream> play(
       String id,
@@ -458,16 +460,18 @@ class MusicSourceRegistry {
       LxPlatform? platform,
     }) async {
       final source = _registration(id)?.resolver;
-      // Multi-platform LX resolvers intersect the preference with each
-      // catalog independently. Only legacy QQ-only scripts need a cap here.
       final legacy = id != 'qq' && source is! OrderedLxSource;
-      if (legacy && needsDetail) await prepareDetail(scope);
+      if (id != 'qq' && (tiers.qqFirst || legacy) && tiers.needsDetail) {
+        await tiers.prepareDetail(backends, scope);
+        _checkActive(checkActive);
+        scope?.check();
+      }
       final stream = await _attempt(
         id,
         // A managed resolver enriches the original row itself. It must keep
         // the original recording's duration even when detail timing differs.
-        legacy ? scriptTrack : track,
-        legacy ? legacyTier : quality,
+        legacy ? tiers.track : track,
+        legacy ? tiers.scriptQuality : tiers.ceiling,
         checkActive,
         scope,
         trace,
@@ -491,11 +495,12 @@ class MusicSourceRegistry {
       );
       return trySourceOrder(
         sources: selected,
-        quality: quality,
+        quality: tiers.ceiling,
         allowQualityFallback: true,
         owner: cancellation ?? PcmCancellation(),
         registered: _registered,
-        onFallback: (s, p) => _orderedFallback(trace, s.sourceId, quality, p),
+        onFallback: (s, p) =>
+            _orderedFallback(trace, s.sourceId, tiers.ceiling, p),
         checkActive: () => _checkActive(checkActive),
         attempt: (s, p, work, _, _) => play(s.sourceId, work, platform: p),
       );
@@ -513,7 +518,7 @@ class MusicSourceRegistry {
           !canTryNextSource(e)) {
         rethrow;
       }
-      _orderedFallback(trace, id, quality, null);
+      _orderedFallback(trace, id, tiers.ceiling, null);
       return play(id, cancellation);
     }
   }
@@ -649,5 +654,60 @@ class MusicSourceRegistry {
     _managed.clear();
     _changes.value++;
     _changes.dispose();
+  }
+}
+
+/// A catalog ceiling is shared by all backups when QQ is first. Account
+/// entitlements remain private to the QQ ticket request.
+final class _PlaybackTiers {
+  _PlaybackTiers(
+    this.track,
+    this.preferred, {
+    required this.qqFirst,
+    required Future<QqTrack> Function(String, {int songType})? publicDetail,
+  }) {
+    if (publicDetail != null &&
+        preferred != OnlineQuality.standard &&
+        !track.qualityCatalogKnown &&
+        !track.qualitySizes.entries.any(
+          (e) => e.value > 0 && e.key.index >= preferred.index,
+        )) {
+      _lookup = () => publicDetail(track.mid, songType: track.songType);
+    }
+  }
+
+  QqTrack track;
+  final OnlineQuality preferred;
+  final bool qqFirst;
+  Future<QqTrack> Function()? _lookup;
+
+  // A sparse list row can omit higher tiers. Wait for a matching detail
+  // before narrowing the set of eligible scripts.
+  OnlineQuality get scriptQuality =>
+      _lookup != null ? preferred : track.capPlaybackQuality(preferred);
+  OnlineQuality get ceiling => qqFirst ? scriptQuality : preferred;
+  bool get needsDetail => _lookup != null;
+
+  Future<void> prepareDetail(
+    LxBackendSelection backends,
+    PcmCancellation? cancellation,
+  ) async {
+    final lookup = _lookup!;
+    _lookup = null;
+    try {
+      final pending = backends.catalog.detail(track, lookup);
+      final detail = await (cancellation?.until(pending) ?? pending);
+      if (track.matchesDetail(detail) && detail.qualitySizes.isNotEmpty) {
+        track = track.withDetail(detail);
+      }
+    } on TimeoutException {
+      // Continue with the original catalog row.
+    } on OnlineException catch (e) {
+      if (e.kind != OnlineErrorKind.unavailable &&
+          e.kind != OnlineErrorKind.transport &&
+          e.kind != OnlineErrorKind.malformedResponse) {
+        rethrow;
+      }
+    }
   }
 }

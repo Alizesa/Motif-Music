@@ -695,7 +695,39 @@ void main() {
     expect(opens, ['B', 'B']);
   });
 
-  test('a standard-only QQ row still allows KW lossless playback and preload', () async {
+  test(
+    'QQ first limits KW to the original track even after both TX scripts miss',
+    () async {
+      final track = QqTrack(
+        mid: 'originalQQ',
+        mediaMid: 'originalMedia',
+        title: '曲目',
+        artists: const ['甲', '乙'],
+        album: '专辑',
+        durationMs: 12000,
+        qualityCatalogKnown: true,
+        qualitySizes: const {OnlineQuality.standard: 250},
+      );
+      qq.reply = (_, _) async =>
+          throw const OnlineException(OnlineErrorKind.unavailable);
+      unavailable.addAll(['tx/A', 'tx/B']);
+      final stream = await registry.resolve(
+        track,
+        OnlineQuality.lossless,
+        preferredSourceId: 'qq',
+        fallbackOrder: [ids['A']!, ids['B']!],
+        cancellation: owner,
+      ) as ControlledOnlineStream;
+      addTearDown(stream.input.close);
+      expect(qq.calls.single.$2, OnlineQuality.standard);
+      expect(stream.requestedQuality, OnlineQuality.lossless);
+      expect(stream.effectiveQuality, OnlineQuality.standard);
+      expect(attempts, ['tx/A/128k', 'tx/B/128k', 'kw/A/128k']);
+      expect(detailCalls, 0);
+    },
+  );
+
+  test('script first still allows KW lossless playback and preload on a standard-only QQ row', () async {
     final track = QqTrack(
       mid: 'originalQQ',
       mediaMid: 'originalMedia',

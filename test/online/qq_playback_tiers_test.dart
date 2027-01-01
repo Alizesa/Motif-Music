@@ -37,6 +37,15 @@ void main() {
       high = OnlineQuality.high,
       sq = OnlineQuality.lossless,
       hires = OnlineQuality.hiRes;
+  test('a missing QQ file below the ceiling only restricts the QQ ticket', () {
+    final song = _song({std: 500, sq: 900});
+    expect(song.qqPlaybackQuality(high), std);
+    expect(song.capPlaybackQuality(high), high);
+    expect(song.capPlaybackQuality(hires), sq);
+    expect(song.capPlaybackQuality(std), std);
+    expect(_song({}, known: false).capPlaybackQuality(hires), hires);
+  });
+
   test('membership is tri-state, considers all music membership flags and uses the end of a Shanghai date', () {
     final now = DateTime.utc(2026, 12, 10, 15, 59, 59);
     QqMembership? parse(
@@ -100,10 +109,11 @@ void main() {
     cold.owner.cancel();
     final warm = await client.preload(
       track,
-      std,
+      hires,
       PcmCancellation(),
       budget: LxPreloadBudget(),
     );
+    expect(warm.requestedQuality, hires);
     expect(warm.effectiveQuality, std);
     warm.input.close();
     warm.owner.cancel();
@@ -115,7 +125,7 @@ void main() {
 
   for (final vip in [false, true, null]) {
     test(
-      'QQ caps only confirmed non-members, both warm and cold: $vip',
+      'only confirmed non-members lose an available high tier, warm and cold: $vip',
       () async {
         final clock = TestClock();
         final sessions = await signedSession(MemoryQqVault());
@@ -163,7 +173,7 @@ void main() {
           account.close();
           await sessions.close();
         });
-        final track = _song({std: 123});
+        final track = _song({std: 123, high: 456});
         final cold =
             await client.resolve(track, high) as ControlledOnlineStream;
         expect(cold.requestedQuality, high);

@@ -589,23 +589,7 @@ class QqMusicClient
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
       final initial = sessions?.snapshot;
-      // Membership can cap a higher tier but cannot change a standard ticket.
-      // Keep session validation and the signed ticket exchange on both paths.
-      if (quality != OnlineQuality.standard &&
-          initial?.credential != null &&
-          account!.monitorMembership) {
-        if (!speculative) {
-          await work.until(account.refreshMembership());
-          if (!sessions!.isCurrent(initial!)) {
-            throw const OnlineException(OnlineErrorKind.sessionChanged);
-          }
-        } else if (account.membership == null) {
-          throw const LxPreloadLimit();
-        }
-      }
-      final membershipLimited = account?.membership == false;
       final requestedQuality = quality;
-      quality = account?.officialQuality(quality) ?? quality;
       final original = track;
       var checkedDetail = false;
       Future<QqTrack?> exactDetail() async {
@@ -641,6 +625,23 @@ class QqMusicClient
       }
       var ms = track.durationMs ?? 0;
       if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
+      // A missing media MID or duration may have just supplied a complete
+      // catalog. Pick an available file before checking account entitlements.
+      quality = track.qqPlaybackQuality(quality);
+      if (quality != OnlineQuality.standard &&
+          initial?.credential != null &&
+          account!.monitorMembership) {
+        if (!speculative) {
+          await work.until(account.refreshMembership());
+          if (!sessions!.isCurrent(initial!)) {
+            throw const OnlineException(OnlineErrorKind.sessionChanged);
+          }
+        } else if (account.membership == null) {
+          throw const LxPreloadLimit();
+        }
+      }
+      final membershipLimited = account?.membership == false;
+      quality = account?.officialQuality(quality) ?? quality;
       final seen = <(Uri, int)>{};
       OnlineException? failure;
       var attempted = 0;
