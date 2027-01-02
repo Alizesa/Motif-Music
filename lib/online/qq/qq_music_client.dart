@@ -19,6 +19,7 @@ import '../lx/lx_media_inspection.dart';
 import '../lx/lx_network.dart';
 import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
+import '../lx/lx_selection_failure.dart';
 import '../network/qq_http_transport.dart';
 import '../network/request_coordinator.dart';
 import 'auth/qq_login_protocol.dart';
@@ -41,8 +42,7 @@ part 'qq_media_candidate.dart';
 
 /// QQ catalog and playback, with signed operations delegated to the account
 /// API. The public transport never receives account cookies.
-class QqMusicClient
-    implements PreloadPlaybackSource, CancellablePlaybackSource {
+class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
   QqMusicClient({
     QqHttpTransport? transport,
     RequestCoordinator? coordinator,
@@ -473,7 +473,14 @@ class QqMusicClient
     OnlineQuality quality,
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
-  }) => _checked(track, quality, cancellation, trace: trace);
+    bool manualRetry = false,
+  }) => _checked(
+    track,
+    quality,
+    cancellation,
+    trace: trace,
+    manualRetry: manualRetry,
+  );
 
   void _validatePlaybackTrack(QqTrack track) {
     if (!validQqMid(track.mid) ||
@@ -487,6 +494,7 @@ class QqMusicClient
     QqTrack track,
     OnlineQuality quality, {
     PcmCancellation? speculative,
+    bool manualRetry = false,
   }) => _coordinator.run(
     jsonEncode([
       'url',
@@ -497,6 +505,8 @@ class QqMusicClient
     ]),
     ttl: const Duration(seconds: 30),
     speculative: speculative,
+    refresh: manualRetry,
+    retrySoftFailure: manualRetry,
     request: () async {
       final data = await _module(
         'music.vkey.GetVkey',
@@ -526,6 +536,7 @@ class QqMusicClient
     PcmCancellation cancellation, {
     LxPreloadBudget? budget,
     DiagnosticTrace? trace,
+    bool manualRetry = false,
   }) async {
     _validatePlaybackTrack(track);
     cancellation.check();
@@ -575,6 +586,10 @@ class QqMusicClient
 
     ControlledAudioInput? input;
     Timer? timeout;
+    final failures = LxSelectionFailures();
+    void failed(OnlineException error) =>
+        failures.record(error, source: DiagnosticSource.qq);
+
     try {
       if (!speculative && sessions?.status == QqSessionStatus.loading) {
         await work.until(sessions!.initialize());
@@ -657,203 +672,248 @@ class QqMusicClient
       }
       final membershipLimited = account?.membership == false;
       quality = account?.officialQuality(quality) ?? quality;
-      final seen = <(Uri, int)>{};
-      OnlineException? failure;
-      var attempted = 0;
-      for (final web in [false, if (initial?.credential != null) true]) {
-        check();
-        if (budget != null && !budget.reserveScriptRequest()) {
-          throw const LxPreloadLimit();
-        }
-        late List<Uri> urls;
-        try {
-          if (initial?.credential == null) {
-            watch(initial);
-            urls = await work.until(
-              _publicPlayback(
-                track,
-                quality,
-                speculative: speculative ? work : null,
-              ),
-            );
-          } else {
-            if (speculative) watch(initial);
-            final result = await work.until(
-              account!.playbackTicket(
-                track,
-                quality,
-                web: web,
-                observer: work,
-                speculative: speculative ? work : null,
-              ),
-            );
-            if (result.session.credential?.accountId !=
-                initial!.credential!.accountId) {
-              throw const OnlineException(OnlineErrorKind.sessionChanged);
-            }
-            if (!speculative) watch(result.session);
-            urls = result.candidates;
-          }
-        } on QqTicketFailure catch (e) {
-          trace?.record(DiagnosticEvent.qqTicketFailure, {
-            DiagnosticField.reason: e.issue,
-            DiagnosticField.quality: quality,
-            DiagnosticField.ticketChannel: web
-                ? QqTicketChannel.web
-                : QqTicketChannel.app,
-            DiagnosticField.signedTicket: initial?.credential != null,
-          });
-          if (e.issue == QqTicketIssue.invalidRow) rethrow;
-          failure ??= e;
-          continue;
-        } on QqRpcException catch (e) {
+      final seen = <(Uri, int, OnlineQuality)>{};
+      final ceiling = quality;
+      final qualities = OnlineQuality.values.reversed
+          .where(
+            (tier) =>
+                tier.index <= ceiling.index &&
+                (!track.qualityCatalogKnown ||
+                    (track.qualitySizes[tier] ?? 0) > 0 ||
+                    tier == ceiling),
+          )
+          .toList();
+      // One bound covers ticket requests, both channels, lower tiers and
+      // media checks, including selections whose tickets never return audio.
+      timeout = Timer(const Duration(seconds: 15), work.cancel);
+      for (final tier in qualities) {
+        quality = tier;
+        for (final web in [false, if (initial?.credential != null) true]) {
           check();
-          if (e.kind != OnlineErrorKind.operationRejected ||
-              e.apiCode != 104003) {
-            rethrow;
+          if (budget != null && !budget.reserveScriptRequest()) {
+            throw const LxPreloadLimit();
           }
-          // A ticket entitlement miss leaves the selected backups eligible.
-          // Keep the response codes for diagnostics and QQ-only playback.
-          throw QqRpcException(
-            OnlineErrorKind.unavailable,
-            httpStatus: e.httpStatus,
-            level: e.level,
-            apiCode: e.apiCode,
-            retryAt: e.retryAt,
-          );
-        }
-        check();
-        timeout ??= Timer(const Duration(seconds: 15), work.cancel);
-        // A public detail can correct stale list timing once, never use a media
-        // measurement as the expected duration. Retry only for this recording.
-        var ms = originalMs;
-        var revisit = false;
-        do {
-          revisit = false;
-          final mismatches = <Uri, double>{};
-          for (final (index, ticket) in urls.indexed) {
-            check();
-            if (!seen.add((ticket, ms))) continue;
-            if (++attempted > 8 ||
-                (budget != null && !budget.reserveMediaCandidate())) {
-              if (speculative) throw const LxPreloadLimit();
-              throw failure ??
-                  const OnlineException(OnlineErrorKind.unavailable);
+          late List<Uri> urls;
+          try {
+            if (initial?.credential == null) {
+              watch(initial);
+              urls = await work.until(
+                _publicPlayback(
+                  track,
+                  quality,
+                  speculative: speculative ? work : null,
+                  manualRetry: manualRetry,
+                ),
+              );
+            } else {
+              if (speculative) watch(initial);
+              final result = await work.until(
+                account!.playbackTicket(
+                  track,
+                  quality,
+                  web: web,
+                  observer: work,
+                  speculative: speculative ? work : null,
+                  manualRetry: manualRetry,
+                ),
+              );
+              if (result.session.credential?.accountId !=
+                  initial!.credential!.accountId) {
+                throw const OnlineException(OnlineErrorKind.sessionChanged);
+              }
+              if (!speculative) watch(result.session);
+              urls = result.candidates;
             }
-            final candidate = _QqMediaCandidate(
-              ticket,
-              owner,
-              mediaOpen,
-              work: work,
-              quality: quality,
-              ms: ms,
-              signed: initial?.credential != null,
-              channel: web ? QqTicketChannel.web : QqTicketChannel.app,
-              attempt: index + 1,
-              candidates: urls.length,
-              trace: trace,
-              budget: budget,
-            );
-            try {
-              input = await candidate.open();
-            } on FixtureMediaException catch (e) {
-              candidate.report(e);
-              if (e.kind == FixtureMediaFailure.denied) {
-                throw const OnlineException(OnlineErrorKind.rejected);
-              }
-              if (speculative) {
-                throw const OnlineException(OnlineErrorKind.operationRejected);
-              }
-              failure = e.kind == FixtureMediaFailure.range
-                  ? const LxInconclusiveRange.qq()
-                  : const OnlineException(OnlineErrorKind.unsupportedFormat);
-              continue;
-            } on OnlineException catch (e) {
+          } on OnlineException catch (e) {
+            check();
+            trace?.record(DiagnosticEvent.qqTicketFailure, {
+              if (e is QqTicketFailure)
+                DiagnosticField.reason: e.issue
+              else
+                ...diagnosticFailure(e),
+              DiagnosticField.quality: quality,
+              DiagnosticField.ticketChannel: web
+                  ? QqTicketChannel.web
+                  : QqTicketChannel.app,
+              DiagnosticField.signedTicket: initial?.credential != null,
+            });
+            if (e is QqRpcException &&
+                e.kind == OnlineErrorKind.operationRejected &&
+                e.apiCode == 104003) {
+              // Stop this account, but keep selected backups eligible. A
+              // previous channel may already have measured a rejected clip.
+              failed(
+                QqRpcException(
+                  OnlineErrorKind.unavailable,
+                  httpStatus: e.httpStatus,
+                  level: e.level,
+                  apiCode: e.apiCode,
+                  retryAt: e.retryAt,
+                ),
+              );
+              throw failures.finish();
+            }
+            // Signed HTTP 5xx transport errors have numeric RPC evidence,
+            // but use the same playback policy as other transport failures.
+            if (!canTryNextSource(e)) rethrow;
+            if (speculative && e.kind != OnlineErrorKind.unavailable) {
+              throw const LxPreloadLimit();
+            }
+            failed(e);
+            continue;
+          }
+          check();
+          // A public detail can correct stale list timing once, never use a media
+          // measurement as the expected duration. Retry only for this recording.
+          var ms = originalMs;
+          var revisit = false;
+          do {
+            revisit = false;
+            final mismatches = <Uri, double>{};
+            for (final (index, ticket) in urls.indexed) {
               check();
-              candidate.report(e);
-              if (!canTryNextSource(e)) rethrow;
-              if (speculative &&
-                  !(e is LxAudioCheckFailure
-                      ? e.provesBadMedia
-                      : e.kind == OnlineErrorKind.unavailable)) {
+              if (!seen.add((ticket, ms, quality))) continue;
+              // Each ticket already contains at most six candidates. A shared
+              // foreground deadline bounds both channels and any exact-detail
+              // correction; an earlier channel must not consume a later one's
+              // candidate allowance. Speculative limits remain shared.
+              if (budget != null && !budget.reserveMediaCandidate()) {
                 throw const LxPreloadLimit();
               }
-              if (e case LxAudioCheckFailure(
-                issue: LxAudioCheckIssue.wrongDuration,
-                measuredMs: final measured?,
-              )) {
-                mismatches[ticket] = measured;
+              final candidate = _QqMediaCandidate(
+                ticket,
+                owner,
+                mediaOpen,
+                work: work,
+                quality: quality,
+                ms: ms,
+                signed: initial?.credential != null,
+                channel: web ? QqTicketChannel.web : QqTicketChannel.app,
+                attempt: index + 1,
+                candidates: urls.length,
+                trace: trace,
+                budget: budget,
+              );
+              try {
+                input = await candidate.open();
+              } on FixtureMediaException catch (e) {
+                check();
+                candidate.report(e);
+                if (e.kind == FixtureMediaFailure.denied) {
+                  failed(
+                    LxPlaybackCandidateFailure(
+                      const OnlineException(OnlineErrorKind.rejected),
+                    ),
+                  );
+                  continue;
+                }
+                if (speculative) {
+                  throw const OnlineException(
+                    OnlineErrorKind.operationRejected,
+                  );
+                }
+                failed(switch (e.kind) {
+                  FixtureMediaFailure.range => const LxInconclusiveRange.qq(),
+                  FixtureMediaFailure.transport ||
+                  FixtureMediaFailure.truncated => const OnlineException(
+                    OnlineErrorKind.transport,
+                  ),
+                  _ => const OnlineException(OnlineErrorKind.unsupportedFormat),
+                });
+                continue;
+              } on OnlineException catch (e) {
+                check();
+                candidate.report(e);
+                // A CDN denial belongs to this provisional URL. Ticket and
+                // account refusals never cross this media-only boundary.
+                final refusedUrl =
+                    e is LxRequestException &&
+                        e.reason == LxRequestFailure.mediaAddress ||
+                    e.runtimeType == OnlineException &&
+                        (e.kind == OnlineErrorKind.operationRejected ||
+                            e.kind == OnlineErrorKind.rejected);
+                final local = refusedUrl ? LxPlaybackCandidateFailure(e) : e;
+                if (!canTryNextSource(local)) rethrow;
+                if (speculative &&
+                    !(e is LxAudioCheckFailure
+                        ? e.provesBadMedia
+                        : e.kind == OnlineErrorKind.unavailable ||
+                              local is LxPlaybackCandidateFailure)) {
+                  throw const LxPreloadLimit();
+                }
+                if (e case LxAudioCheckFailure(
+                  issue: LxAudioCheckIssue.wrongDuration,
+                  measuredMs: final measured?,
+                )) {
+                  mismatches[ticket] = measured;
+                }
+                failed(local);
+                continue;
               }
-              failure = e;
-              continue;
-            }
-            check();
-            if (!speculative &&
-                input is ControlledEncodedInput &&
-                !input.seekable &&
-                !(candidate.allowAacPlayback &&
-                    input.format == ControlledAudioFormat.m4a)) {
-              // Preserve native QQ seek on the inspected CDN. Keep alternate
-              // MP4 on the checked response with the MP4 demuxer pinned.
-              return OnlineStream(
-                uri: candidate.transport.resolvedMediaUri!,
+              check();
+              if (!speculative &&
+                  input is ControlledEncodedInput &&
+                  !input.seekable &&
+                  !(candidate.allowAacPlayback &&
+                      input.format == ControlledAudioFormat.m4a)) {
+                // Preserve native QQ seek on the inspected CDN. Keep alternate
+                // MP4 on the checked response with the MP4 demuxer pinned.
+                return OnlineStream(
+                  uri: candidate.transport.resolvedMediaUri!,
+                  sourceId: sourceId,
+                  requestedQuality: requestedQuality,
+                  effectiveQuality: quality,
+                  accountStandardOnly: membershipLimited,
+                );
+              }
+              final owned = bindControlledAudioLease(input, release);
+              if (owned == null) {
+                const error = OnlineException(
+                  OnlineErrorKind.unsupportedFormat,
+                );
+                candidate.inspection?.stage = LxMediaProbeStage.streamBinding;
+                candidate.report(error);
+                throw error;
+              }
+              accepted = true;
+              return ControlledOnlineStream(
+                uri: Uri(
+                  scheme: 'motif-controlled',
+                  path: 'qq/${++_nextStreamId}',
+                ),
                 sourceId: sourceId,
                 requestedQuality: requestedQuality,
                 effectiveQuality: quality,
                 accountStandardOnly: membershipLimited,
+                input: owned,
+                requireSeekable: speculative,
+                owner: owner,
               );
             }
-            final owned = bindControlledAudioLease(input, release);
-            if (owned == null) {
-              const error = OnlineException(OnlineErrorKind.unsupportedFormat);
-              candidate.inspection?.stage = LxMediaProbeStage.streamBinding;
-              candidate.report(error);
-              throw error;
+            if (!speculative && ms == originalMs && mismatches.isNotEmpty) {
+              final extra = await detail;
+              final corrected = extra?.durationMs ?? 0;
+              if (extra != null &&
+                  original.canCorrectDurationFrom(extra) &&
+                  corrected > 0 &&
+                  corrected != ms) {
+                // Reopen only candidates the correction could actually admit.
+                // Unrelated clips cannot be admitted by this correction.
+                final timing = LxAudioCheck(corrected);
+                urls = [
+                  for (final entry in mismatches.entries)
+                    if (timing.durationMatches(entry.value)) entry.key,
+                ];
+                ms = corrected;
+                revisit = urls.isNotEmpty;
+              }
             }
-            accepted = true;
-            return ControlledOnlineStream(
-              uri: Uri(
-                scheme: 'motif-controlled',
-                path: 'qq/${++_nextStreamId}',
-              ),
-              sourceId: sourceId,
-              requestedQuality: requestedQuality,
-              effectiveQuality: quality,
-              accountStandardOnly: membershipLimited,
-              input: owned,
-              requireSeekable: speculative,
-              owner: owner,
-            );
-          }
-          if (ms == originalMs && mismatches.isNotEmpty) {
-            if (speculative) throw const LxPreloadLimit();
-            final extra = await detail;
-            final corrected = extra?.durationMs ?? 0;
-            if (extra != null &&
-                original.canCorrectDurationFrom(extra) &&
-                corrected > 0 &&
-                corrected != ms) {
-              // Reopen only candidates the correction could actually admit.
-              // Replaying six unrelated clips can exhaust the eight probes
-              // before the same-tier Web ticket ever gets a chance.
-              final timing = LxAudioCheck(corrected);
-              urls = [
-                for (final entry in mismatches.entries)
-                  if (timing.durationMatches(entry.value)) entry.key,
-              ];
-              ms = corrected;
-              revisit = urls.isNotEmpty;
-            }
-          }
-        } while (revisit);
-        // Compatibility is a same-account, same-tier soft miss, not a way to
-        // retry an authorization refusal, network error, or unsupported body.
-        if (failure is! LxAudioCheckFailure &&
-            failure?.kind != OnlineErrorKind.unavailable) {
-          break;
+          } while (revisit);
+          // All terminal failures leave above. A bad format, malformed range
+          // or transport failure on this CDN leaves the next channel eligible.
         }
       }
-      throw failure ?? const OnlineException(OnlineErrorKind.unavailable);
+      throw failures.finish();
     } on PcmCancelled {
       cancellation.check();
       if (_closed) throw const OnlineException(OnlineErrorKind.closed);
@@ -861,7 +921,8 @@ class QqMusicClient
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
       if (timeout != null && !timeout.isActive) {
-        throw const LxRequestException(LxRequestFailure.timeout);
+        failed(const LxRequestException(LxRequestFailure.timeout));
+        throw failures.finish();
       }
       rethrow;
     } finally {

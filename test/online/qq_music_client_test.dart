@@ -301,13 +301,44 @@ void main() {
     },
   );
 
-  for (final filename in [
-    'M500media001.mp3',
-    'C400media001.m4a',
-    'M800wrongMid.mp3',
-  ]) {
+  void expectPublicTickets(List<String> tiers) {
+    expect(http.requests, hasLength(tiers.length));
+    for (final (i, request) in http.requests.indexed) {
+      expect(request.uri, Uri.https('u.y.qq.com', '/cgi-bin/musicu.fcg'));
+      final rpc = request.jsonBody!['req_1'] as Map;
+      final params = rpc['param'] as Map;
+      expect(rpc['method'], 'UrlGetVkey');
+      expect(params['platform'], '23');
+      expect(params['uin'], '0');
+      expect(params['quality'], tiers[i]);
+      expect((params['filename'] as List).first, startsWith(tiers[i]));
+    }
+  }
+
+  test(
+    'a lower file needs its own matching ticket and verified tier',
+    () async {
+      http.reply = (_) async => moduleResponse({
+        'midurlinfo': [
+          {'result': 0, 'purl': 'M500media001.mp3'},
+        ],
+        'sip': ['https://media.example/'],
+      });
+      final api = testClient(http, clock);
+      addTearDown(api.close);
+      final stream = await api.resolve(
+        parseQqTrack(songJson()),
+        OnlineQuality.high,
+      );
+      expectPublicTickets(['M800', 'M500']);
+      expect(stream.requestedQuality, OnlineQuality.high);
+      expect(stream.effectiveQuality, OnlineQuality.standard);
+    },
+  );
+
+  for (final filename in ['C400media001.m4a', 'M800wrongMid.mp3']) {
     test(
-      'does not accept a downgrade, trial or wrong file: $filename',
+      'rejects the trial or wrong recording on every tier: $filename',
       () async {
         http.reply = (_) async => moduleResponse({
           'midurlinfo': [
@@ -321,28 +352,25 @@ void main() {
           api.resolve(parseQqTrack(songJson()), OnlineQuality.high),
           throwsA(kind(OnlineErrorKind.unavailable)),
         );
-        expect(http.requests.length, 1);
+        expectPublicTickets(['M800', 'M500']);
       },
     );
   }
 
-  test(
-    'empty playback ticket does not probe another quality or endpoint',
-    () async {
-      http.reply = (_) async => moduleResponse({
-        'midurlinfo': [
-          {'result': 0, 'purl': ''},
-        ],
-      });
-      final api = testClient(http, clock);
-      addTearDown(api.close);
-      await expectLater(
-        api.resolve(parseQqTrack(songJson()), OnlineQuality.lossless),
-        throwsA(kind(OnlineErrorKind.unavailable)),
-      );
-      expect(http.requests.length, 1);
-    },
-  );
+  test('empty public tickets only advance through allowed App tiers', () async {
+    http.reply = (_) async => moduleResponse({
+      'midurlinfo': [
+        {'result': 0, 'purl': ''},
+      ],
+    });
+    final api = testClient(http, clock);
+    addTearDown(api.close);
+    await expectLater(
+      api.resolve(parseQqTrack(songJson()), OnlineQuality.lossless),
+      throwsA(kind(OnlineErrorKind.unavailable)),
+    );
+    expectPublicTickets(['F000', 'M800', 'M500']);
+  });
 
   test('failed vkey rows are rejected without probing another tier', () async {
     http.reply = (_) async => moduleResponse({

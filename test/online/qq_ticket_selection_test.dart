@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
+import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/online/domain/online_error.dart';
+import 'package:motif/online/domain/music_source_registry.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_network.dart' show LxMediaOpen;
 import 'package:motif/online/lx/lx_preload_budget.dart';
+import 'package:motif/online/lx/lx_selection_failure.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/qq/qq_request_protocol.dart';
@@ -19,20 +23,27 @@ import 'package:motif/online/qq/qq_track.dart';
 import '../support/lx_encoded_fixture.dart';
 import 'online_fakes.dart';
 import 'qq_auth_fakes.dart';
+import 'playback_fakes.dart';
 
 void main() {
   const high = OnlineQuality.high, file = 'M800media1.mp3';
-  QqTrack song({int? ms = 12000, String? media = 'media1', int type = 7}) =>
-      QqTrack(
-        mid: 'song1',
-        songId: 42,
-        mediaMid: media,
-        songType: type,
-        title: 'Fixture',
-        album: 'A',
-        artists: const ['A'],
-        durationMs: ms,
-      );
+  QqTrack song({
+    int? ms = 12000,
+    String? media = 'media1',
+    int type = 7,
+    OnlineQuality? onlyQuality,
+  }) => QqTrack(
+    mid: 'song1',
+    songId: 42,
+    mediaMid: media,
+    songType: type,
+    title: 'Fixture',
+    album: 'A',
+    artists: const ['A'],
+    durationMs: ms,
+    qualityCatalogKnown: onlyQuality != null,
+    qualitySizes: {?onlyQuality: 4096},
+  );
   Map<String, Object?> ticket([
     String path = file,
     String? wifi,
@@ -429,6 +440,540 @@ void main() {
     expect(opens.toSet(), hasLength(7));
     expect(opens.last.host, 'first.fixture.invalid');
   });
+  test(
+    'six rejected App candidates leave all six Web candidates eligible',
+    () async {
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        final web = params['platform'] == '20';
+        return accountModuleResponse(
+          r,
+          ticket(file, null, [
+            for (var i = 0; i < 6; i++)
+              web && i == 5
+                  ? 'https://first.fixture.invalid/'
+                  : 'https://short.${web ? 'web' : 'app'}.$i.fixture.invalid/',
+          ]),
+        );
+      };
+      await play(track);
+      expect(opens, hasLength(12));
+      expect(opens.toSet(), hasLength(12));
+      expect(opens.last.host, 'first.fixture.invalid');
+      expect(signed.requests, hasLength(2));
+    },
+  );
+  test(
+    'a proven short App candidate leaves preload budget for full Web audio',
+    () async {
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        return accountModuleResponse(
+          r,
+          ticket(file, null, [
+            params['platform'] == '20'
+                ? 'https://next.fixture.invalid/'
+                : 'https://short.fixture.invalid/',
+          ]),
+        );
+      };
+      await play(track, warm: true);
+      expect(opens.map((u) => u.host.split('.').first), ['short', 'next']);
+      expect(signed.requests, hasLength(2));
+      expect(public.requests, isEmpty);
+    },
+  );
+  test(
+    'QQ exhaustion distinguishes measured short audio from an empty Web ticket',
+    () async {
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        return accountModuleResponse(
+          r,
+          params['platform'] == '20'
+              ? ticket('')
+              : ticket(file, null, ['https://short.fixture.invalid/']),
+        );
+      };
+      await expectLater(
+        play(song(onlyQuality: high)),
+        throwsA(
+          isA<LxPlaybackSelectionFailure>()
+              .having(
+                (e) => e.audio?.issue,
+                'measured failure',
+                LxAudioCheckIssue.wrongDuration,
+              )
+              .having((e) => e.audio?.expectedMs, 'original duration', 12000)
+              .having((e) => e.candidates, 'failed candidates', 2),
+        ),
+      );
+      expect(signed.requests, hasLength(2));
+      expect(opens, hasLength(1));
+      expect(public.requests, hasLength(1));
+    },
+  );
+  test(
+    'an App format failure leaves the same-tier Web ticket eligible',
+    () async {
+      firstCdn = (_, _, s) =>
+          EncodedFixtureTransport(Uint8List(128)).open(0, null, s);
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        return accountModuleResponse(
+          r,
+          ticket(file, null, [
+            params['platform'] == '20'
+                ? 'https://next.fixture.invalid/'
+                : 'https://first.fixture.invalid/',
+          ]),
+        );
+      };
+      await play(track);
+      expect(opens.map((u) => u.host.split('.').first), ['first', 'next']);
+      expect(signed.requests, hasLength(2));
+    },
+  );
+  for (final status in [500, 502]) {
+    test(
+      'signed App HTTP $status retains diagnostic evidence and tries Web',
+      () async {
+        final recorder = DiagnosticRecorder()..setEnabled(true);
+        addTearDown(recorder.dispose);
+        signed.reply = (r) async {
+          final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+          expect((params['filename'] as List).first, file);
+          return params['platform'] == '23'
+              ? accountResponse('private response body', status: status)
+              : accountModuleResponse(r, ticket());
+        };
+        final stream = await client.resolveCancellable(
+          track,
+          high,
+          PcmCancellation(),
+          trace: recorder.begin(DiagnosticOperation.playback),
+        ) as ControlledOnlineStream;
+        addTearDown(stream.input.close);
+        expect(stream.effectiveQuality, high);
+        expect(signed.requests, hasLength(2));
+        expect(opens, hasLength(1));
+        final log = utf8.decode(recorder.export({}).bytes);
+        expect(log, isNot(contains('private response body')));
+        expect(log, isNot(contains('fixture.invalid')));
+        final event = (jsonDecode(log)['events'] as List).singleWhere(
+          (e) => e['event'] == 'qqTicketFailure',
+        );
+        expect(
+          [
+            event['ticketChannel'],
+            event['quality'],
+            event['status'],
+            event['reason'],
+          ],
+          ['app', 'high', status, 'transport'],
+        );
+      },
+    );
+  }
+  test(
+    'Web 104003 stops the account and retains earlier duration evidence',
+    () async {
+      firstShort = true;
+      signed.reply = (r) async => signed.requests.length == 1
+          ? accountModuleResponse(r, ticket())
+          : accountModuleResponse(r, {}, code: 104003);
+      await expectLater(
+        play(track),
+        throwsA(
+          isA<LxPlaybackSelectionFailure>()
+              .having(
+                (e) => e.audio?.issue,
+                'issue',
+                LxAudioCheckIssue.wrongDuration,
+              )
+              .having((e) => e.source, 'source', DiagnosticSource.qq)
+              .having((e) => e.candidates, 'failures', 2),
+        ),
+      );
+      expect(signed.requests, hasLength(2));
+      expect(opens, hasLength(1));
+    },
+  );
+  test(
+    'an invalid CDN redirect is never opened and a separate URL can play',
+    () async {
+      final body = EncodedFixtureRead(Uint8List(0), 0);
+      withBackup(
+        (_, _, _) async => FixtureRangeResponse(
+          status: 302,
+          headers: {
+            'location': ['https://127.0.0.1/$file'],
+          },
+          body: body,
+        ),
+      );
+      await play(track);
+      expect(body.closed, isTrue);
+      expect(opens.map((u) => u.host), [
+        'first.fixture.invalid',
+        'next.fixture.invalid',
+      ]);
+      expect(signed.requests, hasLength(1));
+    },
+  );
+  test('an invalid ticket row is still a protocol failure', () async {
+    signed.reply = (r) async => accountModuleResponse(r, {
+      'midurlinfo': [
+        {'result': 'bad', 'purl': file, 'songmid': track.mid},
+      ],
+    });
+    await expectLater(
+      play(track),
+      throwsA(
+        isA<QqTicketFailure>().having(
+          (e) => e.issue,
+          'issue',
+          QqTicketIssue.invalidRow,
+        ),
+      ),
+    );
+    expect(signed.requests, hasLength(1));
+    expect(opens, isEmpty);
+  });
+  for (final status in [401, 403]) {
+    for (final warm in [false, true]) {
+      test(
+        'CDN $status leaves the next ticket URL eligible (warm=$warm)',
+        () async {
+          withBackup(
+            (_, _, _) async => FixtureRangeResponse(
+              status: status,
+              headers: {},
+              body: EncodedFixtureRead(Uint8List(0), 0),
+            ),
+          );
+          await play(track, warm: warm);
+          expect(opens.map((u) => u.host.split('.').first), ['first', 'next']);
+          expect(signed.requests, hasLength(1));
+        },
+      );
+    }
+  }
+  test('all denied QQ media leaves the selected backup eligible', () async {
+    final backup = FakePlaybackSource('backup');
+    final registry = MusicSourceRegistry(
+      qq: client,
+      thirdPartySources: [
+        MusicSourceRegistration(name: 'backup', resolver: backup),
+      ],
+    );
+    addTearDown(registry.close);
+    firstCdn = (_, _, _) async => FixtureRangeResponse(
+      status: 403,
+      headers: {},
+      body: EncodedFixtureRead(Uint8List(0), 0),
+    );
+    signed.reply = (r) async {
+      final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+      return accountModuleResponse(
+        r,
+        ticket((params['filename'] as List).first as String),
+      );
+    };
+    final result = await registry.resolve(
+      track,
+      high,
+      fallbackOrder: ['backup'],
+    );
+    expect(result.sourceId, 'backup');
+    expect(signed.requests, hasLength(4));
+    expect(backup.calls, hasLength(1));
+  });
+  test(
+    'both rejected high-tier channels can yield to verified standard audio',
+    () async {
+      final files = <String>[];
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        final name = (params['filename'] as List).first as String;
+        files.add(name);
+        return accountModuleResponse(
+          r,
+          ticket(name, null, [
+            name.startsWith('M800')
+                ? 'https://short.fixture.invalid/'
+                : 'https://next.fixture.invalid/',
+          ]),
+        );
+      };
+      full = mp3Fixture(timing: true);
+      final result = await client.resolve(track, high);
+      expect(result.requestedQuality, high);
+      expect(result.effectiveQuality, OnlineQuality.standard);
+      expect(files, [file, file, 'M500media1.mp3']);
+      if (result is ControlledOnlineStream) {
+        result.input.close();
+        result.owner.cancel();
+      }
+    },
+  );
+  test(
+    'quality fallback cannot request files excluded by the exact catalog',
+    () async {
+      final files = <String>[];
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        final name = (params['filename'] as List).first as String;
+        files.add(name);
+        return accountModuleResponse(
+          r,
+          ticket(name, null, ['https://short.fixture.invalid/']),
+        );
+      };
+      final exact = QqTrack(
+        mid: track.mid,
+        songId: track.songId,
+        mediaMid: track.mediaMid,
+        songType: track.songType,
+        title: track.title,
+        artists: track.artists,
+        album: track.album,
+        durationMs: track.durationMs,
+        qualityCatalogKnown: true,
+        qualitySizes: const {high: 4096},
+      );
+      await expectLater(play(exact), throwsA(isA<LxAudioCheckFailure>()));
+      expect(files, [file, file]);
+    },
+  );
+  testWidgets('one QQ deadline bounds empty tickets across all tiers', (
+    tester,
+  ) async {
+    final entered = Completer<void>();
+    signed.reply = (r) async {
+      entered.complete();
+      await Completer<void>().future;
+      return accountModuleResponse(r, ticket());
+    };
+    final pending = client.resolve(track, high);
+    final failed = expectLater(
+      pending,
+      throwsA(
+        isA<OnlineException>().having(
+          (e) => e.kind,
+          'kind',
+          OnlineErrorKind.transport,
+        ),
+      ),
+    );
+    await tester.pump();
+    await entered.future;
+    await tester.pump(const Duration(seconds: 15));
+    await failed;
+    expect(signed.requests, hasLength(1));
+    expect(opens, isEmpty);
+  });
+  test(
+    'manual signed retry obtains new tickets after rejected cached media',
+    () async {
+      var recovered = false;
+      signed.reply = (r) async {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        return accountModuleResponse(
+          r,
+          ticket((params['filename'] as List).first as String, null, [
+            recovered
+                ? 'https://next.fixture.invalid/'
+                : 'https://short.fixture.invalid/',
+          ]),
+        );
+      };
+      await expectLater(play(track), throwsA(isA<OnlineException>()));
+      final oldTickets = signed.requests.length;
+      recovered = true;
+      // Ordinary repeats still share provisional tickets.
+      await expectLater(play(track), throwsA(isA<OnlineException>()));
+      expect(signed.requests, hasLength(oldTickets));
+      final result = await client.resolveCancellable(
+        track,
+        high,
+        PcmCancellation(),
+        manualRetry: true,
+      );
+      expect(result.effectiveQuality, high);
+      expect(signed.requests, hasLength(oldTickets + 1));
+      expect(opens.last.host, 'next.fixture.invalid');
+      if (result is ControlledOnlineStream) {
+        result.input.close();
+        result.owner.cancel();
+      }
+    },
+  );
+  test(
+    'manual anonymous retry obtains a new ticket after a transient miss',
+    () async {
+      final clock = TestClock();
+      var recovered = false;
+      final transport = FakeQqTransport()
+        ..reply = (r) async {
+          if (!recovered) {
+            throw const OnlineException(OnlineErrorKind.transport);
+          }
+          return moduleResponse(ticket());
+        };
+      final anonymous = QqMusicClient(
+        transport: transport,
+        coordinator: clock.coordinator(),
+        mediaOpen: (_, _, s) => EncodedFixtureTransport(full).open(0, null, s),
+      );
+      addTearDown(anonymous.close);
+      await expectLater(
+        anonymous.resolve(track, high),
+        throwsA(isA<OnlineException>()),
+      );
+      final attempts = transport.requests.length;
+      recovered = true;
+      await expectLater(
+        anonymous.resolve(track, high),
+        throwsA(isA<OnlineException>()),
+      );
+      expect(transport.requests, hasLength(attempts));
+      final result = await anonymous.resolveCancellable(
+        track,
+        high,
+        PcmCancellation(),
+        manualRetry: true,
+      );
+      expect(transport.requests, hasLength(attempts + 1));
+      expect(result.effectiveQuality, high);
+      if (result is ControlledOnlineStream) {
+        result.input.close();
+        result.owner.cancel();
+      }
+    },
+  );
+  test(
+    'manual anonymous retry refreshes a cached rejected media ticket',
+    () async {
+      final clock = TestClock();
+      var recovered = false;
+      final transport = FakeQqTransport()
+        ..reply = (r) async {
+          final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+          final names = params['filename'] as List?;
+          if (names == null) {
+            return moduleResponse({
+              'track_info': {
+                'mid': 'song1',
+                'id': 42,
+                'type': 7,
+                'name': 'Fixture',
+                'interval': 12,
+                'file': {'mediaMid': 'media1'},
+              },
+            });
+          }
+          return moduleResponse(
+            ticket(names.first as String, null, [
+              recovered
+                  ? 'https://next.fixture.invalid/'
+                  : 'https://short.fixture.invalid/',
+            ]),
+          );
+        };
+      final anonymous = QqMusicClient(
+        transport: transport,
+        coordinator: clock.coordinator(),
+        mediaOpen: (uri, _, s) => EncodedFixtureTransport(
+          uri.host.startsWith('short.') ? short : full,
+        ).open(0, null, s),
+      );
+      addTearDown(anonymous.close);
+      await expectLater(
+        anonymous.resolve(track, high),
+        throwsA(isA<OnlineException>()),
+      );
+      final oldTickets = transport.requests.length;
+      recovered = true;
+      await expectLater(
+        anonymous.resolve(track, high),
+        throwsA(isA<OnlineException>()),
+      );
+      expect(transport.requests, hasLength(oldTickets));
+      final result = await anonymous.resolveCancellable(
+        track,
+        high,
+        PcmCancellation(),
+        manualRetry: true,
+      );
+      expect(transport.requests, hasLength(oldTickets + 1));
+      expect(result.effectiveQuality, high);
+      if (result is ControlledOnlineStream) {
+        result.input.close();
+        result.owner.cancel();
+      }
+    },
+  );
+  test('manual signed retry revisits transient ticket failures', () async {
+    var recovered = false;
+    signed.reply = (r) async {
+      if (!recovered) {
+        throw const OnlineException(OnlineErrorKind.transport);
+      }
+      return accountModuleResponse(r, ticket());
+    };
+    await expectLater(play(track), throwsA(isA<OnlineException>()));
+    final attempts = signed.requests.length;
+    recovered = true;
+    await expectLater(play(track), throwsA(isA<OnlineException>()));
+    expect(signed.requests, hasLength(attempts));
+    final result = await client.resolveCancellable(
+      track,
+      high,
+      PcmCancellation(),
+      manualRetry: true,
+    );
+    expect(signed.requests, hasLength(attempts + 1));
+    if (result is ControlledOnlineStream) {
+      result.input.close();
+      result.owner.cancel();
+    }
+  });
+  for (final code in [104003, 98765]) {
+    test(
+      'manual ticket retry scopes the cached business refusal $code',
+      () async {
+        var recovered = false;
+        signed.reply = (r) async => accountModuleResponse(
+          r,
+          recovered ? ticket() : {},
+          code: recovered ? 0 : code,
+        );
+        await expectLater(play(track), throwsA(isA<OnlineException>()));
+        recovered = true;
+        await expectLater(play(track), throwsA(isA<OnlineException>()));
+        expect(signed.requests, hasLength(1));
+        final pending = client.resolveCancellable(
+          track,
+          high,
+          PcmCancellation(),
+          manualRetry: true,
+        );
+        if (code == 104003) {
+          final result = await pending;
+          expect(result.effectiveQuality, high);
+          expect(signed.requests, hasLength(2));
+          if (result is ControlledOnlineStream) {
+            result.input.close();
+            result.owner.cancel();
+          }
+        } else {
+          await expectLater(pending, throwsA(isA<OnlineException>()));
+          expect(signed.requests, hasLength(1));
+        }
+      },
+    );
+  }
   test('web compatibility is a single same-account same-tier ticket, not a lower tier', () async {
     signed.reply = (r) async {
       final p = ((r.jsonBody!['req_1'] as Map)['param'] as Map);
@@ -448,11 +993,23 @@ void main() {
     signed.reply = (r) async =>
         accountModuleResponse(r, ready ? ticket() : ticket(''));
     await expectLater(play(track, warm: true), throwsA(isA<QqTicketFailure>()));
-    expect(signed.requests, hasLength(2));
+    expect(signed.requests, hasLength(4));
+    expect(
+      signed.requests.map((r) {
+        final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+        return (params['platform'], (params['filename'] as List).first);
+      }),
+      [
+        ('23', file),
+        ('20', file),
+        ('23', 'M500media1.mp3'),
+        ('20', 'M500media1.mp3'),
+      ],
+    );
     expect(opens, isEmpty);
     ready = true;
     await play(track);
-    expect(signed.requests, hasLength(3));
+    expect(signed.requests, hasLength(5));
   });
   test('a soft foreground ticket miss is paced but does not hide a later valid ticket', () async {
     var ready = false;
@@ -461,7 +1018,7 @@ void main() {
     await expectLater(play(track), throwsA(isA<QqTicketFailure>()));
     ready = true;
     await play(track);
-    expect(signed.requests, hasLength(3));
+    expect(signed.requests, hasLength(5));
     expect(opens, hasLength(1));
   });
   test('a recovered redirected representation can play immediately after a short preload', () async {
@@ -469,16 +1026,26 @@ void main() {
     firstShort = true;
     signed.reply = (r) async =>
         accountModuleResponse(r, ticket('https://route.fixture.invalid/$file'));
-    await expectLater(play(track, warm: true), throwsA(isA<LxPreloadLimit>()));
+    final exact = song(onlyQuality: high);
+    await expectLater(
+      play(exact, warm: true),
+      throwsA(
+        isA<LxAudioCheckFailure>().having(
+          (e) => e.issue,
+          'issue',
+          LxAudioCheckIssue.wrongDuration,
+        ),
+      ),
+    );
     firstShort = false;
-    await play(track);
+    await play(exact);
     expect(opens.map((u) => u.host.split('.').first), [
       'route',
       'short',
       'route',
       'full',
     ]);
-    expect(signed.requests, hasLength(1));
+    expect(signed.requests, hasLength(2));
   });
   test('lookup of missing original metadata precedes the ticket and accepts authoritative type for the same numeric ID', () async {
     expectedType = 7;
@@ -645,7 +1212,7 @@ void main() {
         },
       });
       await expectLater(
-        play(song(ms: 265000)),
+        play(song(ms: 265000, onlyQuality: high)),
         throwsA(
           isA<LxAudioCheckFailure>().having(
             (e) => e.issue,
@@ -667,7 +1234,11 @@ void main() {
       );
       for (final warm in [true, false]) {
         await expectLater(
-          play(track, quality: q, warm: warm),
+          play(
+            song(onlyQuality: q),
+            quality: q,
+            warm: warm,
+          ),
           throwsA(
             isA<LxAudioCheckFailure>().having(
               (e) => e.issue,
@@ -679,12 +1250,21 @@ void main() {
       }
     });
   }
-  for (final status in [403, 429]) {
+  for (final status in [403, 429, 503]) {
     test(
       'no more candidates or other channel after protected HTTP $status',
       () async {
         signed.reply = (r) async => accountResponse({}, status: status);
         await expectLater(play(track), throwsA(isA<OnlineException>()));
+        await expectLater(
+          client.resolveCancellable(
+            track,
+            high,
+            PcmCancellation(),
+            manualRetry: true,
+          ),
+          throwsA(isA<OnlineException>()),
+        );
         expect(signed.requests, hasLength(1));
         expect(public.requests, isEmpty);
         expect(opens, isEmpty);

@@ -12,6 +12,7 @@ import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
+import 'package:motif/online/lx/lx_selection_failure.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/network/qq_http_transport.dart';
 import 'package:motif/online/qq/auth/qq_auth_client.dart';
@@ -113,6 +114,15 @@ void main() {
     budget: LxPreloadBudget(),
   );
 
+  void expectBothChannels() {
+    expect(
+      signed.requests.map(
+        (r) => (r.jsonBody!['req_1'] as Map)['param']['platform'],
+      ),
+      ['23', '20'],
+    );
+  }
+
   Map mediaEvent(
     DiagnosticRecorder recorder, {
     String event = 'qqMediaFailure',
@@ -165,7 +175,7 @@ void main() {
     ),
   ]) {
     test(
-      'signed QQ 206 records $step/$reason before mapping, without another request or raw headers',
+      'signed QQ 206 records $step/$reason without reopening a repeated URL or logging headers',
       () async {
         final recorder = DiagnosticRecorder()..setEnabled(true);
         addTearDown(recorder.dispose);
@@ -206,7 +216,7 @@ void main() {
           );
         }
         expect(event['probeBytes'], 0);
-        expect(signed.requests, hasLength(1));
+        expectBothChannels();
         expect(public.requests, isEmpty);
         expect(media.opens, hasLength(1));
       },
@@ -351,81 +361,95 @@ void main() {
       expect(media.opens, hasLength(2));
     },
   );
-  test('paused export preserves the two different failures of one signed high-quality playback', () async {
-    final recorder = DiagnosticRecorder()..setEnabled(true);
-    addTearDown(recorder.dispose);
-    // Valid synthetic MP3 bytes, but the simulated CDN labels them as text.
-    final source = await open(
-      loggedIn: true,
-      mediaOverrides: {
-        'content-type': ['text/plain'],
-      },
-    );
-    signed.reply = (r) async => accountModuleResponse(r, {
-      'midurlinfo': [
-        {
-          'result': 0,
-          'songmid': track.mid,
-          'purl': 'M800${track.mediaMid}.mp3',
+  test(
+    'paused export preserves media, lower ticket and backup failures',
+    () async {
+      final recorder = DiagnosticRecorder()..setEnabled(true);
+      addTearDown(recorder.dispose);
+      // Valid synthetic MP3 bytes, but the simulated CDN labels them as text.
+      final source = await open(
+        loggedIn: true,
+        mediaOverrides: {
+          'content-type': ['text/plain'],
         },
-      ],
-      'sip': ['https://audio.fixture.invalid/'],
-    });
-    final backup = FakePlaybackSource('backup')
-      ..reply = (_, _) async => throw const LxRequestException.certificate(
-        LxCertificateHint.untrustedIssuer,
       );
-    final registry = MusicSourceRegistry(
-      qq: source,
-      thirdPartySources: [
-        MusicSourceRegistration(name: 'backup', resolver: backup),
-      ],
-    );
-    addTearDown(registry.close);
-    final trace = recorder.begin(DiagnosticOperation.playback)!;
-    await expectLater(
-      registry.resolve(
-        track,
-        OnlineQuality.high,
-        fallbackOrder: ['backup'],
-        trace: trace,
-      ),
-      throwsA(isA<LxRequestException>()),
-    );
-    recorder.setEnabled(false);
-    final events =
-        jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
-    expect(events.every((e) => e['operationId'] == trace.id), isTrue);
-    expect(
-      events.map((e) => e['event']),
-      containsAllInOrder([
-        'sourceRequest',
-        'lxMediaResponse',
-        'qqMediaFailure',
-        'sourceFailure',
-        'sourceFallback',
-        'sourceRequest',
-        'sourceFailure',
-      ]),
-    );
-    final response = events.firstWhere((e) => e['event'] == 'lxMediaResponse');
-    expect(response['status'], 206);
-    expect(response['source'], 'qq');
-    final qq = mediaEvent(recorder);
-    expect(
-      [qq['stage'], qq['reason'], qq['signedTicket'], qq['quality']],
-      ['contentType', 'format', true, 'high'],
-    );
-    expect(
-      events
-          .where((e) => e['event'] == 'sourceFailure')
-          .map((e) => e['reason']),
-      ['unsupportedFormat', 'certificate'],
-    );
-    expect(events.last['certificateHint'], 'untrustedIssuer');
-    expect(media.opens, hasLength(1));
-    expect(backup.calls, hasLength(1));
-  });
+      signed.reply = (r) async => accountModuleResponse(r, {
+        'midurlinfo': [
+          {
+            'result': 0,
+            'songmid': track.mid,
+            'purl': 'M800${track.mediaMid}.mp3',
+          },
+        ],
+        'sip': ['https://audio.fixture.invalid/'],
+      });
+      final backup = FakePlaybackSource('backup')
+        ..reply = (_, _) async => throw const LxRequestException.certificate(
+          LxCertificateHint.untrustedIssuer,
+        );
+      final registry = MusicSourceRegistry(
+        qq: source,
+        thirdPartySources: [
+          MusicSourceRegistration(name: 'backup', resolver: backup),
+        ],
+      );
+      addTearDown(registry.close);
+      final trace = recorder.begin(DiagnosticOperation.playback)!;
+      await expectLater(
+        registry.resolve(
+          track,
+          OnlineQuality.high,
+          fallbackOrder: ['backup'],
+          trace: trace,
+        ),
+        throwsA(isA<LxRequestException>()),
+      );
+      recorder.setEnabled(false);
+      final events =
+          jsonDecode(utf8.decode(recorder.export({}).bytes))['events'] as List;
+      expect(events.every((e) => e['operationId'] == trace.id), isTrue);
+      expect(
+        events.map((e) => e['event']),
+        containsAllInOrder([
+          'sourceRequest',
+          'lxMediaResponse',
+          'qqMediaFailure',
+          'sourceFailure',
+          'sourceFallback',
+          'sourceRequest',
+          'sourceFailure',
+        ]),
+      );
+      final response = events.firstWhere(
+        (e) => e['event'] == 'lxMediaResponse',
+      );
+      expect(response['status'], 206);
+      expect(response['source'], 'qq');
+      final qq = mediaEvent(recorder);
+      expect(
+        [qq['stage'], qq['reason'], qq['signedTicket'], qq['quality']],
+        ['contentType', 'format', true, 'high'],
+      );
+      expect(
+        events
+            .where((e) => e['event'] == 'sourceFailure')
+            .map((e) => e['reason']),
+        ['unavailable', 'certificate'],
+      );
+      expect(
+        events
+            .where((e) => e['event'] == 'qqTicketFailure')
+            .map((e) => [e['quality'], e['ticketChannel'], e['reason']]),
+        [
+          ['standard', 'app', 'differentFile'],
+          ['standard', 'web', 'differentFile'],
+        ],
+      );
+      expect(events.last['certificateHint'], 'untrustedIssuer');
+      expect(media.opens, hasLength(1));
+      expect(backup.calls, hasLength(1));
+    },
+  );
   test('pausing then restarting capture never publishes a late QQ media failure from the old trace', () async {
     final recorder = DiagnosticRecorder()..setEnabled(true);
     addTearDown(recorder.dispose);
@@ -646,7 +670,19 @@ void main() {
         media = EncodedFixtureTransport(
           mp3Fixture(id3: false).sublist(0, 417 * 150),
         );
-        await expectLater(warm(source), throwsA(isA<LxPreloadLimit>()));
+        await expectLater(
+          warm(source),
+          throwsA(
+            isA<LxAudioCheckFailure>()
+                .having(
+                  (e) => e.issue,
+                  'issue',
+                  LxAudioCheckIssue.wrongDuration,
+                )
+                .having((e) => e.expectedMs, 'original', 12000)
+                .having((e) => e.measuredMs?.round(), 'preview', 3918),
+          ),
+        );
         final result = await registry.resolve(
           track,
           OnlineQuality.standard,
@@ -688,7 +724,7 @@ void main() {
       );
       expect(result.sourceId, 'backup');
       expect(backup.calls, hasLength(1));
-      expect(signed.requests, hasLength(1));
+      expectBothChannels();
       expect(media.readers.single.closed, isTrue);
     },
   );
@@ -713,7 +749,7 @@ void main() {
         );
         expect(media.readers.single.closed, isTrue);
       }
-      expect(signed.requests, hasLength(1));
+      expectBothChannels();
     },
   );
   test(
@@ -753,7 +789,7 @@ void main() {
         throwsA(kind(OnlineErrorKind.unsupportedFormat)),
       );
       expect(media.readers.single.closed, isTrue);
-      expect(signed.requests, hasLength(1));
+      expectBothChannels();
     },
   );
   test(
@@ -815,7 +851,17 @@ void main() {
       await expectLater(
         source.resolve(track, quality),
         throwsA(
-          isA<LxAudioCheckFailure>().having((e) => e.issue, 'issue', issue),
+          quality == OnlineQuality.standard
+              ? isA<LxAudioCheckFailure>().having(
+                  (e) => e.issue,
+                  'issue',
+                  issue,
+                )
+              : isA<LxPlaybackSelectionFailure>().having(
+                  (e) => e.audio?.issue,
+                  'rejected audio',
+                  issue,
+                ),
         ),
       );
       expect(media.readers.single.closed, isTrue);
@@ -856,9 +902,18 @@ void main() {
         'sip': ['https://audio.fixture.invalid/'],
       });
       final source = await open();
+      final rejected = throwsA(
+        isA<LxPlaybackSelectionFailure>()
+            .having(
+              (e) => e.audio?.issue,
+              'codec',
+              LxAudioCheckIssue.wrongCodec,
+            )
+            .having((e) => e.candidates, 'media and two mismatched tickets', 3),
+      );
       await expectLater(
         source.resolve(track, OnlineQuality.lossless),
-        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+        rejected,
       );
       await expectLater(
         source.preload(
@@ -867,7 +922,7 @@ void main() {
           PcmCancellation(),
           budget: LxPreloadBudget(),
         ),
-        throwsA(kind(OnlineErrorKind.unsupportedFormat)),
+        rejected,
       );
       expect(media.readers, hasLength(2));
       expect(media.readers.every((r) => r.closed), isTrue);

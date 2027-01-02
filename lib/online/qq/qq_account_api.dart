@@ -407,6 +407,7 @@ class QqAccountApi {
     bool collectionPage = false,
     Duration ttl = const Duration(minutes: 5),
     bool refresh = false,
+    bool retrySoftFailure = false,
     QqSessionSnapshot? captured,
     PcmCancellation? observer,
     void Function(Map<String, Object?>)? validateData,
@@ -458,6 +459,7 @@ class QqAccountApi {
             cacheKey,
             ttl: ttl,
             refresh: refresh,
+            retrySoftFailure: retrySoftFailure,
             speculative: speculative,
             request: send,
           )
@@ -1187,6 +1189,7 @@ class QqAccountApi {
     PcmCancellation? speculative,
     PcmCancellation? observer,
     bool web = false,
+    bool manualRetry = false,
   }) async {
     if (!validQqMid(track.mid) ||
         track.songType < 0 ||
@@ -1221,6 +1224,8 @@ class QqAccountApi {
       observer: observer,
       validateData: (data) => qqPlaybackCandidates(data, track, quality),
       ttl: const Duration(seconds: 30),
+      refresh: manualRetry,
+      retrySoftFailure: manualRetry,
       captured: snapshot,
       speculative: speculative,
     );
