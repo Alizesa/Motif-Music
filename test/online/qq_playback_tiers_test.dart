@@ -303,6 +303,105 @@ void main() {
       high,
     );
   });
+  test('a cold non-member downgrade keeps backups eligible after a decoder failure', () async {
+    final sessions = await signedSession(MemoryQqVault());
+    final signed = FakeQqAccountTransport()
+      ..reply = (request) async {
+        if (request.jsonBody!.containsKey('membership')) {
+          return accountModuleResponse(request, {
+            'identity': {'vip': 0},
+          });
+        }
+        return accountModuleResponse(request, {
+          'midurlinfo': [
+            {'result': 0, 'purl': 'M500media1.mp3'},
+          ],
+          'sip': ['https://audio.fixture.invalid/'],
+        });
+      };
+    final clock = TestClock();
+    final api = QqAccountApi(
+      sessions: sessions,
+      transport: signed,
+      now: clock.now,
+      coordinator: clock.coordinator(),
+      monitorMembership: true,
+    );
+    final qq = QqMusicClient(
+      accountApi: api,
+      transport: FakeQqTransport(),
+      mediaOpen: (_, _, scope) =>
+          EncodedFixtureTransport(mp3Fixture(timing: true))
+              .open(0, null, scope),
+    );
+    final backup = FakePlaybackSource('backup');
+    final registry = MusicSourceRegistry(
+      qq: qq,
+      policyChanges: api.membershipChanges,
+      thirdPartySources: [
+        MusicSourceRegistration(name: 'Backup', resolver: backup),
+      ],
+    );
+    addTearDown(() async {
+      registry.close();
+      qq.close();
+      api.close();
+      await sessions.close();
+    });
+    var changes = 0;
+    registry.changes.addListener(() => changes++);
+    final track = _song({std: 123, high: 456});
+    final recovery = PlaybackRecovery();
+    Future<OnlineStream> resolve() => registry.resolve(
+      track,
+      high,
+      fallbackOrder: ['backup'],
+      recovery: recovery,
+    );
+    final first = await resolve() as ControlledOnlineStream;
+    expect(first.effectiveQuality, std);
+    expect(first.accountStandardOnly, isTrue);
+    expect(changes, 1);
+    first.owner.cancel();
+    first.input.close();
+    recovery.reject(first);
+    expect((await resolve()).sourceId, 'backup');
+    expect(backup.calls.single.$2, high);
+  });
+
+  test(
+    'revoking a registered source still invalidates decoder recovery',
+    () async {
+      final registry = MusicSourceRegistry(qq: FakePlaybackSource('qq'));
+      addTearDown(registry.close);
+      registry.registerManaged(
+        MusicSourceRegistration(
+          name: 'Script',
+          resolver: FakePlaybackSource('script'),
+        ),
+      );
+      final recovery = PlaybackRecovery();
+      Future<OnlineStream> resolve() => registry.resolve(
+        _song({std: 123}),
+        std,
+        fallbackOrder: ['script'],
+        recovery: recovery,
+      );
+      recovery.reject(await resolve());
+      registry.revokeManaged('script');
+      await expectLater(
+        resolve(),
+        throwsA(
+          isA<OnlineException>().having(
+            (e) => e.kind,
+            'kind',
+            OnlineErrorKind.closed,
+          ),
+        ),
+      );
+    },
+  );
+
   for (final detail in [
     'lossless',
     'absent',

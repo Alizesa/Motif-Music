@@ -35,7 +35,7 @@ final class PlaybackRecovery {
   final _retried = <String>{};
   final _retired = <String>{};
   LxBackendSelection? _backends;
-  int? _revision;
+  int? _registrationRevision;
 
   bool get reselecting => _retried.isNotEmpty || _retired.isNotEmpty;
   bool _rejects(Uri url) => _rejected.any((media) => media.contains(url));
@@ -84,6 +84,15 @@ class MusicSourceRegistry {
   final Map<String, MusicSourceRegistration> _managed = {};
   final _changes = ValueNotifier(0);
   Listenable get changes => _changes;
+
+  // Policy changes invalidate preloads, including a membership result learned
+  // from QQ itself. Only a change of providers invalidates foreground recovery.
+  int _registrationRevision = 0;
+  void _registrationsChanged() {
+    _registrationRevision++;
+    _changes.value++;
+  }
+
   List<MusicSourceRegistration> get sources =>
       List.unmodifiable([..._builtIn, ..._managed.values]);
   Future<void> Function()? loadManaged;
@@ -253,14 +262,14 @@ class MusicSourceRegistry {
       throw StateError('LX registration unavailable');
     }
     _managed[source.id] = source;
-    _changes.value++;
+    _registrationsChanged();
   }
 
   void revokeManaged(String id) {
     final source = _managed.remove(id);
     if (source == null) return;
     source.resolver.close();
-    _changes.value++;
+    _registrationsChanged();
   }
 
   List<PlaybackUrlResolver> _orderedPlaybackSources(
@@ -472,11 +481,11 @@ class MusicSourceRegistry {
       _checkActive(checkActive);
       cancellation?.check();
     }
-    if (recovery?._revision case final previous?
-        when previous != _changes.value) {
+    if (recovery?._registrationRevision case final previous?
+        when previous != _registrationRevision) {
       throw const OnlineException(OnlineErrorKind.closed);
     }
-    recovery?._revision = _changes.value;
+    recovery?._registrationRevision = _registrationRevision;
     final backends =
         recovery?._backends ??
         LxBackendSelection(
@@ -728,7 +737,7 @@ class MusicSourceRegistry {
     }
     unawaited(_policy?.cancel());
     _managed.clear();
-    _changes.value++;
+    _registrationsChanged();
     _changes.dispose();
   }
 }
