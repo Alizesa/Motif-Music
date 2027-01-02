@@ -6,6 +6,7 @@ import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
+import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/qq/qq_track.dart';
 import 'package:motif/online/qq/qq_response_parser.dart';
 
@@ -352,6 +353,93 @@ void main() {
     now = now.add(const Duration(seconds: 31));
     wire.status = 200;
     expect(await match(LxPlatform.kw), isNotNull);
+  });
+  test('playback skips a limited catalog while retaining its cooldown across retries', () async {
+    Future<LxPlatformMatch> lookup(
+      LxPlatform platform, {
+      bool refresh = false,
+    }) => catalog.match(
+      platform,
+      catalogTrack(),
+      OnlineQuality.lossless,
+      PcmCancellation(),
+      playback: true,
+      refreshMiss: refresh,
+    );
+    final limited = isA<LxPlatformCatalogFailure>()
+        .having((e) => e.platform, 'platform', LxPlatform.kw)
+        .having((e) => e.kind, 'kind', OnlineErrorKind.rateLimited)
+        .having(canTryNextSource, 'can advance', isTrue);
+    wire.status = 429;
+    await expectLater(lookup(LxPlatform.kw), throwsA(limited));
+    wire.status = 200;
+    expect((await lookup(LxPlatform.kg)).music, isNotNull);
+    await expectLater(lookup(LxPlatform.kw, refresh: true), throwsA(limited));
+    expect(wire.queries, [LxPlatform.kw, LxPlatform.kg]);
+    now = now.add(const Duration(seconds: 31));
+    expect((await lookup(LxPlatform.kw)).music, isNotNull);
+    expect(wire.queries, [LxPlatform.kw, LxPlatform.kg, LxPlatform.kw]);
+  });
+  test(
+    'playback shares a refused catalog page without disabling another platform',
+    () async {
+      final selection = LxCatalogSelection();
+      Future<LxPlatformMatch> lookup(LxPlatform platform) => catalog.match(
+        platform,
+        catalogTrack(),
+        OnlineQuality.lossless,
+        PcmCancellation(),
+        playback: true,
+        selection: selection,
+      );
+      final refused = isA<LxPlatformCatalogFailure>()
+          .having((e) => e.platform, 'platform', LxPlatform.kw)
+          .having((e) => e.kind, 'kind', OnlineErrorKind.rejected);
+      wire.status = 403;
+      await expectLater(lookup(LxPlatform.kw), throwsA(refused));
+      wire.status = 200;
+      await expectLater(lookup(LxPlatform.kw), throwsA(refused));
+      expect((await lookup(LxPlatform.kg)).music, isNotNull);
+      expect(wire.queries, [LxPlatform.kw, LxPlatform.kg]);
+      expect(
+        canTryNextSource(const OnlineException(OnlineErrorKind.rejected)),
+        isFalse,
+      );
+      expect(
+        canTryNextSource(const OnlineException(OnlineErrorKind.rateLimited)),
+        isFalse,
+      );
+    },
+  );
+  test('malformed search results only retire the playback platform', () async {
+    wire.rows.remove(LxPlatform.kw);
+    final selection = LxCatalogSelection();
+    Future<LxPlatformMatch> lookup({required bool playback}) => catalog.match(
+      LxPlatform.kw,
+      catalogTrack(),
+      OnlineQuality.high,
+      PcmCancellation(),
+      playback: playback,
+      selection: selection,
+    );
+    await expectLater(
+      lookup(playback: true),
+      throwsA(
+        isA<LxPlatformCatalogFailure>()
+            .having((e) => e.kind, 'failure', OnlineErrorKind.malformedResponse)
+            .having(canTryNextSource, 'can advance', isTrue),
+      ),
+    );
+    await expectLater(
+      lookup(playback: false),
+      throwsA(
+        isA<OnlineException>()
+            .having((e) => e.kind, 'failure', OnlineErrorKind.malformedResponse)
+            .having(canTryNextSource, 'can advance', isFalse),
+      ),
+    );
+    expect(wire.queries, [LxPlatform.kw]);
+    expect(wire.bodies.single.closed, isTrue);
   });
   test(
     'oversized reply and group truncation fail closed and close the body',

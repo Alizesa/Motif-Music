@@ -64,6 +64,7 @@ final class LxPlatformCatalog {
     PcmCancellation cancellation, {
     bool allowQualityFallback = false,
     bool refreshMiss = false,
+    bool playback = false,
     Set<OnlineQuality>? supportedQualities,
     LxCatalogSelection? selection,
   }) async {
@@ -137,7 +138,11 @@ final class LxPlatformCatalog {
     );
     final now = _now();
     if (_cooldown[platform]?.isAfter(now) ?? false) {
-      throw const OnlineException(OnlineErrorKind.rateLimited);
+      final error = OnlineException(
+        OnlineErrorKind.rateLimited,
+        retryAt: _cooldown[platform],
+      );
+      throw playback ? LxPlatformCatalogFailure(platform, error) : error;
     }
     final cached = _cache[key];
     if (cached != null &&
@@ -153,7 +158,23 @@ final class LxPlatformCatalog {
     final pages = selection?._pages;
     final reused = pages?.containsKey(uri) ?? false;
     Future<List<_Song>> load() => _query(platform, uri, cancellation);
-    final rows = await (pages?.putIfAbsent(uri, load) ?? load());
+    final List<_Song> rows;
+    try {
+      rows = await (pages?.putIfAbsent(uri, load) ?? load());
+    } on OnlineException catch (error) {
+      cancellation.check();
+      // A malformed search page cannot be fixed by changing the requested
+      // tier. In particular, an ordered call may cover only this platform.
+      if (playback &&
+          const {
+            OnlineErrorKind.rejected,
+            OnlineErrorKind.rateLimited,
+            OnlineErrorKind.malformedResponse,
+          }.contains(error.kind)) {
+        throw LxPlatformCatalogFailure(platform, error);
+      }
+      rethrow;
+    }
     cancellation.check();
     _Match result = (
       reason: LxMatchReason.missingQuality,
@@ -197,8 +218,9 @@ final class LxPlatformCatalog {
       );
       scope.check();
       if (reply.status == 429) {
-        _cooldown[platform] = _now().add(const Duration(seconds: 30));
-        throw const OnlineException(OnlineErrorKind.rateLimited);
+        final until = _now().add(const Duration(seconds: 30));
+        _cooldown[platform] = until;
+        throw OnlineException(OnlineErrorKind.rateLimited, retryAt: until);
       }
       if (reply.status == 401 || reply.status == 403 || reply.status == 407) {
         throw const OnlineException(OnlineErrorKind.rejected);
