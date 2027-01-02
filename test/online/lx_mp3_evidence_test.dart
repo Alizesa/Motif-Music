@@ -24,8 +24,12 @@ Uint8List _frames(int count, int Function(int) bitrate) {
     final pad = rem ~/ 44100;
     rem %= 44100;
     out.add(
-      Uint8List(144000 * k ~/ 44100 + pad)
-        ..setAll(0, [255, 251, (k == 320 ? 224 : 144) + 2 * pad, 0]),
+      Uint8List(144000 * k ~/ 44100 + pad)..setAll(0, [
+        255,
+        251,
+        const {32: 16, 80: 96, 128: 144, 320: 224}[k]! + 2 * pad,
+        0,
+      ]),
     );
   }
   return out.takeBytes();
@@ -180,8 +184,11 @@ void main() {
         );
         final wire = EncodedFixtureTransport(bytes);
         (await openLxAudio(wire, PcmCancellation(), check: playback)).close();
-        expect(wire.opens, [(0, null)]);
-        expect(wire.readers.single.offset, 3 * 417 + 4);
+        expect(wire.opens, [
+          (0, null),
+          if (marker != 'Info') (bytes.length - 128, wire.tag),
+        ]);
+        expect(wire.readers.first.offset, 3 * 417 + 4);
         await expectLater(
           downloadLxAudio(
             EncodedFixtureTransport(bytes),
@@ -209,6 +216,123 @@ void main() {
   }
   for (final marker in ['Xing', 'VBRI']) {
     test(
+      '$marker bitrate excludes APEv2 artwork and ID3v1 from a complete VBR track',
+      () async {
+        final audio = _frames(921, (i) => i > 0 && (i - 1) % 92 < 45 ? 80 : 32)
+          ..setAll(36, marker.codeUnits);
+        ByteData.sublistView(audio)
+          ..setUint32(40, 3)
+          ..setUint32(marker == 'VBRI' ? 50 : 44, 920)
+          ..setUint32(marker == 'VBRI' ? 46 : 48, audio.length);
+        final tagged =
+            (BytesBuilder(copy: false)
+                  ..add(audio)
+                  ..add(_ape(432432))
+                  ..add(Uint8List(128)..setAll(0, 'TAG'.codeUnits)))
+                .takeBytes();
+        const ms = 920 * 1152 * 1000 / 44100;
+        expect(audio.length * 8000 / ms, closeTo(55500, 100));
+        expect(tagged.length * 8000 / ms, closeTo(199500, 100));
+        for (final (bytes, warm) in [
+          (audio, false),
+          (tagged, false),
+          (tagged, true),
+        ]) {
+          final wire = EncodedFixtureTransport(bytes);
+          final info = LxMediaInspection();
+          final input = await openLxAudio(
+            wire,
+            PcmCancellation(),
+            preload: warm ? LxPreloadBudget() : null,
+            check: LxAudioCheck(
+              24000,
+              playbackQuality: OnlineQuality.standard,
+              inspection: info,
+            ),
+          ) as ControlledEncodedInput;
+          expect(info.audioBitrate, closeTo(55500, 100));
+          expect(info.measuredMs, ms.round());
+          expect(info.timingMethod, Mp3TimingMethod.header);
+          expect(info.probeBytes, lessThan(warm ? 70 * 1024 : 4096));
+          expect(wire.opens.length, lessThanOrEqualTo(5));
+          expect(
+            wire.opens.skip(1).every((range) => range.$2 == wire.tag),
+            isTrue,
+          );
+          expect(input.size, bytes.length);
+          input.close();
+          expect(wire.readers.every((reader) => reader.closed), isTrue);
+        }
+        await expectLater(
+          openLxAudio(
+            EncodedFixtureTransport(tagged),
+            PcmCancellation(),
+            check: const LxAudioCheck(
+              24000,
+              playbackQuality: OnlineQuality.high,
+            ),
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (error) => error.issue,
+              'issue',
+              LxAudioCheckIssue.wrongQuality,
+            ),
+          ),
+        );
+        final unvalidated = EncodedFixtureTransport(tagged)
+          ..tag = null
+          ..ranges = false;
+        await expectLater(
+          openLxAudio(
+            unvalidated,
+            PcmCancellation(),
+            check: const LxAudioCheck(
+              24000,
+              playbackQuality: OnlineQuality.standard,
+            ),
+            preload: LxPreloadBudget(),
+          ),
+          throwsA(isA<LxPreloadLimit>()),
+        );
+        final counted = LxMediaInspection();
+        (await openLxAudio(
+          unvalidated,
+          PcmCancellation(),
+          check: LxAudioCheck(
+            24000,
+            playbackQuality: OnlineQuality.standard,
+            inspection: counted,
+          ),
+        )).close();
+        expect(counted.timingMethod, Mp3TimingMethod.countedFrames);
+        expect(counted.audioBitrate, closeTo(55500, 100));
+        expect(unvalidated.opens, [(0, null), (0, null)]);
+        expect(unvalidated.readers.every((reader) => reader.closed), isTrue);
+
+        final changed = EncodedFixtureTransport(tagged);
+        await expectLater(
+          openLxAudio(
+            _Changed(changed),
+            PcmCancellation(),
+            check: const LxAudioCheck(
+              24000,
+              playbackQuality: OnlineQuality.standard,
+            ),
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (error) => error.issue,
+              'issue',
+              LxAudioCheckIssue.unknownVbrDuration,
+            ),
+          ),
+        );
+        expect(changed.readers.every((reader) => reader.closed), isTrue);
+      },
+    );
+
+    test(
       'a fast $marker intro and a small size drift do not force a full VBR read',
       () async {
         final bytes = _frames(921, (i) => i.isOdd ? 320 : 128)
@@ -233,7 +357,7 @@ void main() {
           input.close();
           expect(info.timingMethod, Mp3TimingMethod.header);
           expect(info.probeBytes, lessThan(4096));
-          expect(wire.opens, [(0, null)]);
+          expect(wire.opens, [(0, null), (bytes.length - 128, wire.tag)]);
         }
       },
     );
@@ -546,16 +670,20 @@ void main() {
         expect(info.measuredMs, (461 * 1152 * 1000 / 44100).round());
         expect(info.probeBytes, lessThan(4096));
         final reader = await input.openAt(0, PcmCancellation());
+        final prefixEnd = wire.readers.first.offset;
         final prefix = await reader.read(4096);
-        expect(prefix, bytes.sublist(_leading, info.probeBytes));
-        expect(
-          await reader.read(32),
-          bytes.sublist(info.probeBytes, info.probeBytes + 32),
-        );
+        expect(prefix, bytes.sublist(_leading, prefixEnd));
+        expect(await reader.read(32), bytes.sublist(prefixEnd, prefixEnd + 32));
         reader.close();
         input.close();
-        expect(wire.opens, [(0, null)]);
-        expect(wire.readers.single.closed, isTrue);
+        expect(wire.opens, [
+          (0, null),
+          if (vbr) ...[
+            (bytes.length - 128, wire.tag),
+            (bytes.length - 256, wire.tag),
+          ],
+        ]);
+        expect(wire.readers.every((reader) => reader.closed), isTrue);
       },
     );
   }

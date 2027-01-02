@@ -95,6 +95,50 @@ Future<Uint8List> _countMp3(
   return all;
 }
 
+/// Read a bounded window from the same strongly validated representation.
+Future<Uint8List> _readMp3Range(
+  _Probe probe,
+  FixtureRangeTransport transport,
+  String validator,
+  int offset,
+  int size,
+  int p,
+  int n,
+) async {
+  final work = probe.cancellation, budget = probe.budget;
+  if (p < 0 ||
+      n <= 0 ||
+      p + n > size ||
+      n > _mp3SuffixBytes ||
+      (budget != null && !budget.reserveMedia(n))) {
+    if (budget != null) throw const LxPreloadLimit();
+    throw _unknownMp3;
+  }
+  final scope = PcmCancellation();
+  final detach = work.listen(scope.cancel);
+  final timer = Timer(_tailTimeout, scope.cancel);
+  FixtureRangeResponse? r;
+  try {
+    r = await scope.until<FixtureRangeResponse>(
+      transport.open(offset + p, validator, scope),
+      discard: (late) => late.body.close(),
+    );
+    _requireMediaStatus(r.status, checked: true);
+    if (r.status != 206) throw _unknownMp3;
+    final e = _envelope(r, offset + p);
+    if (e.size != offset + size || e.tag != validator) throw _unknownMp3;
+    return await _Probe(r.body, scope, inspection: probe.inspection).read(n);
+  } on PcmCancelled {
+    work.check();
+    throw _unknownMp3;
+  } finally {
+    timer.cancel();
+    detach();
+    r?.body.close();
+    scope.cancel();
+  }
+}
+
 Future<Uint8List> _withoutCount(
   LxAudioCheck check,
   _Probe probe,
@@ -109,7 +153,7 @@ Future<Uint8List> _withoutCount(
   bool constant, {
   required bool countVbr,
 }) async {
-  final work = probe.cancellation, budget = probe.budget;
+  final budget = probe.budget;
   final remaining = size - prefix.length;
   // An ETag authenticates a representation but cannot establish VBR timing
   // from samples. Use the same bounded count as for files without a validator.
@@ -128,40 +172,8 @@ Future<Uint8List> _withoutCount(
     if (budget != null) throw const LxPreloadLimit();
     throw _unknownMp3;
   }
-  final total = offset + size;
-  Future<Uint8List> read(int p, int n) async {
-    if (p < 0 ||
-        n <= 0 ||
-        p + n > size ||
-        n > _mp3SuffixBytes ||
-        (budget != null && !budget.reserveMedia(n))) {
-      if (budget != null) throw const LxPreloadLimit();
-      throw _unknownMp3;
-    }
-    final scope = PcmCancellation();
-    final detach = work.listen(scope.cancel);
-    final timer = Timer(const Duration(seconds: 3), scope.cancel);
-    FixtureRangeResponse? r;
-    try {
-      r = await scope.until<FixtureRangeResponse>(
-        transport.open(offset + p, validator, scope),
-        discard: (late) => late.body.close(),
-      );
-      _requireMediaStatus(r.status, checked: true);
-      if (r.status != 206) throw _unknownMp3;
-      final e = _envelope(r, offset + p);
-      if (e.size != total || e.tag != validator) throw _unknownMp3;
-      return await _Probe(r.body, scope, inspection: inspection).read(n);
-    } on PcmCancelled {
-      work.check();
-      throw _unknownMp3;
-    } finally {
-      timer.cancel();
-      detach();
-      r?.body.close();
-      scope.cancel();
-    }
-  }
+  Future<Uint8List> read(int p, int n) =>
+      _readMp3Range(probe, transport, validator, offset, size, p, n);
 
   inspection?.timingStep = Mp3TimingStep.trailingTags;
   // One checked range can supply both the tag delimiter and the terminal

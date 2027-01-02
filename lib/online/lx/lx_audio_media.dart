@@ -722,8 +722,52 @@ Future<Uint8List> _checkMp3(
       );
     }
   }
-  // Trailing artwork contributes to the response size, never the CBR tier.
-  final bps = cbrInfo ? audioFrame.kbps * 1000.0 : payload * 8000 / ms;
+  var bitrateBytes = payload;
+  if (playback && !cbrInfo) {
+    if (!check.durationMatches(ms)) {
+      inspection?.observeMeasurement('mp3', ms);
+      check.verifyDuration(ms);
+    }
+    // VBR has no single frame bitrate. Verify its audio boundary before using
+    // the response size, which can include a large APEv2 picture and ID3v1.
+    if (validator == null) {
+      final remaining = audioBytes - parts.length;
+      final budget = probe.budget;
+      if (budget != null &&
+          (remaining > budget.mediaBytesLeft ||
+              probe.offset + remaining > _preloadFirstResponseLimit)) {
+        throw const LxPreloadLimit();
+      }
+      if (audioBytes > lxMaximumAudioMetadata - id3Bytes) throw _unknownMp3;
+      return _countMp3(
+        check,
+        probe,
+        parts.takeBytes(),
+        audioBytes,
+        first,
+        first.size,
+      );
+    }
+    inspection?.timingStep = Mp3TimingStep.trailingTags;
+    final end = await _mpegEnd(
+      audioBytes,
+      (p, n) => _readMp3Range(
+        probe,
+        transport,
+        validator,
+        id3Bytes,
+        audioBytes,
+        p,
+        n,
+      ),
+    );
+    bitrateBytes = math.min(payload, end);
+    if (bitrateBytes < parts.length + next.size - 4) {
+      invalid(Mp3TimingIssue.payloadBounds);
+    }
+  }
+  // Trailing artwork contributes to the response size, never the audio tier.
+  final bps = cbrInfo ? audioFrame.kbps * 1000.0 : bitrateBytes * 8000 / ms;
   inspection?.observeMp3Timing(Mp3TimingMethod.header, bps);
   if (bps < (first.version == 3 ? 32000 : 8000) * .98) {
     invalid(Mp3TimingIssue.frameDensity);

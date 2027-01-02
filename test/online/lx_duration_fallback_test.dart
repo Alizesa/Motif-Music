@@ -65,10 +65,26 @@ void main() {
         }
         final info = LxMediaInspection();
         final reader = EncodedFixtureRead(head, 0);
+        EncodedFixtureRead? tail;
         final wire = LxMediaTransport(
           Uri.https('audio.fixture.invalid', '/stream'),
           PcmCancellation(),
           open: (_, headers, _) async {
+            if (headers['range'] != 'bytes=0-') {
+              expectSync(fullClock, isTrue);
+              expectSync(headers['range'], 'bytes=${total - 128}-');
+              expectSync(headers['if-range'], '"same"');
+              return FixtureRangeResponse(
+                status: 206,
+                headers: {
+                  'content-length': ['128'],
+                  'content-range': ['bytes ${total - 128}-${total - 1}/$total'],
+                  'content-type': ['audio/mpeg'],
+                  'etag': ['"same"'],
+                },
+                body: tail = EncodedFixtureRead(Uint8List(128), 0),
+              );
+            }
             expectSync(headers['range'], 'bytes=0-');
             return FixtureRangeResponse(
               status: 206,
@@ -110,7 +126,8 @@ void main() {
           expect(info.measuredMs, 24607);
         }
         expect(reader.closed, isTrue);
-        expect(info.probeBytes, 790);
+        expect(tail?.closed, fullClock ? isTrue : isNull);
+        expect(info.probeBytes, 790 + (fullClock ? 128 : 0));
         expect(info.contentLength, 148117);
         expect(info.rangeEnd, 148116);
         expect(info.rangeTotal, total);

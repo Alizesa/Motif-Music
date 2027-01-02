@@ -72,10 +72,13 @@ void main() {
           expect(info.timingMethod, Mp3TimingMethod.header);
           expect(info.timingIssue, isNull);
           expect(input.size, _bytes - _id3);
-          expect(wire.opens, [(0, null)]);
-          expect(wire.readers.single.offset, _id3 + 3 * 1044 + 4);
+          expect(wire.opens, [
+            (0, null),
+            if (marker != 'Info') (_bytes - 128, wire.tag),
+          ]);
+          expect(wire.readers.first.offset, _id3 + 3 * 1044 + 4);
           input.close();
-          expect(wire.readers.single.closed, isTrue);
+          expect(wire.readers.every((reader) => reader.closed), isTrue);
         }
       },
     );
