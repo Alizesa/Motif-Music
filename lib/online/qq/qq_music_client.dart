@@ -672,7 +672,6 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
       }
       final membershipLimited = account?.membership == false;
       quality = account?.officialQuality(quality) ?? quality;
-      final seen = <(Uri, int, OnlineQuality)>{};
       final ceiling = quality;
       final qualities = OnlineQuality.values.reversed
           .where(
@@ -688,6 +687,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
       timeout = Timer(const Duration(seconds: 15), work.cancel);
       for (final tier in qualities) {
         quality = tier;
+        final seen = <Uri>{};
         for (final web in [false, if (initial?.credential != null) true]) {
           check();
           if (budget != null && !budget.reserveScriptRequest()) {
@@ -715,6 +715,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                   observer: work,
                   speculative: speculative ? work : null,
                   manualRetry: manualRetry,
+                  excluded: seen,
                 ),
               );
               if (result.session.credential?.accountId !=
@@ -726,6 +727,11 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
             }
           } on OnlineException catch (e) {
             check();
+            // A repeated URL contributes no new failure or measurement.
+            if (e is QqTicketFailure &&
+                e.issue == QqTicketIssue.alreadyChecked) {
+              continue;
+            }
             trace?.record(DiagnosticEvent.qqTicketFailure, {
               if (e is QqTicketFailure)
                 DiagnosticField.reason: e.issue
@@ -772,7 +778,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
             final mismatches = <Uri, double>{};
             for (final (index, ticket) in urls.indexed) {
               check();
-              if (!seen.add((ticket, ms, quality))) continue;
+              if (ms == originalMs && !seen.add(ticket)) continue;
               // Each ticket already contains at most six candidates. A shared
               // foreground deadline bounds both channels and any exact-detail
               // correction; an earlier channel must not consume a later one's
@@ -795,7 +801,12 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                 budget: budget,
               );
               try {
-                input = await candidate.open();
+                input = await candidate.open(
+                  hasAlternative:
+                      index + 1 < urls.length ||
+                      !web && initial?.credential != null ||
+                      tier != qualities.last,
+                );
               } on FixtureMediaException catch (e) {
                 check();
                 candidate.report(e);

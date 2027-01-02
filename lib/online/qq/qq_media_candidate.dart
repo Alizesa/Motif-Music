@@ -36,11 +36,30 @@ final class _QqMediaCandidate {
       quality.index <= OnlineQuality.high.index ? 'mp3' : 'flac';
   bool get allowAacPlayback => signed && expectedCodec == 'mp3';
 
-  Future<ControlledAudioInput> open() async {
-    final input = await work.until<ControlledAudioInput>(
+  Future<ControlledAudioInput> open({required bool hasAlternative}) async {
+    if (budget != null || !hasAlternative) return _open(work);
+    // A stalled redirect or slow body must leave time for the next URL,
+    // channel or tier. Do not cancel the selection or the accepted input.
+    final probe = PcmCancellation();
+    final unlink = work.listen(probe.cancel);
+    final timer = Timer(const Duration(seconds: 5), probe.cancel);
+    try {
+      return await _open(probe);
+    } on PcmCancelled {
+      work.check();
+      if (timer.isActive) rethrow;
+      throw const LxRequestException(LxRequestFailure.timeout);
+    } finally {
+      timer.cancel();
+      unlink();
+    }
+  }
+
+  Future<ControlledAudioInput> _open(PcmCancellation probe) async {
+    final input = await probe.until<ControlledAudioInput>(
       openLxAudio(
         transport,
-        work,
+        probe,
         check: LxAudioCheck(
           ms,
           expectedCodec: expectedCodec,

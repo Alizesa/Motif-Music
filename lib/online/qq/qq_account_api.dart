@@ -1190,6 +1190,7 @@ class QqAccountApi {
     PcmCancellation? observer,
     bool web = false,
     bool manualRetry = false,
+    Set<Uri> excluded = const {},
   }) async {
     if (!validQqMid(track.mid) ||
         track.songType < 0 ||
@@ -1229,7 +1230,14 @@ class QqAccountApi {
       captured: snapshot,
       speculative: speculative,
     );
-    final candidates = qqPlaybackCandidates(data, track, quality);
+    // The shared ticket and its validation must be independent of which
+    // addresses this particular caller has already inspected.
+    final candidates = qqPlaybackCandidates(
+      data,
+      track,
+      quality,
+      excluded: excluded,
+    );
     _active(snapshot);
     return (uri: candidates.first, candidates: candidates, session: snapshot);
   }

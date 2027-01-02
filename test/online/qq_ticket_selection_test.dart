@@ -483,6 +483,58 @@ void main() {
       expect(public.requests, isEmpty);
     },
   );
+  test('Web filters six App duplicates before its cap without filtering the cached ticket', () async {
+    final repeated = [
+      for (var i = 0; i < 6; i++) 'https://short.$i.fixture.invalid/',
+    ];
+    signed.reply = (r) async {
+      final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+      return accountModuleResponse(
+        r,
+        ticket(file, null, [
+          ...repeated,
+          if (params['platform'] == '20') 'https://next.fixture.invalid/',
+        ]),
+      );
+    };
+    await play(track);
+    expect(opens.map((u) => u.host), [
+      for (final base in repeated) Uri.parse(base).host,
+      'next.fixture.invalid',
+    ]);
+    final original = await account.playbackTicket(track, high, web: true);
+    expect(original.candidates, hasLength(6));
+    expect(original.uri.host, 'short.0.fixture.invalid');
+    expect(signed.requests, hasLength(2));
+  });
+  testWidgets(
+    'a stalled CDN cannot consume the whole QQ selection or leak a late response',
+    (tester) async {
+      final lateReply = Completer<FixtureRangeResponse>();
+      late PcmCancellation request;
+      withBackup((_, _, scope) {
+        request = scope;
+        return lateReply.future;
+      });
+      final pending = play(track);
+      await tester.pump();
+      expect(request.cancelled, isFalse);
+      await tester.pump(const Duration(seconds: 5));
+      expect(request.cancelled, isTrue);
+      await pending;
+      expect(opens.map((u) => u.host), [
+        'first.fixture.invalid',
+        'next.fixture.invalid',
+      ]);
+      final body = EncodedFixtureRead(Uint8List(0), 0);
+      lateReply.complete(
+        FixtureRangeResponse(status: 200, headers: {}, body: body),
+      );
+      await tester.pump();
+      expect(body.closed, isTrue);
+      expect(signed.requests, hasLength(1));
+    },
+  );
   test(
     'QQ exhaustion distinguishes measured short audio from an empty Web ticket',
     () async {

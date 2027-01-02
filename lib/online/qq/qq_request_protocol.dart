@@ -94,7 +94,7 @@ Uri? _qqStreamUri(Object? value) {
 
 enum QqTicketChannel { app, web }
 
-enum QqTicketIssue { empty, differentFile, invalidRow }
+enum QqTicketIssue { empty, differentFile, invalidRow, alreadyChecked }
 
 final class QqTicketFailure extends OnlineException {
   const QqTicketFailure(this.issue)
@@ -111,6 +111,7 @@ final class QqTicketFailure extends OnlineException {
     QqTicketIssue.empty => 'QQ 音乐未返回该曲所选音质的播放地址。',
     QqTicketIssue.differentFile => 'QQ 音乐未返回与本曲及所选音质匹配的文件。',
     QqTicketIssue.invalidRow => 'QQ 音乐返回的播放条目不完整。',
+    QqTicketIssue.alreadyChecked => 'QQ 音乐只返回了本轮已检查的播放地址。',
   };
 }
 
@@ -120,8 +121,9 @@ final class QqTicketFailure extends OnlineException {
 List<Uri> qqPlaybackCandidates(
   Map<String, Object?> data,
   QqTrack track,
-  OnlineQuality quality,
-) {
+  OnlineQuality quality, {
+  Set<Uri> excluded = const {},
+}) {
   final entries = data['midurlinfo'];
   if (entries is! List) throw const QqTicketFailure(QqTicketIssue.invalidRow);
   final names = qqPlaybackFilenames(track, quality);
@@ -179,8 +181,8 @@ List<Uri> qqPlaybackCandidates(
     }
   }
   // LX tries ordinary addresses first. A src parameter is only a hint.
-  // Preserve ticket order within each group and apply the cap afterwards so
-  // six marked candidates cannot hide an ordinary seventh file.
+  // Exclude previously checked URLs before applying the per-ticket cap.
+  // A Web ticket can repeat all six App addresses before its first new one.
   final marked = <Uri>{};
   final urls = <Uri>{};
   final src = RegExp(r'(?:^|&)src=', caseSensitive: false);
@@ -188,6 +190,7 @@ List<Uri> qqPlaybackCandidates(
     for (final group in groups) {
       if (i >= group.length) continue;
       final url = group[i];
+      if (excluded.contains(url)) continue;
       if (src.hasMatch(url.query)) {
         marked.add(url);
         continue;
@@ -198,6 +201,9 @@ List<Uri> qqPlaybackCandidates(
   }
   urls.addAll(marked.take(6 - urls.length));
   if (urls.isNotEmpty) return List.unmodifiable(urls);
+  if (groups.isNotEmpty) {
+    throw const QqTicketFailure(QqTicketIssue.alreadyChecked);
+  }
   if (refusal != null) {
     throw QqRpcException(
       OnlineErrorKind.operationRejected,
