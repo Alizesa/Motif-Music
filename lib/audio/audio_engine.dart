@@ -117,6 +117,11 @@ abstract interface class PlaybackStartAudioEngine {
   Stream<String> get playbackStarts;
 }
 
+/// Unload the current entry, including a load still waiting for the decoder.
+abstract interface class StoppableAudioEngine {
+  Future<void> stop();
+}
+
 enum AudioQueueNavigation { next, previous }
 
 /// Optional bridge for native media keys when the application owns the queue.

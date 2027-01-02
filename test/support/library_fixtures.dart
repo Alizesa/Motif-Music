@@ -62,7 +62,8 @@ class FakeLibrarySource implements LibraryPlatformSource {
   }
 }
 
-class FakeAudioEngine implements AudioEngine, ApplicationQueueAudioEngine {
+class FakeAudioEngine
+    implements AudioEngine, ApplicationQueueAudioEngine, StoppableAudioEngine {
   final _errors = StreamController<String>.broadcast();
   final _queue = StreamController<AudioQueueSnapshot>.broadcast();
   final _completed = StreamController<bool>.broadcast();
@@ -75,10 +76,12 @@ class FakeAudioEngine implements AudioEngine, ApplicationQueueAudioEngine {
   int openCount = 0;
   int playCount = 0;
   int pauseCount = 0;
+  int stopCount = 0;
   Object? openError;
   Future<void>? openWait;
 
   void reportError(String message) => _errors.add(message);
+  void reportQueue(AudioQueueSnapshot snapshot) => _queue.add(snapshot);
   void requestNavigation(AudioQueueNavigation command) =>
       _navigation.add(command);
   @override
@@ -132,6 +135,15 @@ class FakeAudioEngine implements AudioEngine, ApplicationQueueAudioEngine {
     pauseCount++;
     _isPlaying = false;
     _playing.add(false);
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCount++;
+    opened = [];
+    _isPlaying = false;
+    _playing.add(false);
+    _queue.add(AudioQueueSnapshot.empty);
   }
 
   @override

@@ -1025,7 +1025,6 @@ class OnlinePlaybackController extends ChangeNotifier {
           } else {
             throw const OnlineException(OnlineErrorKind.unsupportedFormat);
           }
-          stream.owner.check();
         } else {
           await engine.openQueue([
             AudioTrack(
@@ -1039,16 +1038,22 @@ class OnlinePlaybackController extends ChangeNotifier {
             ),
           ]);
         }
-        if (_pendingStart != null) await _waitForStart(intent, managed?.owner);
-        if (!isCurrent()) throw const PlaybackCancelled();
-        managed?.owner.check();
-        if (_engineFailed && managed == null) await engine.pause();
-        _checkOpening();
-        opening = false;
-        if (_sleepPausedGeneration == generation) await engine.pause();
-        if (!isCurrent()) throw const PlaybackCancelled();
-        managed?.owner.check();
-        _checkOpening();
+        try {
+          if (_pendingStart != null) {
+            await _waitForStart(intent, managed?.owner);
+          }
+          if (!isCurrent()) throw const PlaybackCancelled();
+          managed?.owner.check();
+          _checkOpening();
+          opening = false;
+          if (_sleepPausedGeneration == generation) await engine.pause();
+          if (!isCurrent()) throw const PlaybackCancelled();
+          managed?.owner.check();
+          _checkOpening();
+        } catch (_) {
+          await _discardOpening(managed);
+          rethrow;
+        }
         _stopWatchingControlled();
         commitQueue();
         _retry = _retryCurrent;
@@ -1140,6 +1145,25 @@ class OnlinePlaybackController extends ChangeNotifier {
     if (ready != null && !ready.isCompleted) ready.complete();
   }
 
+  // A successful load command replaced the previous native entry. Retain the
+  // selection and position, but require Play to reopen the selected track.
+  Future<void> _discardOpening(ControlledOnlineStream? managed) async {
+    if (_closed || !_loading) return; // An external player took over.
+    _stopWatchingControlled();
+    _currentUri = null;
+    _playingMedia = null;
+    _playingTrace = null;
+    _playing = false;
+    // Cancelling the owner tears down controlled inputs. A paused direct URL
+    // could still finish loading and be resumed by a native media key.
+    if (managed != null) return;
+    if (engine case StoppableAudioEngine player) {
+      await player.stop();
+    } else {
+      await engine.pause();
+    }
+  }
+
   // The command can finish before mpv has even requested the file. Wait
   // for decoder startup, a fault, or cancellation by either owner.
   Future<void> _waitForStart(
@@ -1151,11 +1175,6 @@ class OnlinePlaybackController extends ChangeNotifier {
     final revoke = owner?.listen(_finishStartWait);
     try {
       await pending.ready.future.timeout(_decoderStartTimeout);
-      // A superseded direct URL has no controlled owner to stop it.
-      if (intent.cancelled && owner == null && _loading) await engine.pause();
-    } on TimeoutException {
-      if (owner == null) await engine.pause();
-      rethrow;
     } finally {
       unlink();
       revoke?.call();
@@ -1520,10 +1539,13 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   void _onNativeQueue(AudioQueueSnapshot snapshot) {
     if (_closed) return;
+    // An empty playlist or a late notification after an abandoned load
+    // cannot replace the retained selection. External opens release it first.
+    if (_hasSelection &&
+        (snapshot.currentTrack == null || isRestored && !_loading)) {
+      return;
+    }
     _nativeQueue = snapshot;
-    // A transient empty native playlist (including a failed load) is not an
-    // application queue release. Keep navigation and the last snapshot intact.
-    if (_hasSelection && snapshot.currentTrack == null) return;
     if (!_loading && snapshot.currentTrack?.uri != _currentUri) {
       _resetPreload();
       sleepTimer.trackChanged();

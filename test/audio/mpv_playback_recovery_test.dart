@@ -232,7 +232,69 @@ void main() {
     await tester.pump(const Duration(seconds: 15));
     expect(await opening, isTrue);
     expect(engine.opened.single.uri, contains('backup.invalid'));
-    expect(engine.pauseCount, 1);
+    expect(engine.stopCount, 1);
+  });
+
+  testWidgets('play reopens the retained song after a late decoder start', (
+    tester,
+  ) async {
+    final engine = _DeferredEngine();
+    final playback = create(engine);
+    expect(await playback.playQueue([first, second]), isTrue);
+    final original = engine.opened.single.uri;
+    const point = Duration(seconds: 34);
+    engine.positions.add(point);
+    await tester.pump();
+
+    backup.reply = (_, _) async =>
+        throw const OnlineException(OnlineErrorKind.unavailable);
+    engine.holdNext = true;
+    final next = playback.next();
+    await tester.pump();
+    final lateTrack = engine.opened.single;
+    expect(lateTrack.uri, isNot(original));
+    await tester.pump(const Duration(seconds: 15));
+    expect(await next, isFalse);
+    expect(engine.stopCount, 1);
+    expect(engine.opened, isEmpty);
+    engine.reportQueue(
+      AudioQueueSnapshot(tracks: [lateTrack], currentIndex: 0),
+    );
+    engine.starts.add(lateTrack.uri);
+    engine.positions.add(const Duration(seconds: 59));
+    await tester.pump();
+    expect(playback.currentTrack, first);
+    expect(playback.canRetry, isTrue);
+    expect(playback.position, point);
+    expect(playback.isPlaying, isFalse);
+    expect(playback.canSeek, isFalse);
+
+    await playback.togglePlay();
+    expect(engine.playCount, 0);
+    expect(engine.opened.single.uri, original);
+    expect(engine.opened.single.start, point);
+    expect(playback.queue.tracks, [first, second]);
+    expect(playback.currentTrack, first);
+    expect(playback.error, isNull);
+  });
+
+  testWidgets('retry after a timeout still targets the failed selection', (
+    tester,
+  ) async {
+    final engine = _DeferredEngine();
+    final playback = create(engine);
+    expect(await playback.playQueue([first, second]), isTrue);
+    backup.reply = (_, _) async =>
+        throw const OnlineException(OnlineErrorKind.unavailable);
+    engine.holdNext = true;
+    final next = playback.next();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 15));
+    expect(await next, isFalse);
+    expect(playback.currentTrack, first);
+    expect(await playback.retry(), isTrue);
+    expect(playback.currentTrack, second);
+    expect(engine.opened.single.title, second.title);
   });
 
   test(

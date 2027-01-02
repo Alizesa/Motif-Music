@@ -24,6 +24,7 @@ final class MpvAudioEngine
         LiveBufferedAudioEngine,
         PlaybackFaultAudioEngine,
         PlaybackStartAudioEngine,
+        StoppableAudioEngine,
         ControlledPcmAudioEngine,
         ControlledEncodedAudioEngine {
   MpvAudioEngine({PlayerApi? player, this.diagnostics})
@@ -930,6 +931,18 @@ final class MpvAudioEngine
 
   @override
   Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> stop() async {
+    if (_disposed) return;
+    _pending?.cancel();
+    final active = _takeControlled();
+    _takeEncoded();
+    _androidArtwork?.clear();
+    await _serializeMedia(
+      active == null ? _player.stop : () => _stopRetired(active),
+    );
+  }
 
   @override
   Future<bool> next() => _player.next(force: false);
