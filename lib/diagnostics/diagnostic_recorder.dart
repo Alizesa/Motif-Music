@@ -77,6 +77,8 @@ enum DiagnosticField {
   elapsedMs,
   inFlight,
   timeoutMs,
+  timedOut,
+  audioIssue,
   medium,
   ranged,
   offset,

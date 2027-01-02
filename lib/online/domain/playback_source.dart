@@ -107,6 +107,20 @@ abstract interface class CancellablePlaybackSource
   });
 }
 
+/// Explicit playback retries may refresh provisional addresses without
+/// bypassing account, authorization or rate-limit protection.
+abstract interface class RetryablePlaybackSource
+    implements CancellablePlaybackSource {
+  @override
+  Future<OnlineStream> resolveCancellable(
+    QqTrack track,
+    OnlineQuality quality,
+    PcmCancellation cancellation, {
+    DiagnosticTrace? trace,
+    bool manualRetry = false,
+  });
+}
+
 /// A provider that can prepare checked audio without opening a player, a
 /// verification page or another user interaction.
 abstract interface class PreloadPlaybackSource implements PlaybackUrlResolver {

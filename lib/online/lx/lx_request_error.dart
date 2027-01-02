@@ -1,5 +1,68 @@
 import '../domain/online_error.dart';
 import '../network/source_tls_failure.dart';
+import 'lx_music_platform.dart';
+
+/// A failed custom playback candidate, after the selecting owner stayed active.
+/// The cause remains available to diagnostics; downloads and account requests
+/// never acquire this permission to advance to an independent selected source.
+final class LxPlaybackCandidateFailure extends OnlineException {
+  LxPlaybackCandidateFailure(this.cause, {this.stopScript = false})
+    : super(
+        stopScript ? OnlineErrorKind.scriptFailed : cause.kind,
+        retryAt: cause.retryAt,
+      );
+
+  final OnlineException cause;
+
+  /// A transport policy refusal cancels the script's peers and retires that
+  /// script for this selection. Its cause remains the diagnostic/UI evidence.
+  final bool stopScript;
+
+  @override
+  String toString() => cause.toString();
+}
+
+/// Refusing one catalog endpoint must not disable other playback platforms.
+/// Its own rate limit still applies to every script and explicit retry.
+final class LxPlatformCatalogFailure extends OnlineException {
+  LxPlatformCatalogFailure(this.platform, this.cause)
+    : super(cause.kind, retryAt: cause.retryAt);
+
+  final LxPlatform platform;
+  final OnlineException cause;
+
+  @override
+  String toString() => cause.toString();
+}
+
+/// Call only at a custom playback boundary after checking owner cancellation.
+/// A rejected URL/request stays rejected; only an independent candidate may run.
+OnlineException lxPlaybackCandidateFailure(OnlineException error) {
+  if (error is LxPlaybackCandidateFailure ||
+      error is LxPlatformCatalogFailure) {
+    return error;
+  }
+  if (error is LxRequestException &&
+      error.reason == LxRequestFailure.privateAddress) {
+    return LxPlaybackCandidateFailure(error, stopScript: true);
+  }
+  // Subclasses can represent an exhausted preload budget rather than bad
+  // media. Only the plain script/media rejection carries this local meaning.
+  if (error.runtimeType == OnlineException &&
+          error.kind == OnlineErrorKind.operationRejected ||
+      error is LxRequestException &&
+          const {
+            LxRequestFailure.apiAddress,
+            LxRequestFailure.mediaAddress,
+            LxRequestFailure.headers,
+            LxRequestFailure.method,
+            LxRequestFailure.body,
+            LxRequestFailure.scriptCancelled,
+          }.contains(error.reason)) {
+    return LxPlaybackCandidateFailure(error);
+  }
+  return error;
+}
 
 final class LxExpiredMediaAddress extends OnlineException {
   const LxExpiredMediaAddress() : super(OnlineErrorKind.unavailable);
@@ -143,8 +206,12 @@ final class LxRequestException extends OnlineException {
 }
 
 /// Only a candidate failure permits advancing to another selected source.
-/// Authorization, network policy, cooldowns and cancellation are terminal.
+/// Account authorization, unscoped policy failures and cancellation are terminal.
 bool canTryNextSource(OnlineException error) {
+  if (error is LxPlaybackCandidateFailure ||
+      error is LxPlatformCatalogFailure) {
+    return true;
+  }
   // A malformed CDN range is local to the media candidate. Keep a malformed
   // ticket, catalog or account response on its existing failure path.
   if (error is LxInconclusiveRange) return true;

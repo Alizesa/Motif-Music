@@ -11,29 +11,9 @@ import 'lx_backend_selection.dart';
 import 'lx_audio_check.dart';
 import 'lx_preload_budget.dart';
 import 'lx_request_error.dart';
+import 'lx_selection_failure.dart';
 
 const lxOrderedSourceId = 'lx:ordered';
-
-/// Only one of the failed candidates supplied this audio evidence. Other
-/// sources may never have returned a URL, let alone a measurable recording.
-final class _PlaybackSelectionFailure extends OnlineException {
-  const _PlaybackSelectionFailure(this.source, this.audio, this.timedOut)
-    : super(OnlineErrorKind.unavailable);
-
-  final DiagnosticSource source;
-  final LxAudioCheckFailure audio;
-  final bool timedOut;
-
-  @override
-  String toString() {
-    final provider = source == DiagnosticSource.qq ? 'QQ 音乐' : '自定义音源';
-    final timeout = timedOut ? '另有请求超时。' : '';
-    final detail = audio.issue == LxAudioCheckIssue.wrongDuration
-        ? '$provider返回的一条$audio'
-        : '$provider有一条音频未通过校验。$audio';
-    return '已选音源均未能播放。$detail$timeout';
-  }
-}
 
 /// A non-null platform requests one checked candidate, not a nested platform search.
 abstract interface class OrderedLxSource
@@ -87,7 +67,10 @@ final class LxScriptFailures {
   bool allows(PlaybackUrlResolver source) => !_failed.contains(source);
 
   void record(PlaybackUrlResolver source, OnlineException error) {
-    if (error.kind == OnlineErrorKind.scriptFailed) _failed.add(source);
+    if (error.kind == OnlineErrorKind.scriptFailed ||
+        error is LxPlaybackSelectionFailure && error.scriptFailed) {
+      _failed.add(source);
+    }
   }
 }
 
@@ -171,7 +154,7 @@ Future<T> trySourceOrder<T>({
   try {
     OnlineException? last;
     LxAudioCheckFailure? audioFailure;
-    var otherFailure = false, timedOut = false;
+    final failures = LxSelectionFailures();
     final failedScripts = LxScriptFailures();
     var attempts = 0;
     DiagnosticSource? failedSource;
@@ -216,29 +199,31 @@ Future<T> trySourceOrder<T>({
           timer = Timer(remaining, work.cancel);
         }
         failedScripts.record(source, e);
-        if (e is LxAudioCheckFailure) {
-          if (audioFailure == null) {
-            audioFailure = e;
-            failedSource = source.sourceId == 'qq'
-                ? DiagnosticSource.qq
-                : DiagnosticSource.lx;
-          }
-        } else {
-          otherFailure = true;
-          if (e is LxRequestException &&
-              (e.reason == LxRequestFailure.timeout ||
-                  e.reason == LxRequestFailure.scriptTimeout)) {
-            timedOut = true;
-          }
+        final provider = source.sourceId == 'qq'
+            ? DiagnosticSource.qq
+            : source is OrderedLxSource
+            ? DiagnosticSource.lx
+            : DiagnosticSource.other;
+        if (allowQualityFallback) {
+          failures.record(e, source: provider);
+        } else if (e is LxAudioCheckFailure && audioFailure == null) {
+          audioFailure = e;
+          failedSource = provider;
         }
         last = e;
       }
     }
     check();
+    if (allowQualityFallback) {
+      throw failures.finish(
+        OnlineException(
+          sources.isEmpty
+              ? OnlineErrorKind.unavailable
+              : OnlineErrorKind.unsupportedQuality,
+        ),
+      );
+    }
     if (audioFailure != null && attempts > 1) {
-      if (allowQualityFallback && otherFailure) {
-        throw _PlaybackSelectionFailure(failedSource!, audioFailure, timedOut);
-      }
       throw LxAudioCheckFailure(
         audioFailure.issue,
         failedSource: failedSource,

@@ -13,6 +13,7 @@ import '../lx/lx_ordered_source.dart';
 import '../lx/lx_backend_selection.dart';
 import '../lx/lx_preload_budget.dart';
 import '../lx/lx_request_error.dart';
+import '../lx/lx_selection_failure.dart';
 import '../lx/lx_music_platform.dart';
 
 class MusicSourceRegistration {
@@ -348,7 +349,7 @@ class MusicSourceRegistry {
     final revision = _changes.value;
     if (!await mayUseOnline()) return null;
     final budget = LxPreloadBudget();
-    OnlineException? failure;
+    final failures = LxSelectionFailures();
     do {
       final (resolver, platform) = selected.current;
       final source = resolver as PreloadPlaybackSource;
@@ -359,13 +360,10 @@ class MusicSourceRegistry {
         _checkActive(null);
         cancellation.check();
       }
-      if (revision != _changes.value ||
-          !_registered(source) ||
-          !budget.beginCandidate()) {
-        break;
-      }
+      if (revision != _changes.value || !_registered(source)) return null;
+      if (!budget.beginCandidate()) throw const LxPreloadLimit();
       final target = tiers.ceiling;
-      if (failure != null) {
+      if (!failures.isEmpty) {
         _orderedFallback(trace, source.sourceId, target, platform);
       }
       trace?.record(
@@ -411,7 +409,7 @@ class MusicSourceRegistry {
         cancellation.check();
         if (!canTryNextSource(error)) rethrow;
         failedScripts.record(source, error);
-        failure = error;
+        failures.record(error, source: _sourceKind(source.sourceId));
       } finally {
         if (!accepted && stream != null) {
           stream.owner.cancel();
@@ -419,8 +417,7 @@ class MusicSourceRegistry {
         }
       }
     } while (selected.moveNext());
-    if (failure != null) throw failure;
-    return null;
+    throw failures.finish();
   }
 
   Future<OnlineStream> resolve(
@@ -520,7 +517,17 @@ class MusicSourceRegistry {
         rethrow;
       }
       _orderedFallback(trace, id, tiers.ceiling, null);
-      return play(id, cancellation);
+      final failures = LxSelectionFailures()
+        ..record(e, source: _sourceKind(primary));
+      try {
+        return await play(id, cancellation);
+      } on OnlineException catch (error) {
+        _checkActive(checkActive);
+        cancellation?.check();
+        if (!canTryNextSource(error)) rethrow;
+        failures.record(error, source: _sourceKind(id));
+        throw failures.finish();
+      }
     }
   }
 
@@ -538,12 +545,14 @@ class MusicSourceRegistry {
     }
   }
 
+  DiagnosticSource _sourceKind(String id) => id == 'qq'
+      ? DiagnosticSource.qq
+      : _managed.containsKey(id)
+      ? DiagnosticSource.lx
+      : DiagnosticSource.other;
+
   DiagnosticFacts _sourceFacts(String id, OnlineQuality quality) => {
-    DiagnosticField.source: id == 'qq'
-        ? DiagnosticSource.qq
-        : _managed.containsKey(id)
-        ? DiagnosticSource.lx
-        : DiagnosticSource.other,
+    DiagnosticField.source: _sourceKind(id),
     // List position (1-based), never a user-chosen name, ID, or script hash.
     DiagnosticField.sourceIndex:
         sources.indexWhere((source) => source.id == id) + 1,
@@ -607,6 +616,14 @@ class MusicSourceRegistry {
             trace: trace,
             onlyPlatform: onlyPlatform,
             backends: backends,
+          )
+        : resolver is RetryablePlaybackSource
+        ? await resolver.resolveCancellable(
+            track,
+            quality,
+            cancellation ?? PcmCancellation(),
+            trace: trace,
+            manualRetry: backends.manualRetry,
           )
         : resolver is CancellablePlaybackSource
         ? await resolver.resolveCancellable(
