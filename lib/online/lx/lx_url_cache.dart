@@ -31,7 +31,9 @@ final class LxUrlCache {
   final _failedUrls = <(Uri, OnlineQuality?), _Failure>{};
   final _failedDurations = <(Uri, LxDurationScope), _Failure>{};
   final _failedSources = <String, _Failure>{};
-  final _sourceUrls = <String, (Uri, OnlineQuality)>{};
+  // A failed fresh lookup can cool peers that just returned the same URL.
+  // An older verified binding is not evidence of what a script returns now.
+  final _provisionalUrls = <String, (Uri, OnlineQuality)>{};
   late final Future<void> _loaded = _load();
   Future<void> _pending = Future.value();
   bool _queued = false;
@@ -135,8 +137,8 @@ final class LxUrlCache {
         throw failure.error;
       }
     }
-    if (key != null && !superseded(key, url)) {
-      _remember(_sourceUrls, key, (url, quality));
+    if (key != null && !_entries.containsKey(key)) {
+      _remember(_provisionalUrls, key, (url, quality));
     }
   }
 
@@ -183,7 +185,7 @@ final class LxUrlCache {
     if (key != null) _remember(_failedSources, key, failure);
     if (url == null) return;
     _remember(_failedUrls, (url, onlyQuality), failure);
-    for (final entry in _sourceUrls.entries) {
+    for (final entry in _provisionalUrls.entries) {
       final (otherUrl, quality) = entry.value;
       if (otherUrl == url && (onlyQuality == null || onlyQuality == quality)) {
         _remember(_failedSources, entry.key, failure);
@@ -225,7 +227,7 @@ final class LxUrlCache {
               (failure.quality == null || failure.quality == quality) &&
               (failure.scope == null || failure.scope == durationScope)),
     );
-    _remember(_sourceUrls, key, (url, quality));
+    _provisionalUrls.remove(key);
     final entry = (url: url, actualQuality: quality.name);
     if (_entries[key] == entry) return;
     _remember(_entries, key, entry);

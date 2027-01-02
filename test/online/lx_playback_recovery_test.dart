@@ -176,7 +176,7 @@ void main() {
     expect(next.sourceId, ids['B']);
     expect(requests, ['tx/A/128k', 'tx/B/128k', 'tx/B/128k']);
     expect(opens, ['full', 'replacement']);
-      expect(first.media!.matches(next.media!.contains), isFalse);
+    expect(first.media!.matches(next.media!.contains), isFalse);
     next.input.close();
   });
 
@@ -322,17 +322,27 @@ void main() {
     },
   );
 
-  for (final retry in [false, true]) {
+  for (final (failure, retry) in [
+    ('clip', false),
+    ('clip', true),
+    ('format', false),
+    ('tier', false),
+  ]) {
     test(
-      'a peer-cooled cached URL refreshes without reopening it (retry=$retry)',
+      'a peer rejecting a cached $failure leaves the other script eligible (retry=$retry)',
       () async {
+        expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
         expect(await manager.selectPlatform(ids['B']!, LxPlatform.tx), isTrue);
-        // Only B has a verified binding. A later discovers that shared URL
-        // now serves a clip; B can issue a fresh address during this same run.
+        // Only B has a verified binding. A later discovers that the shared
+        // URL has changed. B can issue a fresh address during this same run.
         (await play(source: 'B')).input.close();
         requests.clear();
         opens.clear();
-        media['full'] = media['clip']!;
+        media['full'] = switch (failure) {
+          'tier' => media['high']!,
+          'format' => Uint8List(128),
+          _ => media['clip']!,
+        };
         addresses['tx/B/128k'] = 'recovered';
         media['recovered'] = mp3Fixture(timing: true);
         final stream = await play(backups: ['B'], retry: retry);

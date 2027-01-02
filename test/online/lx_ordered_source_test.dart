@@ -677,6 +677,26 @@ void main() {
   });
 
   test(
+    'an expired shared URL leaves an untried peer free to issue a new one',
+    () async {
+      for (final name in ['A', 'B']) {
+        expect(await manager.selectPlatform(ids[name]!, LxPlatform.tx), isTrue);
+      }
+      order = [ids['B']!];
+      addresses['tx/B'] = 'A';
+      (await play()).input.close();
+      order = [ids['A']!, ids['B']!];
+      status['A'] = 410;
+      addresses['tx/B'] = 'C';
+      final next = await play();
+      expect(next.sourceId, ids['B']);
+      next.input.close();
+      expect(attempts, ['tx/B/128k', 'tx/A/128k', 'tx/B/128k']);
+      expect(opens, ['A', 'A', 'C']);
+    },
+  );
+
+  test(
     'an expired cached address cools its source and identical URLs',
     () async {
       (await play()).input.close();
