@@ -22,6 +22,8 @@ final class MpvAudioEngine
         AudioEngine,
         ApplicationQueueAudioEngine,
         LiveBufferedAudioEngine,
+        PlaybackFaultAudioEngine,
+        PlaybackStartAudioEngine,
         ControlledPcmAudioEngine,
         ControlledEncodedAudioEngine {
   MpvAudioEngine({PlayerApi? player, this.diagnostics})
@@ -297,6 +299,19 @@ final class MpvAudioEngine
     _applicationNavigation = enabled;
   }
 
+  static String _identity(Media media) {
+    final identity = media.extras?['motifPcmIdentity'];
+    return identity is String ? identity : media.uri;
+  }
+
+  // mpv_audio_kit emits PLAYBACK_RESTART after loading a new file as well
+  // as after a seek. Unlike playWhenReady this is not an optimistic intent.
+  @override
+  Stream<String> get playbackStarts => _player.stream.seekCompleted
+      .map((_) => _player.state.playback.playlist.current)
+      .where((media) => media != null)
+      .map((media) => _identity(media!));
+
   late final Stream<AudioQueueSnapshot> _queue = _player.stream.playlist
       .where(
         (playlist) => playlist.items.isNotEmpty || !_switchingControlledSegment,
@@ -309,9 +324,8 @@ final class MpvAudioEngine
                 final artist = media.extras?['artist'];
                 final album = media.extras?['album'];
                 final art = media.extras?['art'];
-                final identity = media.extras?['motifPcmIdentity'];
                 return AudioTrack(
-                  uri: identity is String ? identity : media.uri,
+                  uri: _identity(media),
                   title: title is String && title.isNotEmpty
                       ? title
                       : media.uri,
@@ -329,16 +343,38 @@ final class MpvAudioEngine
   Stream<AudioQueueSnapshot> get queue => _queue;
 
   @override
-  Stream<String> get errors => Stream.multi((events) {
+  Stream<String> get errors => _observeErrors(
+    (error) => _controlled == null && _encoded == null
+        ? '$error'
+        : '音频解码或读取失败，请换一个音源重试。',
+    (message) => message,
+  );
+
+  @override
+  bool get endedWithReadError => _player.state.network.readError == true;
+
+  @override
+  Stream<PlaybackFault> get playbackFaults => _observeErrors(
+    (error) => switch (error) {
+      EndFileError(isAudioOutputError: true) ||
+      LogError(prefix: 'mpv_audio_kit') => PlaybackFault.audioOutput,
+      EndFileError() => PlaybackFault.media,
+      // Keep subsystem logs in diagnostics. Even a codec error can be
+      // followed by successful decoding and uninterrupted playback.
+      LogError() => null,
+    },
+    (_) => PlaybackFault.media,
+  );
+
+  Stream<T> _observeErrors<T extends Object>(
+    T? Function(PlayerError) nativeError,
+    T Function(String) controlledError,
+  ) => Stream.multi((events) {
     final native = _player.stream.error.listen((error) {
-      events.add(
-        _controlled == null && _encoded == null
-            ? '$error'
-            : '音频解码或读取失败，请换一个音源重试。',
-      );
+      if (nativeError(error) case final event?) events.addSync(event);
     });
     final controlled = _controlledErrors.stream.listen(
-      events.add,
+      (message) => events.addSync(controlledError(message)),
       onDone: events.close,
     );
     events.onCancel = () async {
@@ -664,7 +700,16 @@ final class MpvAudioEngine
   }
 
   Future<void> _serializeMedia(Future<void> Function() action) {
-    final result = _mediaWrites.then((_) => action());
+    final result = _mediaWrites.then((_) async {
+      try {
+        await action();
+      } on MpvCommandException catch (error) {
+        if (error.code == MpvError.mpvErrorAoInitFailed) {
+          throw const AudioOutputFailure();
+        }
+        rethrow;
+      }
+    });
     _mediaWrites = result.then((_) {}, onError: (Object _) {});
     return result;
   }

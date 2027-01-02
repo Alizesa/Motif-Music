@@ -226,6 +226,83 @@ void main() {
     expect(player.opened.single.start, isNull);
   });
 
+  test(
+    'only terminal file and output faults reach the playback controller',
+    () async {
+      final events = DiagnosticPlayerStream();
+      final player = RecordingPlayer(stream: events);
+      final adapter = MpvAudioEngine(player: player);
+      final faults = <PlaybackFault>[];
+      final messages = <String>[];
+      final observed = adapter.playbackFaults.listen(faults.add);
+      final raw = adapter.errors.listen(messages.add);
+      addTearDown(() async {
+        await observed.cancel();
+        await raw.cancel();
+        await adapter.dispose();
+        await events.close();
+      });
+      events.errorEvents
+        ..add(
+          const LogError(
+            prefix: 'ffmpeg/ad',
+            level: LogLevel.error,
+            text: 'recoverable',
+          ),
+        )
+        ..add(
+          const LogError(
+            prefix: 'ao/device',
+            level: LogLevel.error,
+            text: 'device fallback',
+          ),
+        )
+        ..add(
+          const EndFileError(
+            reason: MpvEndFileReason.error,
+            code: -13,
+            message: 'decoder failed',
+          ),
+        )
+        ..add(
+          const EndFileError(
+            reason: MpvEndFileReason.error,
+            code: MpvError.mpvErrorAoInitFailed,
+            message: 'device failed',
+          ),
+        )
+        ..add(
+          const LogError(
+            prefix: 'mpv_audio_kit',
+            level: LogLevel.error,
+            text: 'silent output',
+          ),
+        );
+      await Future<void>.delayed(Duration.zero);
+      expect(messages, hasLength(5));
+      expect(faults, [
+        PlaybackFault.media,
+        PlaybackFault.audioOutput,
+        PlaybackFault.audioOutput,
+      ]);
+      expect(adapter.endedWithReadError, isFalse);
+      player.state = player.state.copyWith(completed: true, readError: true);
+      expect(adapter.endedWithReadError, isTrue);
+    },
+  );
+
+  test('a rejected output command is separate from a bad file', () async {
+    player.openError = const MpvCommandException(
+      name: 'loadfile',
+      code: MpvError.mpvErrorAoInitFailed,
+      message: 'private device details',
+    );
+    await expectLater(
+      engine.openQueue([const AudioTrack(uri: 'file:///song', title: 'Test')]),
+      throwsA(isA<AudioOutputFailure>()),
+    );
+  });
+
   test('native diagnostics record transitions and numeric codes without using the raw log', () async {
     final diagnostics = DiagnosticRecorder();
     final stream = DiagnosticPlayerStream();
@@ -341,6 +418,7 @@ final class RecordingPlayer implements PlayerApi {
   final volumeWrites = <double>[];
   final effectsWrites = <List<AudioEffect>>[];
   Object? gainError;
+  Object? openError;
   final sessions = <MediaSession>[];
   List<Media> opened = [];
 
@@ -391,6 +469,7 @@ final class RecordingPlayer implements PlayerApi {
       return Future<void>.value();
     }
     if (invocation.memberName == #openAll) {
+      if (openError case final error?) throw error;
       opened = (invocation.positionalArguments.first as Iterable)
           .cast<Media>()
           .toList();

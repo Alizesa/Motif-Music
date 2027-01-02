@@ -24,6 +24,8 @@ import 'preload_disk_cache.dart';
 import 'recommendation_queue.dart';
 import 'track_playback_resolver.dart';
 
+typedef _Interruption = ({Duration position, PlaybackMedia? rejected});
+
 /// One controller and engine survive page changes. A native playlist contains
 /// only the current resolved item, so future URLs cannot expire in the queue.
 class OnlinePlaybackController extends ChangeNotifier {
@@ -55,6 +57,19 @@ class OnlinePlaybackController extends ChangeNotifier {
     _rememberPosition = settings.isReady && settings.value.rememberPosition;
     settings.addListener(_settingsChanged);
     resolver.sources.changes.addListener(_resetPreload);
+    final health = switch (engine) {
+      PlaybackFaultAudioEngine player => player,
+      _ => null,
+    };
+    final faults =
+        health?.playbackFaults ?? engine.errors.map((_) => PlaybackFault.media);
+    if (engine case PlaybackStartAudioEngine startup) {
+      _subscriptions.add(
+        startup.playbackStarts.listen((uri) {
+          if (_opening && uri == _pendingStart?.uri) _finishStartWait();
+        }),
+      );
+    }
     if (engine case BufferedAudioEngine buffering) {
       _subscriptions.add(
         buffering.waitingForPlaybackBuffer.listen((waiting) {
@@ -71,7 +86,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         // engine transaction pauses again before committing the new media.
         final sleeping = _sleepPausedGeneration == _generation;
         if (value && sleeping && !_loading) _sleepPausedGeneration = null;
-        _playing = value && !(sleeping && _loading);
+        _playing = value && !_outputFailed && !(sleeping && _loading);
         _clearPreloadPause();
         if (!value && !_loading) _pausePreloadAfterCompletionSignal();
         if (value) _schedulePreloadCheck();
@@ -87,7 +102,14 @@ class OnlinePlaybackController extends ChangeNotifier {
         }
         // Actual forward progress can recover a native read/decoder hiccup. It
         // must not erase a failed request to replace the still-playing song.
-        if (!_loading && _playing && value > _position) _engineFailed = false;
+        if (_engineFailed) {
+          // A stopped decoder can publish a final zero. The null audio
+          // driver can advance indefinitely without producing sound.
+          if (_outputFailed || _loading || !_playing || value <= _position) {
+            return;
+          }
+          _fault = null;
+        }
         _position = value;
         _scheduleProgressSave();
         _maybePreload();
@@ -98,7 +120,9 @@ class OnlinePlaybackController extends ChangeNotifier {
           if (value > Duration.zero) _openingDuration = value;
           return;
         }
-        if (_awaitingPlay || (_startingAtPosition && value <= Duration.zero)) {
+        if (_awaitingPlay ||
+            _engineFailed ||
+            (_startingAtPosition && value <= Duration.zero)) {
           return;
         }
         _duration = value;
@@ -106,9 +130,24 @@ class OnlinePlaybackController extends ChangeNotifier {
       }),
       engine.queue.listen(_onNativeQueue),
       engine.completed.distinct().listen((value) {
-        // A restored item has no previous native track. The seek can hit
-        // EOF before the open future returns, followed by a reset to false.
-        if (isRestored && _opening && value) _openingEnded = true;
+        if (value &&
+            health?.endedWithReadError == true &&
+            (_opening || !_loading && _currentUri != null)) {
+          // mpv can park at EOF when the server closes mid-stream. Keep the
+          // queue and position for recovery instead of advancing the song.
+          _onPlaybackFault(PlaybackFault.media, readError: true);
+        }
+        if (value && _engineFailed) {
+          if (!_loading) sleepTimer.completeCurrentTrack();
+          return;
+        }
+        if (_opening && value) {
+          // A restored item has no previous native track. Its seek can hit
+          // EOF before open returns. Otherwise a late untagged EOF cannot
+          // confirm that a newly requested stream started.
+          if (isRestored) _openingEnded = true;
+          return;
+        }
         if (_awaitingPlay) return;
         if (value && _startingAtPosition) {
           _stopAtResumeEof();
@@ -119,9 +158,8 @@ class OnlinePlaybackController extends ChangeNotifier {
         }
         _completed = value;
         if (value && !_loading) {
-          if (!_engineFailed) _saveProgress();
+          _saveProgress();
           if (sleepTimer.completeCurrentTrack() ||
-              _engineFailed ||
               _sleepPausedGeneration == _generation) {
             return;
           }
@@ -132,19 +170,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           }
         }
       }),
-      engine.errors.listen((_) {
-        // While resolving, untagged native events still belong to the prior
-        // media. During the actual open, a decoder may fail via this stream
-        // even if the open command itself completes normally.
-        if (_loading
-            ? _openingGeneration != _generation
-            : _currentUri == null) {
-          return;
-        }
-        _suspendPreload();
-        _engineFailed = true;
-        _notify();
-      }),
+      faults.listen(_onPlaybackFault),
     ]);
     if (engine case ApplicationQueueAudioEngine navigation) {
       navigation.useApplicationQueueNavigation(true);
@@ -188,6 +214,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   late final RecommendationContinuation continuation;
   late final NextTrackPreloader _preloader;
   late OnlinePlaybackPreferences _preloadPreferences;
+  static const _decoderStartTimeout = Duration(seconds: 15);
   static const _preloadCheckInterval = Duration(seconds: 3);
   Duration? _preloadCheckPosition;
   Duration? _preloadLastPosition;
@@ -215,11 +242,14 @@ class OnlinePlaybackController extends ChangeNotifier {
   int _generation = 0;
   int _queueRequest = 0;
   int? _openingGeneration;
+  ({String uri, Completer<void> ready})? _pendingStart;
   Duration? _openingDuration;
   bool _openingEnded = false;
   bool _startingAtPosition = false;
   ({int generation, bool navigating})? _confirmation;
-  bool _engineFailed = false;
+  PlaybackFault? _fault;
+  bool get _engineFailed => _fault != null;
+  bool get _outputFailed => _fault == PlaybackFault.audioOutput;
   String? _error;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -273,7 +303,15 @@ class OnlinePlaybackController extends ChangeNotifier {
   bool get isPlaying => _playing;
   bool get hasMedia => currentTitle != null || queue.tracks.isNotEmpty;
   String? get error =>
-      _error ?? (!_loading && _engineFailed ? '播放失败，请重试。' : null);
+      _error ??
+      (_loading
+          ? null
+          : switch (_fault) {
+              PlaybackFault.audioOutput =>
+                const AudioOutputFailure().toString(),
+              PlaybackFault.media => '播放失败，请重试。',
+              null => null,
+            });
   bool get canRetry => !_closed && !_loading && _retry != null && error != null;
   Duration get position => _position;
   Duration get duration => _duration;
@@ -480,6 +518,37 @@ class OnlinePlaybackController extends ChangeNotifier {
     _clearPreloadCheck();
   }
 
+  void _onPlaybackFault(PlaybackFault fault, {bool readError = false}) {
+    // During resolution, untagged events belong to the previous medium.
+    if (_loading ? !_opening : _currentUri == null) return;
+    if (!_loading && !_outputFailed && (_fault != fault || readError)) {
+      // A parked EOF has no corresponding native end-file event.
+      _playingTrace?.record(DiagnosticEvent.playbackInterrupted, {
+        DiagnosticField.reason: fault,
+        if (readError) DiagnosticField.readError: true,
+        DiagnosticField.positionMs: _position.inMilliseconds,
+      });
+    }
+    _suspendPreload();
+    if (!_outputFailed) _fault = fault;
+    _finishStartWait();
+    if (!_loading && _outputFailed && _playing) {
+      _playing = false;
+      final generation = _generation;
+      unawaited(
+        _serializeEngine(() async {
+          if (_closed || generation != _generation) return;
+          try {
+            await engine.pause();
+          } catch (_) {
+            // Keep the audio device error visible.
+          }
+        }),
+      );
+    }
+    _notify();
+  }
+
   void _clearPreloadCheck() {
     _preloadCheck?.cancel();
     _preloadCheck = null;
@@ -640,10 +709,22 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<bool> _navigateTo(int index) => _select(index, navigating: true);
 
+  // Retry a committed track in the live queue, including any later appends.
+  // Keep its position if further attempts fail before reaching the player.
+  Future<bool> _retryCurrent() => _select(
+    queue.currentIndex,
+    navigating: false,
+    manualRetry: true,
+    interruption: _engineFailed && _error == null && _playingMedia != null
+        ? (position: _position, rejected: _outputFailed ? null : _playingMedia)
+        : null,
+  );
+
   Future<bool> _select(
     int index, {
     required bool navigating,
     bool manualRetry = false,
+    _Interruption? interruption,
   }) {
     if (index < 0 || index >= queue.tracks.length || _closed) {
       return Future.value(false);
@@ -653,6 +734,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       queue.tracks.indexWhere((item) => item.identity == track.identity),
       navigating: false,
       manualRetry: true,
+      interruption: interruption,
     );
     // A recommendation append may trim the front while resolution is pending.
     return queue.retainSelection(
@@ -664,6 +746,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         ),
         navigating: navigating,
         manualRetry: manualRetry,
+        interruption: interruption,
         resume: isRestored && identical(track, _current),
       ),
     );
@@ -675,6 +758,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     bool navigating = false,
     bool resume = false,
     bool manualRetry = false,
+    _Interruption? interruption,
   }) async {
     if (_closed) return false;
     _clearPreloadPause();
@@ -690,16 +774,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     var stage = DiagnosticStage.preferences;
     var committed = false;
     var failed = false;
-    final interrupted =
-        manualRetry &&
-        _engineFailed &&
-        _error == null &&
-        _current?.identity == track.identity &&
-        _playingMedia != null;
-    final recovery = PlaybackRecovery(
-      previous: interrupted ? _playingMedia : null,
-    );
-    final retryPosition = interrupted ? _position : null;
+    final recovery = PlaybackRecovery(previous: interruption?.rejected);
     final replacements = PcmCancellation();
     final unlink = intent.listen(replacements.cancel);
     Timer? deadline;
@@ -764,7 +839,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             generation: generation,
             intent: intent,
             resume: resume,
-            retryPosition: retryPosition,
+            retryPosition: interruption?.position,
             trace: trace,
           );
           committed = true;
@@ -774,7 +849,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           final stream = resolved.stream;
           if (stream == null) rethrow;
           recovery.reject(stream);
-          _engineFailed = true;
+          _fault = PlaybackFault.media;
           stage = DiagnosticStage.resolve;
           try {
             replacements.check();
@@ -804,7 +879,11 @@ class OnlinePlaybackController extends ChangeNotifier {
     } catch (error) {
       if (isCurrent()) {
         failed = true;
-        if (stage == DiagnosticStage.engine) _engineFailed = true;
+        if (stage == DiagnosticStage.engine) {
+          _fault = error is AudioOutputFailure
+              ? PlaybackFault.audioOutput
+              : PlaybackFault.media;
+        }
         _report(error, stage: stage, trace: trace);
       }
       return false;
@@ -849,7 +928,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     try {
       await _serializeEngine(() async {
         if (!isCurrent()) throw const PlaybackCancelled();
-        _beginOpening(generation);
+        _beginOpening(generation, stream: resolved.stream);
         final input = managed?.input;
         final medium = switch (input) {
           ControlledEncodedInput(:final format) => switch (format) {
@@ -897,6 +976,8 @@ class OnlinePlaybackController extends ChangeNotifier {
             : null;
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: medium,
+          if (_pendingStart != null)
+            DiagnosticField.timeoutMs: _decoderStartTimeout.inMilliseconds,
           DiagnosticField.quality:
               resolved.stream?.effectiveQuality ?? settings.value.quality,
           DiagnosticField.seekable: seekable,
@@ -958,20 +1039,19 @@ class OnlinePlaybackController extends ChangeNotifier {
             ),
           ]);
         }
+        if (_pendingStart != null) await _waitForStart(intent, managed?.owner);
         if (!isCurrent()) throw const PlaybackCancelled();
-        if (_engineFailed) {
-          // A native error event can precede a successful command reply.
-          // Cancelling the owner stops a controlled decoder in the finally.
-          if (managed == null) await engine.pause();
-          throw const PlaybackOpenFailure();
-        }
+        managed?.owner.check();
+        if (_engineFailed && managed == null) await engine.pause();
+        _checkOpening();
         opening = false;
         if (_sleepPausedGeneration == generation) await engine.pause();
         if (!isCurrent()) throw const PlaybackCancelled();
         managed?.owner.check();
-        if (_engineFailed) throw const PlaybackOpenFailure();
+        _checkOpening();
         _stopWatchingControlled();
         commitQueue();
+        _retry = _retryCurrent;
         _error = null;
         _localFile = null;
         _current = track;
@@ -1013,9 +1093,11 @@ class OnlinePlaybackController extends ChangeNotifier {
       if (!isCurrent()) throw const PlaybackCancelled();
       intent.check();
       managed?.owner.check();
+      if (_outputFailed) throw const AudioOutputFailure();
       // Never switch online for a failed local choice, revoked stream,
       // credential failure or an error committing the application queue.
       if (!opening ||
+          error is AudioOutputFailure ||
           resolved.stream == null ||
           error is OnlineException && !canTryNextSource(error)) {
         rethrow;
@@ -1023,7 +1105,10 @@ class OnlinePlaybackController extends ChangeNotifier {
       trace?.record(DiagnosticEvent.engineOpenFailed, diagnosticFailure(error));
       throw const PlaybackOpenFailure();
     } finally {
-      if (_openingGeneration == generation) _openingGeneration = null;
+      if (_openingGeneration == generation) {
+        _openingGeneration = null;
+        _pendingStart = null;
+      }
       if (!committed && managed != null) {
         managed.owner.cancel();
         if (!ownedByEngine) managed.input.close();
@@ -1040,11 +1125,46 @@ class OnlinePlaybackController extends ChangeNotifier {
     return point > Duration.zero ? point : null;
   }
 
-  void _beginOpening(int generation) {
+  void _beginOpening(int generation, {OnlineStream? stream}) {
     _openingGeneration = generation;
+    _pendingStart = stream != null && engine is PlaybackStartAudioEngine
+        ? (uri: stream.uri.toString(), ready: Completer<void>())
+        : null;
     _openingDuration = null;
     _openingEnded = false;
-    _engineFailed = false;
+    _fault = null;
+  }
+
+  void _finishStartWait() {
+    final ready = _pendingStart?.ready;
+    if (ready != null && !ready.isCompleted) ready.complete();
+  }
+
+  // The command can finish before mpv has even requested the file. Wait
+  // for decoder startup, a fault, or cancellation by either owner.
+  Future<void> _waitForStart(
+    PcmCancellation intent,
+    PcmCancellation? owner,
+  ) async {
+    final pending = _pendingStart!;
+    final unlink = intent.listen(_finishStartWait);
+    final revoke = owner?.listen(_finishStartWait);
+    try {
+      await pending.ready.future.timeout(_decoderStartTimeout);
+      // A superseded direct URL has no controlled owner to stop it.
+      if (intent.cancelled && owner == null && _loading) await engine.pause();
+    } on TimeoutException {
+      if (owner == null) await engine.pause();
+      rethrow;
+    } finally {
+      unlink();
+      revoke?.call();
+    }
+  }
+
+  void _checkOpening() {
+    if (_outputFailed) throw const AudioOutputFailure();
+    if (_engineFailed) throw const PlaybackOpenFailure();
   }
 
   void _stopAtResumeEof() {
@@ -1113,6 +1233,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         if (_closed || generation != _generation) {
           throw const PlaybackCancelled();
         }
+        _checkOpening();
         if (!reopen) {
           queue.clear();
           _shuffle.reset();
@@ -1143,6 +1264,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       }
       rethrow;
     } finally {
+      if (_openingGeneration == generation) _openingGeneration = null;
       if (!_closed && generation == _generation) {
         if (isRestored) _playing = false;
         _loading = false;
@@ -1190,7 +1312,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _loading = false;
     _retry = null;
     _error = null;
-    _engineFailed = false;
+    _fault = null;
     _rememberQueue();
     _notify();
   }
@@ -1416,7 +1538,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       _current = null;
       _external = snapshot.currentTrack;
       _error = null;
-      _engineFailed = false;
+      _fault = null;
       _retry = null;
       _completed = false;
       _seekAllowed = true;
@@ -1445,6 +1567,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     }
     _suspendPreload();
     _error = switch (error) {
+      AudioOutputFailure value => value.toString(),
       OnlineException value => value.toString(),
       LibraryPlaybackException value => value.toString(),
       _ => '播放失败，请重试。',

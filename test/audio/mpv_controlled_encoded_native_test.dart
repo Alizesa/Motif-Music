@@ -83,7 +83,7 @@ void main() {
       expect(transport.readers.every((reader) => reader.closed), isTrue);
     },
     skip:
-        !Platform.isWindows ||
+        !(Platform.isWindows || Platform.isLinux) ||
         !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
     timeout: const Timeout(Duration(seconds: 25)),
   );
@@ -153,7 +153,7 @@ void main() {
       }
     },
     skip:
-        !Platform.isWindows ||
+        !(Platform.isWindows || Platform.isLinux) ||
         !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
     timeout: const Timeout(Duration(seconds: 30)),
   );
@@ -225,6 +225,7 @@ void main() {
           final codecReady = player.stream.audioParams.firstWhere(
             (value) => value.codecName?.startsWith(expectedCodec) == true,
           );
+          final started = engine.playbackStarts.first;
           await engine.openControlledEncoded(
             input,
             title: 'Checked ${format.name}',
@@ -233,6 +234,7 @@ void main() {
           );
           await decoded.timeout(const Duration(seconds: 8));
           await codecReady.timeout(const Duration(seconds: 8));
+          expect(await started.timeout(const Duration(seconds: 8)), identity);
           final reported = await duration.timeout(const Duration(seconds: 8));
           if (format == ControlledAudioFormat.aac) {
             final measured = Duration(
@@ -320,7 +322,7 @@ void main() {
         }
       },
       skip:
-          !Platform.isWindows ||
+          !(Platform.isWindows || Platform.isLinux) ||
           !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
       timeout: const Timeout(Duration(seconds: 35)),
     );

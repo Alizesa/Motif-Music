@@ -139,7 +139,7 @@ void main() {
       }
     },
     skip:
-        !Platform.isWindows ||
+        !(Platform.isWindows || Platform.isLinux) ||
         !const bool.fromEnvironment('MOTIF_LX_NATIVE_TEST'),
     timeout: const Timeout(Duration(seconds: 25)),
   );

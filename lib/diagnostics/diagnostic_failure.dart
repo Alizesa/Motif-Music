@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:mpv_audio_kit/mpv_audio_kit.dart' show MpvCommandException;
 
+import '../audio/audio_engine.dart';
 import '../audio/controlled_pcm.dart';
 import '../downloads/download_storage_error.dart';
 import '../library/domain/library_playback_error.dart';
@@ -56,6 +57,8 @@ DiagnosticFacts diagnosticFailure(Object error) {
       LxApiReplyException(:final issue) => issue,
       LxRequestException(:final reason) => reason,
       LxAudioCheckFailure(:final issue) => issue,
+      PlaybackOpenFailure() => PlaybackFault.media,
+      AudioOutputFailure() => PlaybackFault.audioOutput,
       OnlineException(:final kind) => kind,
       LibraryPlaybackException(:final kind) => kind,
       FixtureMediaException(:final kind) => kind,

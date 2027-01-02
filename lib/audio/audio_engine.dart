@@ -95,6 +95,28 @@ abstract interface class LiveBufferedAudioEngine
   Duration get playbackPosition;
 }
 
+enum PlaybackFault { media, audioOutput }
+
+final class AudioOutputFailure implements Exception {
+  const AudioOutputFailure();
+
+  @override
+  String toString() => '音频输出失败，请检查播放设备后重试。';
+}
+
+/// Optional native evidence. An informational decoder log is not proof that
+/// playback failed, and a read error can be reported as a normal EOF.
+abstract interface class PlaybackFaultAudioEngine {
+  Stream<PlaybackFault> get playbackFaults;
+  bool get endedWithReadError;
+}
+
+/// For engines whose open command can succeed before the decoder loads.
+/// Each event carries the same identity as the corresponding queue entry.
+abstract interface class PlaybackStartAudioEngine {
+  Stream<String> get playbackStarts;
+}
+
 enum AudioQueueNavigation { next, previous }
 
 /// Optional bridge for native media keys when the application owns the queue.

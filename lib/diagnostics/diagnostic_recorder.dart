@@ -38,6 +38,7 @@ enum DiagnosticEvent {
   engineOpening,
   engineOpenFailed,
   playbackReady,
+  playbackInterrupted,
   playbackFailed,
   playbackCancelled,
   playbackAction,
