@@ -16,11 +16,17 @@ final class _QqMediaCandidate {
     required this.candidates,
     required this.trace,
     required this.budget,
+    required bool Function(Uri)? isRejected,
   }) : transport = LxMediaTransport.qq(
          address,
          owner,
          open: opener,
          trace: trace,
+         onRedirect: (target) {
+           if (isRejected?.call(target) == true) {
+             throw const OnlineException(OnlineErrorKind.unavailable);
+           }
+         },
        ),
        inspection = trace?.active == true ? LxMediaInspection() : null;
   final LxMediaTransport transport;

@@ -474,12 +474,14 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     bool manualRetry = false,
+    bool Function(Uri)? isRejected,
   }) => _checked(
     track,
     quality,
     cancellation,
     trace: trace,
     manualRetry: manualRetry,
+    isRejected: isRejected,
   );
 
   void _validatePlaybackTrack(QqTrack track) {
@@ -495,29 +497,35 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     OnlineQuality quality, {
     PcmCancellation? speculative,
     bool manualRetry = false,
-  }) => _coordinator.run(
-    jsonEncode([
-      'url',
-      track.mid,
-      track.mediaMid,
-      track.songType,
-      quality.name,
-    ]),
-    ttl: const Duration(seconds: 30),
-    speculative: speculative,
-    refresh: manualRetry,
-    retrySoftFailure: manualRetry,
-    request: () async {
-      final data = await _module(
-        'music.vkey.GetVkey',
-        'UrlGetVkey',
-        qqPlaybackParameters(track, quality, guid: _guid, accountId: '0'),
-        mobile: true,
-        cancellation: speculative,
-      );
-      return qqPlaybackCandidates(data, track, quality);
-    },
-  );
+    bool Function(Uri)? isRejected,
+  }) async {
+    final ticket = await _coordinator.run(
+      jsonEncode([
+        'url',
+        track.mid,
+        track.mediaMid,
+        track.songType,
+        quality.name,
+      ]),
+      ttl: const Duration(seconds: 30),
+      speculative: speculative,
+      refresh: manualRetry,
+      retrySoftFailure: manualRetry,
+      request: () async {
+        final data = await _module(
+          'music.vkey.GetVkey',
+          'UrlGetVkey',
+          qqPlaybackParameters(track, quality, guid: _guid, accountId: '0'),
+          mobile: true,
+          cancellation: speculative,
+        );
+        // Cache the valid ticket independently of this playback's exclusions.
+        qqPlaybackCandidates(data, track, quality);
+        return data;
+      },
+    );
+    return qqPlaybackCandidates(ticket, track, quality, isRejected: isRejected);
+  }
 
   @override
   Future<ControlledOnlineStream> preload(
@@ -537,6 +545,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     LxPreloadBudget? budget,
     DiagnosticTrace? trace,
     bool manualRetry = false,
+    bool Function(Uri)? isRejected,
   }) async {
     _validatePlaybackTrack(track);
     cancellation.check();
@@ -688,6 +697,8 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
       for (final tier in qualities) {
         quality = tier;
         final seen = <Uri>{};
+        bool excluded(Uri url) =>
+            seen.contains(url) || isRejected?.call(url) == true;
         for (final web in [false, if (initial?.credential != null) true]) {
           check();
           if (budget != null && !budget.reserveScriptRequest()) {
@@ -703,6 +714,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                   quality,
                   speculative: speculative ? work : null,
                   manualRetry: manualRetry,
+                  isRejected: isRejected,
                 ),
               );
             } else {
@@ -715,7 +727,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                   observer: work,
                   speculative: speculative ? work : null,
                   manualRetry: manualRetry,
-                  excluded: seen,
+                  isRejected: excluded,
                 ),
               );
               if (result.session.credential?.accountId !=
@@ -799,6 +811,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                 candidates: urls.length,
                 trace: trace,
                 budget: budget,
+                isRejected: isRejected,
               );
               try {
                 input = await candidate.open(
@@ -862,6 +875,10 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                 continue;
               }
               check();
+              final media = PlaybackMedia(
+                ticket,
+                resolved: candidate.transport.resolvedMediaUri,
+              );
               if (!speculative &&
                   input is ControlledEncodedInput &&
                   !input.seekable &&
@@ -871,6 +888,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                 // MP4 on the checked response with the MP4 demuxer pinned.
                 return OnlineStream(
                   uri: candidate.transport.resolvedMediaUri!,
+                  media: media,
                   sourceId: sourceId,
                   requestedQuality: requestedQuality,
                   effectiveQuality: quality,
@@ -897,6 +915,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                 effectiveQuality: quality,
                 accountStandardOnly: membershipLimited,
                 input: owned,
+                media: media,
                 requireSeekable: speculative,
                 owner: owner,
               );

@@ -63,6 +63,7 @@ final class PreloadDiskCache extends ChangeNotifier {
       reportedQuality: stream.reportedQuality,
       effectiveQuality: stream.effectiveQuality,
       accountStandardOnly: stream.accountStandardOnly,
+      media: stream.media,
       input: entry,
       owner: stream.owner,
       requireSeekable: stream.requireSeekable,

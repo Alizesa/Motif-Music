@@ -22,6 +22,17 @@ enum OnlineQuality {
   };
 }
 
+/// The player identity of a controlled input is new on every open. Keep the
+/// actual media identities opaque so a replacement cannot replay the same
+/// failed URL or redirect target. Never serialize these into a session or log.
+final class PlaybackMedia {
+  PlaybackMedia(Uri address, {Uri? resolved}) : _urls = {address, ?resolved};
+
+  final Set<Uri> _urls;
+  bool contains(Uri url) => _urls.contains(url);
+  bool matches(bool Function(Uri) test) => _urls.any(test);
+}
+
 class OnlineStream {
   OnlineStream({
     required this.uri,
@@ -29,6 +40,7 @@ class OnlineStream {
     required this.requestedQuality,
     this.reportedQuality,
     this.accountStandardOnly = false,
+    this.media,
     OnlineQuality? effectiveQuality,
   }) : effectiveQuality = effectiveQuality ?? requestedQuality;
 
@@ -38,6 +50,7 @@ class OnlineStream {
   final OnlineQuality effectiveQuality;
   final bool accountStandardOnly;
   final AudioQuality? reportedQuality;
+  final PlaybackMedia? media;
 
   /// Keep the global preference distinct from the actual per-source request.
   OnlineStream forPreference(OnlineQuality value) => value == requestedQuality
@@ -49,6 +62,7 @@ class OnlineStream {
           effectiveQuality: effectiveQuality,
           reportedQuality: reportedQuality,
           accountStandardOnly: accountStandardOnly,
+          media: media,
         );
 }
 
@@ -64,6 +78,7 @@ final class ControlledOnlineStream extends OnlineStream {
     super.reportedQuality,
     super.effectiveQuality,
     super.accountStandardOnly,
+    super.media,
     this.requireSeekable = false,
   });
 
@@ -83,6 +98,7 @@ final class ControlledOnlineStream extends OnlineStream {
           effectiveQuality: effectiveQuality,
           reportedQuality: reportedQuality,
           accountStandardOnly: accountStandardOnly,
+          media: media,
           input: input,
           owner: owner,
           requireSeekable: requireSeekable,
@@ -118,6 +134,7 @@ abstract interface class RetryablePlaybackSource
     PcmCancellation cancellation, {
     DiagnosticTrace? trace,
     bool manualRetry = false,
+    bool Function(Uri)? isRejected,
   });
 }
 

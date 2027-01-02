@@ -991,6 +991,54 @@ void main() {
       result.owner.cancel();
     }
   });
+  for (final signedIn in [false, true]) {
+    test(
+      'native rejection skips the original QQ address, redirect target and its aliases (signed=$signedIn)',
+      () async {
+        redirect = true;
+        final data = ticket(file, null, [
+          'https://route.one.fixture.invalid/',
+          'https://full.fixture.invalid/',
+          'https://route.two.fixture.invalid/',
+          'https://next.fixture.invalid/',
+        ]);
+        signed.reply = (r) async => accountModuleResponse(r, data);
+        public.reply = (r) async => moduleResponse(data);
+        final source = signedIn
+            ? client
+            : QqMusicClient(
+                transport: public,
+                coordinator: TestClock().coordinator(),
+                mediaOpen: client.mediaOpen,
+              );
+        if (!signedIn) addTearDown(source.close);
+        final registry = MusicSourceRegistry(qq: source);
+        addTearDown(registry.close);
+        final selection = PlaybackRecovery();
+        final first = await registry.resolve(
+          track,
+          high,
+          recovery: selection,
+        ) as ControlledOnlineStream;
+        selection.reject(first);
+        first.input.close();
+        final result = await registry.resolve(
+          track,
+          high,
+          recovery: selection,
+        ) as ControlledOnlineStream;
+        result.input.close();
+        expect(opens.map((uri) => uri.host), [
+          'route.one.fixture.invalid',
+          'full.fixture.invalid',
+          'route.two.fixture.invalid',
+          'next.fixture.invalid',
+        ]);
+        expect(signed.requests.length + public.requests.length, 1);
+        expect(result.effectiveQuality, high);
+      },
+    );
+  }
   for (final code in [104003, 98765]) {
     test(
       'manual ticket retry scopes the cached business refusal $code',

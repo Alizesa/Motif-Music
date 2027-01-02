@@ -828,7 +828,7 @@ final class _ManagedLxSource implements LxPreloadSource {
       work.check();
       final useMediaChecks =
           open == null || onlyPlatform != null || preloadBudget != null;
-      final (input, effectiveQuality) = await address.select(
+      final ((input, media), effectiveQuality) = await address.select(
         track,
         quality,
         work,
@@ -870,6 +870,7 @@ final class _ManagedLxSource implements LxPreloadSource {
         sourceId: sourceId,
         requestedQuality: quality,
         effectiveQuality: effectiveQuality,
+        media: media,
         input: owned,
         owner: owner,
       );
@@ -890,7 +891,7 @@ final class _ManagedLxSource implements LxPreloadSource {
     }
   }
 
-  Future<ControlledAudioInput> _probePlayback(
+  Future<(ControlledAudioInput, PlaybackMedia)> _probePlayback(
     LxAudioTarget target,
     PcmCancellation owner,
     PcmCancellation selection,
@@ -943,17 +944,18 @@ final class _ManagedLxSource implements LxPreloadSource {
     var accepted = false;
     try {
       probe.check();
+      final transport = LxMediaTransport(
+        target.uri,
+        owner,
+        onRedirect: target.onRedirect,
+        open: mediaOpen,
+        backends: backends,
+        trace: trace,
+      );
       final input = await probe.until(
         useMediaChecks
             ? openLxAudio(
-                LxMediaTransport(
-                  target.uri,
-                  owner,
-                  onRedirect: target.onRedirect,
-                  open: mediaOpen,
-                  backends: backends,
-                  trace: trace,
-                ),
+                transport,
                 probe,
                 check: LxAudioCheck(
                   target.durationMs,
@@ -975,7 +977,10 @@ final class _ManagedLxSource implements LxPreloadSource {
       }
       accepted = true;
       record(input: input);
-      return input;
+      return (
+        input,
+        PlaybackMedia(target.uri, resolved: transport.resolvedMediaUri),
+      );
     } on PcmCancelled {
       selection.check();
       if (!probe.cancelled) rethrow;

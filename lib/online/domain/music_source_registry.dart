@@ -24,6 +24,33 @@ class MusicSourceRegistration {
   String get id => resolver.sourceId;
 }
 
+/// Short-lived state for one play intent, including a possible failed native
+/// open. Reuse catalog work, TLS refusals and the single LX refresh allowance.
+/// Already exhausted source/platform pairs must not start over on re-entry.
+final class PlaybackRecovery {
+  PlaybackRecovery({PlaybackMedia? previous}) : _rejected = [?previous];
+
+  final List<PlaybackMedia> _rejected;
+  final _spent = <(String, LxPlatform?), OnlineException>{};
+  final _retried = <String>{};
+  final _retired = <String>{};
+  LxBackendSelection? _backends;
+  int? _revision;
+
+  bool get reselecting => _retried.isNotEmpty || _retired.isNotEmpty;
+  bool _rejects(Uri url) => _rejected.any((media) => media.contains(url));
+
+  void reject(OnlineStream stream) {
+    _rejected.add(stream.media ?? PlaybackMedia(stream.uri));
+    // Only providers that can exclude the underlying URL can safely offer
+    // another input. One replacement per provider leaves room for backups
+    // even when a script generates a unique signed URL on every invocation.
+    if (stream.media == null || !_retried.add(stream.sourceId)) {
+      _retired.add(stream.sourceId);
+    }
+  }
+}
+
 /// Search identity always stays QQ. Only playback resolution is configurable.
 class MusicSourceRegistry {
   MusicSourceRegistry({
@@ -428,6 +455,7 @@ class MusicSourceRegistry {
     List<String>? fallbackOrder,
     List<String> scriptOrder = const [],
     bool manualRetry = false,
+    PlaybackRecovery? recovery,
     void Function()? checkActive,
     PcmCancellation? cancellation,
     DiagnosticTrace? trace,
@@ -444,7 +472,18 @@ class MusicSourceRegistry {
       _checkActive(checkActive);
       cancellation?.check();
     }
-    final backends = LxBackendSelection(manualRetry: manualRetry);
+    if (recovery?._revision case final previous?
+        when previous != _changes.value) {
+      throw const OnlineException(OnlineErrorKind.closed);
+    }
+    recovery?._revision = _changes.value;
+    final backends =
+        recovery?._backends ??
+        LxBackendSelection(
+          manualRetry: manualRetry,
+          isRejected: recovery?._rejects,
+        );
+    recovery?._backends = backends;
     final tiers = _playbackTiers(
       track,
       quality,
@@ -457,6 +496,11 @@ class MusicSourceRegistry {
       PcmCancellation? scope, {
       LxPlatform? platform,
     }) async {
+      final pair = (id, platform);
+      if (recovery?._spent[pair] case final error?) throw error;
+      if (recovery?._retired.contains(id) == true) {
+        throw const PlaybackOpenFailure();
+      }
       final source = _registration(id)?.resolver;
       final legacy = id != 'qq' && source is! OrderedLxSource;
       if (id != 'qq' && (tiers.qqFirst || legacy) && tiers.needsDetail) {
@@ -464,19 +508,24 @@ class MusicSourceRegistry {
         _checkActive(checkActive);
         scope?.check();
       }
-      final stream = await _attempt(
-        id,
-        // A managed resolver enriches the original row itself. It must keep
-        // the original recording's duration even when detail timing differs.
-        legacy ? tiers.track : track,
-        legacy ? tiers.scriptQuality : tiers.ceiling,
-        checkActive,
-        scope,
-        trace,
-        onlyPlatform: platform,
-        backends: backends,
-      );
-      return stream.forPreference(quality);
+      try {
+        final stream = await _attempt(
+          id,
+          // A managed resolver enriches the original row itself. It must keep
+          // the original recording's duration even when detail timing differs.
+          legacy ? tiers.track : track,
+          legacy ? tiers.scriptQuality : tiers.ceiling,
+          checkActive,
+          scope,
+          trace,
+          onlyPlatform: platform,
+          backends: backends,
+        );
+        return stream.forPreference(quality);
+      } on OnlineException catch (error) {
+        if (recovery != null) recovery._spent[pair] = error;
+        rethrow;
+      }
     }
 
     if (fallbackOrder != null && fallbackOrder.isEmpty) {
@@ -624,6 +673,7 @@ class MusicSourceRegistry {
             cancellation ?? PcmCancellation(),
             trace: trace,
             manualRetry: backends.manualRetry,
+            isRejected: backends.isRejected,
           )
         : resolver is CancellablePlaybackSource
         ? await resolver.resolveCancellable(
@@ -648,6 +698,14 @@ class MusicSourceRegistry {
               : managed != null ||
                     parsePlaybackUri(stream.uri.toString()) == null)) {
         throw const OnlineException(OnlineErrorKind.malformedResponse);
+      }
+      // Also cover legacy resolvers that cannot filter a rejected address
+      // before returning it, including aliases shared with another source.
+      final rejected = backends.isRejected;
+      if (rejected != null &&
+          (stream.media?.matches(rejected) ?? rejected(stream.uri))) {
+        if (controlled) stream.owner.cancel();
+        throw const PlaybackOpenFailure();
       }
       return stream;
     } catch (_) {

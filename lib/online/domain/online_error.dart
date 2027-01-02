@@ -26,6 +26,15 @@ abstract interface class OnlineResponseCodes {
   int? get apiCode;
 }
 
+/// The decoder rejected a checked input. No native messages or URLs leave the
+/// engine boundary. Another independently checked candidate remains eligible.
+final class PlaybackOpenFailure extends OnlineException {
+  const PlaybackOpenFailure() : super(OnlineErrorKind.unsupportedFormat);
+
+  @override
+  String toString() => '播放器无法打开音频，请重试或更换音源。';
+}
+
 /// Deliberately excludes raw server bodies, URLs and credentials from errors.
 class OnlineException implements Exception {
   const OnlineException(this.kind, {this.retryAt});

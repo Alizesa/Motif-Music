@@ -1190,7 +1190,7 @@ class QqAccountApi {
     PcmCancellation? observer,
     bool web = false,
     bool manualRetry = false,
-    Set<Uri> excluded = const {},
+    bool Function(Uri)? isRejected,
   }) async {
     if (!validQqMid(track.mid) ||
         track.songType < 0 ||
@@ -1236,7 +1236,7 @@ class QqAccountApi {
       data,
       track,
       quality,
-      excluded: excluded,
+      isRejected: isRejected,
     );
     _active(snapshot);
     return (uri: candidates.first, candidates: candidates, session: snapshot);

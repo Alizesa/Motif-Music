@@ -122,7 +122,7 @@ List<Uri> qqPlaybackCandidates(
   Map<String, Object?> data,
   QqTrack track,
   OnlineQuality quality, {
-  Set<Uri> excluded = const {},
+  bool Function(Uri)? isRejected,
 }) {
   final entries = data['midurlinfo'];
   if (entries is! List) throw const QqTicketFailure(QqTicketIssue.invalidRow);
@@ -190,7 +190,7 @@ List<Uri> qqPlaybackCandidates(
     for (final group in groups) {
       if (i >= group.length) continue;
       final url = group[i];
-      if (excluded.contains(url)) continue;
+      if (isRejected?.call(url) == true) continue;
       if (src.hasMatch(url.query)) {
         marked.add(url);
         continue;

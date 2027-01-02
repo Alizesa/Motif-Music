@@ -513,12 +513,16 @@ final class LxMediaTransport implements FixtureRangeTransport {
        _open = open ?? _openScriptMediaRange;
 
   /// The official QQ ticket/CDN path stays HTTPS-only, including redirects.
-  LxMediaTransport.qq(this.uri, this.owner, {LxMediaOpen? open, this.trace})
-    : source = DiagnosticSource.qq,
-      onRedirect = null,
-      _wholeFile = false,
-      backends = null,
-      _open = open ?? _openMediaRange;
+  LxMediaTransport.qq(
+    this.uri,
+    this.owner, {
+    LxMediaOpen? open,
+    this.trace,
+    this.onRedirect,
+  }) : source = DiagnosticSource.qq,
+       _wholeFile = false,
+       backends = null,
+       _open = open ?? _openMediaRange;
 
   /// Fresh downloads use a complete GET, not a playback seek/probe request.
   LxMediaTransport.download(

@@ -33,9 +33,12 @@ void main() {
     'complete file seeks locally and clearing preserves a playing entry',
     () async {
       final source = _Source(data);
-      final input =
-          cache.wrap(_stream(source), 2 * data.length).input
-              as CachedPreloadInput;
+      final warm = _stream(source);
+      final handoff = cache
+          .wrap(warm, 2 * data.length)
+          .forPreference(OnlineQuality.high);
+      expect(handoff.media, same(warm.media));
+      final input = handoff.input as CachedPreloadInput;
       await _until(() => input.complete);
       expect(cache.bytes, data.length);
       expect(input.seekable, isTrue);
@@ -301,6 +304,7 @@ void main() {
 
 ControlledOnlineStream _stream(_Source input) => ControlledOnlineStream(
   uri: Uri.parse('motif-controlled://fixture/audio'),
+  media: PlaybackMedia(Uri.https('media.fixture.invalid', '/track')),
   sourceId: 'fixture',
   requestedQuality: OnlineQuality.standard,
   input: input,

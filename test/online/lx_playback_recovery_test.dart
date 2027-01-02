@@ -110,6 +110,7 @@ void main() {
     List<String> backups = const [],
     OnlineQuality quality = OnlineQuality.standard,
     bool retry = false,
+    PlaybackRecovery? recovery,
   }) async => await registry.resolve(
     catalogTrack(duration: 12000),
     quality,
@@ -117,6 +118,7 @@ void main() {
     fallbackOrder: [for (final name in backups) ids[name]!],
     cancellation: PcmCancellation(),
     manualRetry: retry,
+    recovery: recovery,
   ) as ControlledOnlineStream;
 
   Future<ControlledOnlineStream?> warm({List<String> backups = const []}) =>
@@ -158,6 +160,39 @@ void main() {
       expect(requests, ['tx/A/320k', 'tx/B/320k']);
       expect(opens, ['high']);
       stream.input.close();
+    },
+  );
+
+  test('a decoder rejection refreshes once without replaying the exhausted script or old URL', () async {
+    final selection = PlaybackRecovery();
+    misses.add('tx/A/128k');
+    final first = await play(backups: ['B'], recovery: selection);
+    expect(first.sourceId, ids['B']);
+    selection.reject(first);
+    first.input.close();
+    media['replacement'] = media['full']!;
+    addresses['tx/B/128k'] = 'replacement';
+    final next = await play(backups: ['B'], recovery: selection);
+    expect(next.sourceId, ids['B']);
+    expect(requests, ['tx/A/128k', 'tx/B/128k', 'tx/B/128k']);
+    expect(opens, ['full', 'replacement']);
+      expect(first.media!.matches(next.media!.contains), isFalse);
+    next.input.close();
+  });
+
+  test(
+    'a failed warm input cannot be reopened under another controlled identity',
+    () async {
+      final warmed = (await warm())!;
+      final selection = PlaybackRecovery()..reject(warmed);
+      warmed.input.close();
+      media['other'] = media['full']!;
+      addresses['tx/B/128k'] = 'other';
+      final next = await play(backups: ['B'], recovery: selection);
+      expect(next.sourceId, ids['B']);
+      expect(requests, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k']);
+      expect(opens, ['full', 'other']);
+      next.input.close();
     },
   );
 
