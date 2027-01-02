@@ -190,6 +190,9 @@ void main() {
           throw const OnlineException(OnlineErrorKind.unavailable);
       expect(await playback.retry(), isFalse);
       expect(playback.position, point);
+      // The primary is still unavailable when the backup recovers.
+      primary.reply = (_, _) async =>
+          throw const OnlineException(OnlineErrorKind.transport);
       backup.reply = recovered;
       expect(await playback.retry(), isTrue);
       expect(engine.opened.single.uri, contains('backup.invalid'));

@@ -24,8 +24,6 @@ import 'preload_disk_cache.dart';
 import 'recommendation_queue.dart';
 import 'track_playback_resolver.dart';
 
-typedef _Interruption = ({Duration position, PlaybackMedia? rejected});
-
 /// One controller and engine survive page changes. A native playlist contains
 /// only the current resolved item, so future URLs cannot expire in the queue.
 class OnlinePlaybackController extends ChangeNotifier {
@@ -709,32 +707,39 @@ class OnlinePlaybackController extends ChangeNotifier {
 
   Future<bool> _navigateTo(int index) => _select(index, navigating: true);
 
-  // Retry a committed track in the live queue, including any later appends.
-  // Keep its position if further attempts fail before reaching the player.
-  Future<bool> _retryCurrent() => _select(
-    queue.currentIndex,
-    navigating: false,
-    manualRetry: true,
-    interruption: _engineFailed && _error == null && _playingMedia != null
-        ? (position: _position, rejected: _outputFailed ? null : _playingMedia)
-        : null,
-  );
+  // A read interruption may be temporary. Prefer an alternative on the first
+  // retry when backups are configured. A lone source can recheck its URL now.
+  Future<bool> _retryCurrent() {
+    final interrupted = _engineFailed && _error == null ? _playingMedia : null;
+    final preferBackup =
+        !_outputFailed && settings.value.selectedBackups.isNotEmpty;
+    return _select(
+      queue.currentIndex,
+      navigating: false,
+      manualRetry: true,
+      retryPosition: interrupted == null ? null : _position,
+      rejected: preferBackup ? interrupted : null,
+    );
+  }
 
   Future<bool> _select(
     int index, {
     required bool navigating,
     bool manualRetry = false,
-    _Interruption? interruption,
+    Duration? retryPosition,
+    PlaybackMedia? rejected,
   }) {
     if (index < 0 || index >= queue.tracks.length || _closed) {
       return Future.value(false);
     }
     final track = queue.tracks[index];
+    // Carry the resume point into further manual attempts. Each attempt gets
+    // its own exclusions for any media rejected during automatic reselection.
     _retry = () => _select(
       queue.tracks.indexWhere((item) => item.identity == track.identity),
       navigating: false,
       manualRetry: true,
-      interruption: interruption,
+      retryPosition: retryPosition,
     );
     // A recommendation append may trim the front while resolution is pending.
     return queue.retainSelection(
@@ -746,8 +751,10 @@ class OnlinePlaybackController extends ChangeNotifier {
         ),
         navigating: navigating,
         manualRetry: manualRetry,
-        interruption: interruption,
-        resume: isRestored && identical(track, _current),
+        retryPosition: retryPosition,
+        rejected: rejected,
+        resume:
+            retryPosition == null && isRestored && identical(track, _current),
       ),
     );
   }
@@ -758,7 +765,8 @@ class OnlinePlaybackController extends ChangeNotifier {
     bool navigating = false,
     bool resume = false,
     bool manualRetry = false,
-    _Interruption? interruption,
+    Duration? retryPosition,
+    PlaybackMedia? rejected,
   }) async {
     if (_closed) return false;
     _clearPreloadPause();
@@ -774,7 +782,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     var stage = DiagnosticStage.preferences;
     var committed = false;
     var failed = false;
-    final recovery = PlaybackRecovery(previous: interruption?.rejected);
+    final recovery = PlaybackRecovery(previous: rejected);
     final replacements = PcmCancellation();
     final unlink = intent.listen(replacements.cancel);
     Timer? deadline;
@@ -839,7 +847,7 @@ class OnlinePlaybackController extends ChangeNotifier {
             generation: generation,
             intent: intent,
             resume: resume,
-            retryPosition: interruption?.position,
+            retryPosition: retryPosition,
             trace: trace,
           );
           committed = true;

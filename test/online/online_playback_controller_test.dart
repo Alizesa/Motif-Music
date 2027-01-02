@@ -420,6 +420,48 @@ void main() {
     expect(playback.error, isNull);
   });
 
+  for (final hasBackup in [false, true]) {
+    test(
+      'an interrupted stable URL can resume after network recovery (backup=$hasBackup)',
+      () async {
+        await settings.save(
+          OnlinePlaybackPreferences(
+            fallbackOrder: [if (hasBackup) 'custom'],
+            rememberPosition: false,
+          ),
+        );
+        final url = Uri.https('audio.example', '/stable');
+        final cdn = Uri.https('cdn.example', '/song');
+        qq.reply = (_, quality) async => OnlineStream(
+          uri: cdn,
+          media: PlaybackMedia(url, resolved: cdn),
+          sourceId: 'qq',
+          requestedQuality: quality,
+        );
+        custom.reply = (_, _) async =>
+            throw const OnlineException(OnlineErrorKind.transport);
+        final song = playbackTrack(1), other = playbackTrack(2);
+        expect(await playback.playQueue([song]), isTrue);
+        const point = Duration(seconds: 28);
+        engine.positions.add(point);
+        engine.reportError('connection lost');
+        await Future<void>.delayed(Duration.zero);
+        if (hasBackup) {
+          expect(await playback.retry(), isFalse);
+          expect(custom.calls, hasLength(1));
+          expect(engine.openCount, 1);
+          expect(playback.canRetry, isTrue);
+        }
+        playback.append([other]);
+        expect(await playback.retry(), isTrue);
+        expect(engine.opened.single.uri, cdn.toString());
+        expect(engine.opened.single.start, point);
+        expect(playback.queue.tracks, [song, other]);
+        expect(playback.error, isNull);
+      },
+    );
+  }
+
   test(
     'external replacement clears the failed request and its retry',
     () async {
