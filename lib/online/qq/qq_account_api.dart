@@ -410,6 +410,7 @@ class QqAccountApi {
     bool retrySoftFailure = false,
     QqSessionSnapshot? captured,
     PcmCancellation? observer,
+    void Function(bool waiting)? onVerification,
     void Function(Map<String, Object?>)? validateData,
     PcmCancellation? speculative,
     PcmCancellation? cancellation,
@@ -476,8 +477,16 @@ class QqAccountApi {
     }
     final verifier = verify;
     if (verifier == null) throw const OnlineException(OnlineErrorKind.rejected);
-    final verification = verifier(first.challenge!);
-    final result = await (cancellation?.until(verification) ?? verification);
+    final QqVerificationResult? result;
+    onVerification?.call(true);
+    try {
+      final verification = verifier(first.challenge!);
+      result =
+          await ((cancellation ?? observer)?.until(verification) ??
+              verification);
+    } finally {
+      onVerification?.call(false);
+    }
     observer?.check();
     cancellation?.check();
     _active(snapshot);
@@ -1188,6 +1197,7 @@ class QqAccountApi {
     OnlineQuality quality, {
     PcmCancellation? speculative,
     PcmCancellation? observer,
+    void Function(bool waiting)? onVerification,
     bool web = false,
     bool manualRetry = false,
     bool Function(Uri)? isRejected,
@@ -1223,6 +1233,7 @@ class QqAccountApi {
       requestKey: 'req_1',
       comm: web ? _Comm.web : _Comm.playback,
       observer: observer,
+      onVerification: onVerification,
       validateData: (data) => qqPlaybackCandidates(data, track, quality),
       ttl: const Duration(seconds: 30),
       refresh: manualRetry,

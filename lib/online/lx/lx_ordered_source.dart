@@ -4,6 +4,7 @@ import '../../audio/controlled_pcm.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import '../domain/download_source.dart';
 import '../domain/online_error.dart';
+import '../domain/playback_deadlines.dart';
 import '../domain/playback_source.dart';
 import '../qq/qq_track.dart';
 import 'lx_music_platform.dart';
@@ -114,6 +115,7 @@ Future<T> trySourceOrder<T>({
   required bool Function(PlaybackUrlResolver) registered,
   required PcmCancellation owner,
   bool allowQualityFallback = false,
+  PlaybackDeadlines? deadlines,
   void Function()? checkActive,
   void Function(PlaybackUrlResolver, LxPlatform?)? onFallback,
   required Future<T> Function(
@@ -129,7 +131,8 @@ Future<T> trySourceOrder<T>({
   final unlink = owner.listen(work.cancel);
   const limit = Duration(seconds: 60);
   final elapsed = Stopwatch()..start();
-  var timer = Timer(limit, work.cancel);
+  final timers = deadlines ?? PlaybackDeadlines();
+  var cancelTimer = timers.schedule(limit, work.cancel);
   var accepted = false;
   void check() {
     checkActive?.call();
@@ -140,7 +143,7 @@ Future<T> trySourceOrder<T>({
   void accept() {
     check();
     accepted = true;
-    timer.cancel();
+    cancelTimer();
   }
 
   // Staging has the same per-read timeouts as a normal transfer, but can
@@ -148,7 +151,7 @@ Future<T> trySourceOrder<T>({
   void stage() {
     check();
     elapsed.stop();
-    timer.cancel();
+    cancelTimer();
   }
 
   try {
@@ -196,7 +199,7 @@ Future<T> trySourceOrder<T>({
             throw const LxRequestException(LxRequestFailure.scriptTimeout);
           }
           elapsed.start();
-          timer = Timer(remaining, work.cancel);
+          cancelTimer = timers.schedule(remaining, work.cancel);
         }
         failedScripts.record(source, e);
         final provider = source.sourceId == 'qq'
@@ -243,7 +246,7 @@ Future<T> trySourceOrder<T>({
     if (!work.cancelled) rethrow;
     throw const LxRequestException(LxRequestFailure.scriptTimeout);
   } finally {
-    timer.cancel();
+    cancelTimer();
     unlink();
     work.cancel();
   }

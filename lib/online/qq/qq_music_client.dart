@@ -11,6 +11,7 @@ import '../../diagnostics/diagnostic_failure.dart';
 import '../../lyrics/lyric_disk_cache.dart';
 import '../../lyrics/timed_lyrics.dart';
 import '../domain/online_error.dart';
+import '../domain/playback_deadlines.dart';
 import '../domain/playback_source.dart';
 import '../lx/fixture/lx_fixture_wave.dart';
 import '../lx/lx_audio_check.dart';
@@ -475,6 +476,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     DiagnosticTrace? trace,
     bool manualRetry = false,
     bool Function(Uri)? isRejected,
+    PlaybackDeadlines? deadlines,
   }) => _checked(
     track,
     quality,
@@ -482,6 +484,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     trace: trace,
     manualRetry: manualRetry,
     isRejected: isRejected,
+    deadlines: deadlines,
   );
 
   void _validatePlaybackTrack(QqTrack track) {
@@ -546,6 +549,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     DiagnosticTrace? trace,
     bool manualRetry = false,
     bool Function(Uri)? isRejected,
+    PlaybackDeadlines? deadlines,
   }) async {
     _validatePlaybackTrack(track);
     cancellation.check();
@@ -594,7 +598,8 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
     }
 
     ControlledAudioInput? input;
-    Timer? timeout;
+    void Function()? cancelTimeout;
+    var timedOut = false;
     final failures = LxSelectionFailures();
     void failed(OnlineException error) =>
         failures.record(error, source: DiagnosticSource.qq);
@@ -693,7 +698,11 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
           .toList();
       // One bound covers ticket requests, both channels, lower tiers and
       // media checks, including selections whose tickets never return audio.
-      timeout = Timer(const Duration(seconds: 15), work.cancel);
+      final timers = deadlines ?? PlaybackDeadlines();
+      cancelTimeout = timers.schedule(const Duration(seconds: 15), () {
+        timedOut = true;
+        work.cancel();
+      });
       for (final tier in qualities) {
         quality = tier;
         final seen = <Uri>{};
@@ -725,6 +734,7 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
                   quality,
                   web: web,
                   observer: work,
+                  onVerification: timers.setWaitingForUser,
                   speculative: speculative ? work : null,
                   manualRetry: manualRetry,
                   isRejected: excluded,
@@ -950,13 +960,13 @@ class QqMusicClient implements PreloadPlaybackSource, RetryablePlaybackSource {
       if (session != null && !sessions!.isCurrent(session!)) {
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
-      if (timeout != null && !timeout.isActive) {
+      if (timedOut) {
         failed(const LxRequestException(LxRequestFailure.timeout));
         throw failures.finish();
       }
       rethrow;
     } finally {
-      timeout?.cancel();
+      cancelTimeout?.call();
       fromTask();
       fromOwner();
       if (!accepted) {

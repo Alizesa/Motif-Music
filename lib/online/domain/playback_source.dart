@@ -3,6 +3,7 @@ import '../../diagnostics/diagnostic_recorder.dart';
 import '../../library/domain/audio_quality.dart';
 import '../lx/lx_preload_budget.dart';
 import '../qq/qq_track.dart';
+import 'playback_deadlines.dart';
 
 /// These are requested source tiers, not measurements of the returned audio.
 enum OnlineQuality {
@@ -135,6 +136,7 @@ abstract interface class RetryablePlaybackSource
     DiagnosticTrace? trace,
     bool manualRetry = false,
     bool Function(Uri)? isRejected,
+    PlaybackDeadlines? deadlines,
   });
 }
 

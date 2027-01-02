@@ -7,6 +7,7 @@ import '../../diagnostics/diagnostic_failure.dart';
 import '../../diagnostics/diagnostic_recorder.dart';
 import 'online_error.dart';
 import 'download_source.dart';
+import 'playback_deadlines.dart';
 import 'playback_source.dart';
 import '../qq/qq_track.dart';
 import '../lx/lx_ordered_source.dart';
@@ -31,6 +32,7 @@ final class PlaybackRecovery {
   PlaybackRecovery({PlaybackMedia? previous}) : _rejected = [?previous];
 
   final List<PlaybackMedia> _rejected;
+  final deadlines = PlaybackDeadlines();
   final _spent = <(String, LxPlatform?), OnlineException>{};
   final _retried = <String>{};
   final _retired = <String>{};
@@ -486,6 +488,7 @@ class MusicSourceRegistry {
       throw const OnlineException(OnlineErrorKind.closed);
     }
     recovery?._registrationRevision = _registrationRevision;
+    final deadlines = recovery?.deadlines ?? PlaybackDeadlines();
     final backends =
         recovery?._backends ??
         LxBackendSelection(
@@ -529,6 +532,7 @@ class MusicSourceRegistry {
           trace,
           onlyPlatform: platform,
           backends: backends,
+          deadlines: deadlines,
         );
         return stream.forPreference(quality);
       } on OnlineException catch (error) {
@@ -553,6 +557,7 @@ class MusicSourceRegistry {
         sources: selected,
         quality: tiers.ceiling,
         allowQualityFallback: true,
+        deadlines: deadlines,
         owner: cancellation ?? PcmCancellation(),
         registered: _registered,
         onFallback: (s, p) =>
@@ -626,6 +631,7 @@ class MusicSourceRegistry {
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
     required LxBackendSelection backends,
+    required PlaybackDeadlines deadlines,
   }) async {
     final facts = trace?.active == true ? _sourceFacts(id, quality) : null;
     if (facts != null) trace!.record(DiagnosticEvent.sourceRequest, facts);
@@ -639,6 +645,7 @@ class MusicSourceRegistry {
         trace,
         onlyPlatform: onlyPlatform,
         backends: backends,
+        deadlines: deadlines,
       );
       trace?.record(DiagnosticEvent.sourceReady);
       return stream;
@@ -659,6 +666,7 @@ class MusicSourceRegistry {
     DiagnosticTrace? trace, {
     LxPlatform? onlyPlatform,
     required LxBackendSelection backends,
+    required PlaybackDeadlines deadlines,
   }) async {
     _checkActive(checkActive);
     cancellation?.check();
@@ -683,6 +691,7 @@ class MusicSourceRegistry {
             trace: trace,
             manualRetry: backends.manualRetry,
             isRejected: backends.isRejected,
+            deadlines: deadlines,
           )
         : resolver is CancellablePlaybackSource
         ? await resolver.resolveCancellable(

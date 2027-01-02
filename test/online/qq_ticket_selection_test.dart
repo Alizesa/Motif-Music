@@ -6,20 +6,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/controlled_encoded.dart';
 import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
+import 'package:motif/library/domain/local_playback_matcher.dart';
+import 'package:motif/online/application/online_playback_controller.dart';
+import 'package:motif/online/application/track_playback_resolver.dart';
 import 'package:motif/online/domain/online_error.dart';
 import 'package:motif/online/domain/music_source_registry.dart';
+import 'package:motif/online/domain/playback_deadlines.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
 import 'package:motif/online/lx/lx_network.dart' show LxMediaOpen;
 import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/lx_selection_failure.dart';
+import 'package:motif/online/qq/auth/qq_login_protocol.dart';
 import 'package:motif/online/qq/qq_account_api.dart';
 import 'package:motif/online/qq/qq_music_client.dart';
 import 'package:motif/online/qq/qq_request_protocol.dart';
 import 'package:motif/online/qq/qq_response_parser.dart';
 import 'package:motif/online/qq/qq_track.dart';
+import 'package:motif/settings/online_playback_preferences.dart';
+import 'package:motif/settings/online_playback_settings_controller.dart';
 
+import '../support/library_fixtures.dart';
 import '../support/lx_encoded_fixture.dart';
 import 'online_fakes.dart';
 import 'qq_auth_fakes.dart';
@@ -1371,6 +1379,166 @@ void main() {
       },
     );
   }
+  Completer<QqVerificationResult?> promptForTicket() {
+    final prompt = Completer<QqVerificationResult?>();
+    account.verify = (_) => prompt.future;
+    signed.reply = (r) async {
+      if (signed.requests.length > 1) return accountModuleResponse(r, ticket());
+      return accountResponse({
+        'code': 0,
+        'req_1': {
+          'code': 20276,
+          'data': {},
+          'securityURL': 'https://ssl.captcha.qq.com/verify',
+        },
+      });
+    };
+    return prompt;
+  }
+
+  const verified = QqVerificationResult(cookie: 'proof=fixture-proof');
+  testWidgets('a foreground challenge can take longer than the QQ deadline', (
+    tester,
+  ) async {
+    final prompt = promptForTicket();
+    final playing = expectLater(play(track), completes);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 18));
+    expect(signed.requests, hasLength(1));
+    expect(opens, isEmpty);
+    prompt.complete(verified);
+    await tester.pump();
+    await playing;
+    expect(signed.requests, hasLength(2));
+    expect(opens, hasLength(1));
+  });
+
+  testWidgets('long verification leaves time for ordered decoder recovery', (
+    tester,
+  ) async {
+    final prompt = promptForTicket();
+    final backup = FakePlaybackSource('backup');
+    final registry = MusicSourceRegistry(
+      qq: client,
+      thirdPartySources: [
+        MusicSourceRegistration(name: 'Backup', resolver: backup),
+      ],
+    );
+    addTearDown(registry.close);
+    final settings = OnlinePlaybackSettingsController(
+      MemoryPlaybackPreferencesStore()
+        ..value = const OnlinePlaybackPreferences(
+          quality: high,
+          fallbackOrder: ['backup'],
+        ),
+    );
+    addTearDown(settings.dispose);
+    // This engine only accepts the backup's direct URL. QQ's checked encoded
+    // input must reach the engine before the controller reselects.
+    final engine = FakeAudioEngine();
+    addTearDown(engine.dispose);
+    final playback = OnlinePlaybackController(
+      engine: engine,
+      settings: settings,
+      resolver: TrackPlaybackResolver(
+        sources: registry,
+        matchLocal: (_, _) async => LocalPlaybackResolution(
+          status: LocalPlaybackStatus.noMatch,
+          reason: LocalPlaybackReason.noCandidates,
+          candidates: [],
+        ),
+        prepareLocal: (file) async => file,
+      ),
+      confirmLocal: (_, _) async => fail('No local candidates'),
+    );
+    addTearDown(playback.dispose);
+    final playing = playback.playQueue([song(onlyQuality: high)]);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 75));
+    expect(playback.isLoading, isTrue);
+    expect(backup.calls, isEmpty);
+    prompt.complete(verified);
+    await tester.pump();
+    expect(await playing, isTrue);
+    expect(opens, hasLength(1));
+    expect(backup.calls, hasLength(1));
+    expect(engine.opened.single.uri, contains('audio.example'));
+    expect(playback.error, isNull);
+  });
+
+  testWidgets(
+    'verification preserves the time already spent requesting tickets',
+    (tester) async {
+      final prompt = promptForTicket();
+      final reply = signed.reply;
+      final stalled = Completer<void>();
+      signed.reply = (request) async {
+        if (signed.requests.length == 1) {
+          await Future<void>.delayed(const Duration(seconds: 9));
+        } else {
+          await stalled.future;
+        }
+        return reply(request);
+      };
+      Object? failure;
+      final pending = client
+          .resolveCancellable(
+            track,
+            high,
+            PcmCancellation(),
+            deadlines: PlaybackDeadlines(
+              clock: tester.binding.clock.stopwatch(),
+            ),
+          )
+          .then<void>(
+            (_) => fail('Unexpected ticket'),
+            onError: (Object e) {
+              failure = e;
+            },
+          );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pump(const Duration(seconds: 18));
+      expect(failure, isNull);
+      prompt.complete(verified);
+      await tester.pump();
+      expect(signed.requests, hasLength(2));
+      await tester.pump(const Duration(seconds: 5));
+      expect(failure, isNull);
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        failure,
+        isA<OnlineException>().having(
+          (e) => e.kind,
+          'kind',
+          OnlineErrorKind.transport,
+        ),
+      );
+      stalled.complete();
+      await tester.pump();
+      await pending;
+      expect(opens, isEmpty);
+    },
+  );
+
+  testWidgets('cancelling during verification prevents a late ticket retry', (
+    tester,
+  ) async {
+    final prompt = promptForTicket();
+    final scope = PcmCancellation();
+    final stopped = expectLater(
+      client.resolveCancellable(track, high, scope),
+      throwsA(isA<PcmCancelled>()),
+    );
+    await tester.pump();
+    scope.cancel();
+    await stopped;
+    prompt.complete(verified);
+    await tester.pump();
+    expect(signed.requests, hasLength(1));
+    expect(opens, isEmpty);
+  });
+
   test('cancelled foreground caller cannot open verification on late ticket completion', () async {
     final sent = Completer<void>(), reply = Completer<void>();
     var prompts = 0;

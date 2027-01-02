@@ -785,7 +785,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     final recovery = PlaybackRecovery(previous: rejected);
     final replacements = PcmCancellation();
     final unlink = intent.listen(replacements.cancel);
-    Timer? deadline;
+    void Function()? cancelDeadline;
     _loading = true;
     _requested = track;
     _error = null;
@@ -832,7 +832,10 @@ class OnlinePlaybackController extends ChangeNotifier {
         takePreloaded: () {
           // The local version picker has no deadline. Once online selection
           // begins, a failed engine open must not restart the whole clock.
-          deadline = Timer(const Duration(seconds: 60), replacements.cancel);
+          cancelDeadline = recovery.deadlines.schedule(
+            const Duration(seconds: 60),
+            replacements.cancel,
+          );
           return _preloader.take(track, preloadPreferences, intent);
         },
       );
@@ -901,7 +904,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           DiagnosticField.stage: stage,
         });
       }
-      deadline?.cancel();
+      cancelDeadline?.call();
       unlink();
       if (identical(_intent, intent)) _intent = null;
       if (isCurrent()) {
