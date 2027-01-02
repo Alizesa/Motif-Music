@@ -119,6 +119,30 @@ void main() {
     await expectLater(cache.lookup('first', high), throwsA(same(mismatch)));
   });
 
+  test('discarding a stale binding only releases its own lookup', () async {
+    final cache = restart();
+    const scope = ('qq:0:song', 1, 'one', 12000);
+    await cache.lookup(key, quality);
+    await cache.accept(key, url, quality);
+    await cache.rejectDuration('peer', url, scope, failure);
+    expect(
+      () => cache.candidate(key, url, quality, durationScope: scope),
+      throwsA(same(failure)),
+    );
+    await cache.discardBinding(key, url, releaseSourceFailure: true);
+    expect(await cache.lookup(key, quality), isNull);
+    await expectLater(cache.lookup('peer', quality), throwsA(same(failure)));
+    expect(
+      () => cache.candidate(null, url, quality, durationScope: scope),
+      throwsA(same(failure)),
+    );
+    final newer = url.replace(query: 'token=new');
+    await cache.accept(key, newer, quality);
+    await cache.discardBinding(key, url, releaseSourceFailure: true);
+    expect(await cache.lookup(key, quality), newer);
+    expect(await restart().lookup(key, quality), newer);
+  });
+
   test(
     'duration cooldown follows the song across scripts sharing a URL',
     () async {

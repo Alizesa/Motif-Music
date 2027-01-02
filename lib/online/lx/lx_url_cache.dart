@@ -155,7 +155,17 @@ final class LxUrlCache {
   }
 
   // Forget only this lookup result. Other scripts may still use the relay.
-  Future<void> discardBinding(String key, Uri url) async {
+  Future<void> discardBinding(
+    String key,
+    Uri url, {
+    bool releaseSourceFailure = false,
+  }) async {
+    // A peer/preload may discover that this verified binding is now bad.
+    // Release its source lookup while preserving the URL/recording cooldown,
+    // so the foreground can ask that script for a different address.
+    if (releaseSourceFailure && _failedSources[key]?.url == url) {
+      _failedSources.remove(key);
+    }
     if (_entries[key]?.url == url) {
       _entries.remove(key);
       await _save();
