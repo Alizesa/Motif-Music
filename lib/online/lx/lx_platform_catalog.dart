@@ -63,6 +63,7 @@ final class LxPlatformCatalog {
     OnlineQuality quality,
     PcmCancellation cancellation, {
     bool allowQualityFallback = false,
+    bool refreshMiss = false,
     Set<OnlineQuality>? supportedQualities,
     LxCatalogSelection? selection,
   }) async {
@@ -139,7 +140,9 @@ final class LxPlatformCatalog {
       throw const OnlineException(OnlineErrorKind.rateLimited);
     }
     final cached = _cache[key];
-    if (cached != null && cached.until.isAfter(now)) {
+    if (cached != null &&
+        cached.until.isAfter(now) &&
+        !(refreshMiss && cached.match.song == null)) {
       return (
         reason: cached.match.reason,
         music: cached.match.song?.musicInfo(),

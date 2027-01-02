@@ -613,38 +613,43 @@ class OnlinePlaybackController extends ChangeNotifier {
       _report(error, stage: DiagnosticStage.resolve);
       return false;
     }
-    _resetPreload();
-    continuation.stop();
-    _retry = () => playQueue(
-      draft.tracks,
-      startIndex: draft.currentIndex,
-      allowLargeCatalog: largeCatalog,
-      nextRecommendationBatch: nextRecommendationBatch,
-    );
-    return _load(draft.tracks[draft.currentIndex], () {
-      _shuffle.reset();
-      queue.replace(
-        draft.tracks,
-        startIndex: draft.currentIndex,
-        allowLargeCatalog: largeCatalog,
-      );
-      if (nextRecommendationBatch != null) {
-        continuation.begin(nextRecommendationBatch);
-      }
-    });
+    Future<bool> start({required bool manualRetry}) {
+      _resetPreload();
+      continuation.stop();
+      return _load(draft.tracks[draft.currentIndex], () {
+        _shuffle.reset();
+        queue.replace(
+          draft.tracks,
+          startIndex: draft.currentIndex,
+          allowLargeCatalog: largeCatalog,
+        );
+        if (nextRecommendationBatch != null) {
+          continuation.begin(nextRecommendationBatch);
+        }
+      }, manualRetry: manualRetry);
+    }
+
+    _retry = () => start(manualRetry: true);
+    return start(manualRetry: false);
   }
 
   Future<bool> select(int index) => _select(index, navigating: false);
 
   Future<bool> _navigateTo(int index) => _select(index, navigating: true);
 
-  Future<bool> _select(int index, {required bool navigating}) {
+  Future<bool> _select(
+    int index, {
+    required bool navigating,
+    bool manualRetry = false,
+  }) {
     if (index < 0 || index >= queue.tracks.length || _closed) {
       return Future.value(false);
     }
     final track = queue.tracks[index];
-    _retry = () => select(
+    _retry = () => _select(
       queue.tracks.indexWhere((item) => item.identity == track.identity),
+      navigating: false,
+      manualRetry: true,
     );
     // A recommendation append may trim the front while resolution is pending.
     return queue.retainSelection(
@@ -655,6 +660,7 @@ class OnlinePlaybackController extends ChangeNotifier {
           queue.tracks.indexWhere((t) => t.identity == track.identity),
         ),
         navigating: navigating,
+        manualRetry: manualRetry,
         resume: isRestored && identical(track, _current),
       ),
     );
@@ -665,6 +671,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     void Function() commitQueue, {
     bool navigating = false,
     bool resume = false,
+    bool manualRetry = false,
   }) async {
     if (_closed) return false;
     _clearPreloadPause();
@@ -700,6 +707,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         fallbackSourceId: preferences.fallbackSourceId,
         fallbackOrder: preferences.fallbackOrder,
         scriptOrder: preferences.scriptOrder,
+        manualRetry: manualRetry,
         confirm: (track, local) async {
           _preloader.cancel();
           // Check after matching: the screen may have turned off during I/O.

@@ -665,6 +665,34 @@ void main() {
     );
   }
   test(
+    'a malformed QQ media range leaves the selected backup eligible',
+    () async {
+      final source = await open(
+        loggedIn: true,
+        mediaOverrides: {
+          'content-range': ['bytes 0-3/24'],
+        },
+      );
+      final backup = FakePlaybackSource('backup');
+      final registry = MusicSourceRegistry(
+        qq: source,
+        thirdPartySources: [
+          MusicSourceRegistration(name: 'Backup', resolver: backup),
+        ],
+      );
+      addTearDown(registry.close);
+      final result = await registry.resolve(
+        track,
+        OnlineQuality.standard,
+        fallbackOrder: ['backup'],
+      );
+      expect(result.sourceId, 'backup');
+      expect(backup.calls, hasLength(1));
+      expect(signed.requests, hasLength(1));
+      expect(media.readers.single.closed, isTrue);
+    },
+  );
+  test(
     'a QQ MIME alias cannot admit an error page or a protected MP4 track',
     () async {
       final source = await open(

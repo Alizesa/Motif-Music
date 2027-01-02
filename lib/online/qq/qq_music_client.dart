@@ -591,9 +591,7 @@ class QqMusicClient
       final initial = sessions?.snapshot;
       final requestedQuality = quality;
       final original = track;
-      var checkedDetail = false;
       Future<QqTrack?> exactDetail() async {
-        checkedDetail = true;
         try {
           final extra = await work.until(
             publicDetail(
@@ -615,6 +613,7 @@ class QqMusicClient
         }
       }
 
+      late final detail = exactDetail();
       // Sparse lower-tier hints cannot establish a ceiling. Check the exact
       // recording before selecting a file; preloads keep their bounded budget.
       final onlyLowerHints =
@@ -627,14 +626,20 @@ class QqMusicClient
           (track.mediaMid == null ||
               (track.durationMs ?? 0) <= 0 ||
               onlyLowerHints)) {
-        final extra = await exactDetail();
+        final extra = await detail;
         if (extra != null) track = track.withDetail(extra);
       }
       if (initial != null && !sessions!.isCurrent(initial)) {
         throw const OnlineException(OnlineErrorKind.sessionChanged);
       }
-      var ms = track.durationMs ?? 0;
-      if (ms <= 0) throw const LxAudioCheckFailure.missingTrackDuration();
+      // A lookup to select the file or tier must not silently replace valid
+      // list timing. Each channel tries the original recording first.
+      final originalMs = (original.durationMs ?? 0) > 0
+          ? original.durationMs!
+          : track.durationMs ?? 0;
+      if (originalMs <= 0) {
+        throw const LxAudioCheckFailure.missingTrackDuration();
+      }
       // Detail may have just supplied a complete catalog. Pick an available
       // file before checking account entitlements.
       quality = track.qqPlaybackQuality(quality);
@@ -721,10 +726,11 @@ class QqMusicClient
         timeout ??= Timer(const Duration(seconds: 15), work.cancel);
         // A public detail can correct stale list timing once, never use a media
         // measurement as the expected duration. Retry only for this recording.
+        var ms = originalMs;
         var revisit = false;
         do {
           revisit = false;
-          var durationMismatch = false;
+          final mismatches = <Uri, double>{};
           for (final (index, ticket) in urls.indexed) {
             check();
             if (!seen.add((ticket, ms))) continue;
@@ -758,11 +764,9 @@ class QqMusicClient
               if (speculative) {
                 throw const OnlineException(OnlineErrorKind.operationRejected);
               }
-              failure = OnlineException(
-                e.kind == FixtureMediaFailure.range
-                    ? OnlineErrorKind.malformedResponse
-                    : OnlineErrorKind.unsupportedFormat,
-              );
+              failure = e.kind == FixtureMediaFailure.range
+                  ? const LxInconclusiveRange.qq()
+                  : const OnlineException(OnlineErrorKind.unsupportedFormat);
               continue;
             } on OnlineException catch (e) {
               check();
@@ -774,9 +778,11 @@ class QqMusicClient
                       : e.kind == OnlineErrorKind.unavailable)) {
                 throw const LxPreloadLimit();
               }
-              if (e is LxAudioCheckFailure &&
-                  e.issue == LxAudioCheckIssue.wrongDuration) {
-                durationMismatch = true;
+              if (e case LxAudioCheckFailure(
+                issue: LxAudioCheckIssue.wrongDuration,
+                measuredMs: final measured?,
+              )) {
+                mismatches[ticket] = measured;
               }
               failure = e;
               continue;
@@ -819,20 +825,24 @@ class QqMusicClient
               owner: owner,
             );
           }
-          if (!checkedDetail && durationMismatch) {
+          if (ms == originalMs && mismatches.isNotEmpty) {
             if (speculative) throw const LxPreloadLimit();
-            final extra = await exactDetail();
+            final extra = await detail;
             final corrected = extra?.durationMs ?? 0;
             if (extra != null &&
-                (extra.songType == track.songType ||
-                    (extra.mediaMid != null &&
-                        extra.mediaMid == track.mediaMid &&
-                        extra.songId != null &&
-                        extra.songId == track.songId)) &&
+                original.canCorrectDurationFrom(extra) &&
                 corrected > 0 &&
                 corrected != ms) {
+              // Reopen only candidates the correction could actually admit.
+              // Replaying six unrelated clips can exhaust the eight probes
+              // before the same-tier Web ticket ever gets a chance.
+              final timing = LxAudioCheck(corrected);
+              urls = [
+                for (final entry in mismatches.entries)
+                  if (timing.durationMatches(entry.value)) entry.key,
+              ];
               ms = corrected;
-              revisit = true;
+              revisit = urls.isNotEmpty;
             }
           }
         } while (revisit);

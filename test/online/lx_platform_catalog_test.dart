@@ -310,6 +310,24 @@ void main() {
       expect(wire.queries.length, 3);
     },
   );
+  test(
+    'explicit retry refreshes a miss but reuses a successful match',
+    () async {
+      Future<LxPlatformMatch> retry() => catalog.match(
+        LxPlatform.kw,
+        catalogTrack(),
+        OnlineQuality.lossless,
+        PcmCancellation(),
+        refreshMiss: true,
+      );
+      wire.rows[LxPlatform.kw] = [];
+      expect(await match(LxPlatform.kw), isNull);
+      wire.rows[LxPlatform.kw] = [kwRow()];
+      expect((await retry()).reason, LxMatchReason.matched);
+      expect((await retry()).cached, isTrue);
+      expect(wire.requests, hasLength(2));
+    },
+  );
   test('rate limit is terminal and a repeated lookup does not go to the network during cooldown', () async {
     wire.status = 429;
     final limited = isA<OnlineException>().having(
@@ -320,6 +338,16 @@ void main() {
     for (var i = 0; i < 2; i++) {
       await expectLater(match(LxPlatform.kw), throwsA(limited));
     }
+    await expectLater(
+      catalog.match(
+        LxPlatform.kw,
+        catalogTrack(),
+        OnlineQuality.lossless,
+        PcmCancellation(),
+        refreshMiss: true,
+      ),
+      throwsA(limited),
+    );
     expect(wire.requests.length, 1);
     now = now.add(const Duration(seconds: 31));
     wire.status = 200;

@@ -6,6 +6,11 @@ import 'lx_request_error.dart';
 /// another backend, or make a new verified HTTPS connection. It cannot turn
 /// a TLS refusal into a cleartext request to that peer in the same operation.
 final class LxBackendSelection {
+  LxBackendSelection({this.manualRetry = false});
+
+  /// Only the explicit retry action may revisit failed script lookups and
+  /// catalog misses. Known bad media and protective limits still apply.
+  final bool manualRetry;
   final catalog = LxCatalogSelection();
 
   bool _refreshAvailable = true;

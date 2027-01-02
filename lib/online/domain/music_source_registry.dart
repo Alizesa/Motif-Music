@@ -430,6 +430,7 @@ class MusicSourceRegistry {
     String? fallbackSourceId,
     List<String>? fallbackOrder,
     List<String> scriptOrder = const [],
+    bool manualRetry = false,
     void Function()? checkActive,
     PcmCancellation? cancellation,
     DiagnosticTrace? trace,
@@ -446,7 +447,7 @@ class MusicSourceRegistry {
       _checkActive(checkActive);
       cancellation?.check();
     }
-    final backends = LxBackendSelection();
+    final backends = LxBackendSelection(manualRetry: manualRetry);
     final tiers = _playbackTiers(
       track,
       quality,

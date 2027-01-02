@@ -925,15 +925,9 @@ final class _ManagedLxSource implements LxPreloadSource {
           DiagnosticField.cached: target.cached,
           DiagnosticField.elapsedMs: watch!.elapsedMilliseconds,
           DiagnosticField.durationMs: target.durationMs,
-          DiagnosticField.measuredMs: inspection.measuredMs,
-          DiagnosticField.medium: inspection.measuredMedium,
-          DiagnosticField.probeBytes: inspection.probeBytes,
-          DiagnosticField.timingMethod: inspection.timingMethod,
-          DiagnosticField.timingStep: inspection.timingStep,
-          DiagnosticField.timingIssue: inspection.timingIssue,
-          DiagnosticField.strongEtag: inspection.strongEtag,
-          DiagnosticField.contentType: inspection.contentType,
-          DiagnosticField.signature: inspection.signature,
+          if (target.durationMs case final ms?)
+            DiagnosticField.toleranceMs: LxAudioCheck.toleranceMs(ms),
+          ...inspection.facts,
           if (input is ControlledEncodedInput)
             DiagnosticField.seekable: input.seekable,
           if (input is ControlledPcmInput)
@@ -988,6 +982,9 @@ final class _ManagedLxSource implements LxPreloadSource {
       const failure = LxRequestException(LxRequestFailure.timeout);
       record(failure: failure);
       throw failure;
+    } on LxPreloadLimit catch (error) {
+      record(failure: error);
+      rethrow;
     } on LxAudioCheckFailure catch (error) {
       record(failure: error);
       if (preloadBudget != null &&

@@ -160,23 +160,25 @@ Future<ControlledAudioInput> openLxAudio(
       } else {
         if (!early && flac.samples > 0) checkDuration(flac.samples);
         flac.verifySize(audioBytes);
-        // Some stream encoders leave the total unset. A modest sequential
-        // response can prove it in one pass *before* any download write.
-        // Keep the existing metadata + lookahead ceiling, even with huge tags.
+        // Without a trustworthy range, check small playback responses in
+        // place. A clip can retain the full recording's STREAMINFO. Downloads
+        // still infer only missing totals here and check completion on write.
+        final canReadWhole =
+            (flac.samples == 0 ||
+                !sequential && check.downloadQuality == null) &&
+            audioBytes <= LxFlacIntegrity.sequentialInferenceLimit &&
+            envelope.size <= lxMaximumAudioMetadata + _flacEndBudget;
         final whole =
             audioBytes <= _flacEndBudget ||
-            (flac.samples == 0 &&
-                (sequential || !seekable) &&
-                audioBytes <= LxFlacIntegrity.sequentialInferenceLimit &&
-                envelope.size <= lxMaximumAudioMetadata + _flacEndBudget);
+            (sequential || !seekable) && canReadWhole;
 
-        audio = await probe.read(
+        var prefix = await probe.read(
           whole ? audioBytes : LxFlacIntegrity.maxHeaderBytes,
         );
-        final start = flac.verifyStart(audio, audioBytes);
+        final start = flac.verifyStart(prefix, audioBytes);
         int samples = flac.samples;
         if (whole) {
-          samples = flac.verifyEnd(audio, start, audioBytes);
+          samples = flac.verifyEnd(prefix, start, audioBytes);
         } else if (!sequential && seekable) {
           final count = flac.probeBytes(audioBytes);
           if (preload != null &&
@@ -193,6 +195,13 @@ Future<ControlledAudioInput> openLxAudio(
           );
           if (tail == null) {
             seekable = false;
+            if (canReadWhole) {
+              final rest = await probe.read(audioBytes - prefix.length);
+              prefix = Uint8List(audioBytes)
+                ..setAll(0, prefix)
+                ..setAll(prefix.length, rest);
+              samples = flac.verifyEnd(prefix, start, audioBytes);
+            }
           } else {
             try {
               samples = flac.verifyEnd(tail, start, audioBytes);
@@ -204,6 +213,7 @@ Future<ControlledAudioInput> openLxAudio(
             }
           }
         }
+        audio = prefix;
         if (flac.samples == 0) checkDuration(samples);
         // A separately probed tail is never proof that a completed download
         // or scratch file actually received those bytes.
@@ -242,7 +252,7 @@ Future<ControlledAudioInput> openLxAudio(
               envelope.size - dataOffset,
               transport,
               sequential || !seekable ? null : envelope.tag,
-              foreground: !sequential && preload == null,
+              sequential: sequential,
             );
       header = Uint8List(0);
     } else {
@@ -290,10 +300,14 @@ Future<ControlledAudioInput> openLxAudio(
         depth: info.depth,
         rate: info.rate,
       );
-      // Empty edits extend the timeline without supplying audio samples.
-      if (check != null && !check.durationMatches(info.audioMs)) {
-        inspection?.observeMeasurement(info.codec, info.audioMs);
-        throw const LxAudioCheckFailure(LxAudioCheckIssue.wrongDuration);
+      // Empty edits supply no samples. Repeating an edit must not turn a
+      // short media track into a full-length playback candidate either.
+      final audioMs = !sequential && check?.downloadQuality == null
+          ? math.min(info.audioMs, info.mediaMs)
+          : info.audioMs;
+      if (check != null && !check.durationMatches(audioMs)) {
+        inspection?.observeMeasurement(info.codec, audioMs);
+        check.verifyDuration(audioMs);
       }
     }
     inspection?.stage = LxMediaProbeStage.payloadBounds;
@@ -538,25 +552,34 @@ Future<Uint8List> _checkMp3(
   int audioBytes,
   FixtureRangeTransport transport,
   String? validator, {
-  required bool foreground,
+  required bool sequential,
 }) async {
   final inspection = probe.inspection;
   inspection
     ?..timingStep = Mp3TimingStep.header
     ..prefixFrames = 2;
-  final qqPlayback =
-      foreground &&
-      check.expectedCodec == 'mp3' &&
+  final playback =
+      !sequential &&
       check.playbackQuality != null &&
-      check.downloadQuality == null;
+      check.downloadQuality == null &&
+      (check.expectedCodec == null || check.expectedCodec == 'mp3');
+  final frameClock = playback && probe.budget == null;
   final data = ByteData.sublistView(prefix, 0, first.size);
   final mono = prefix[3] >> 6 == 3;
   final side = first.version == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
   int? frames;
   int? declaredBytes;
   Mp3TimingHeader? tag;
-  Never invalid(Mp3TimingIssue why) {
+  Never invalid(Mp3TimingIssue why, {bool optionalSize = false}) {
     inspection?.timingIssue = why;
+    // A strict speculative size check can fail on a retagged file that
+    // foreground playback can verify. Do not cool it or promote a backup.
+    if (optionalSize &&
+        playback &&
+        probe.budget != null &&
+        check.expectedCodec == null) {
+      throw const LxPreloadLimit();
+    }
     throw _formatError;
   }
 
@@ -579,8 +602,8 @@ Future<Uint8List> _checkMp3(
     if (flags & 2 != 0) {
       if (field + 4 <= data.lengthInBytes) {
         declaredBytes = data.getUint32(field);
-      } else if (!qqPlayback) {
-        invalid(Mp3TimingIssue.headerFields);
+      } else if (!frameClock) {
+        invalid(Mp3TimingIssue.headerFields, optionalSize: true);
       }
     }
     break;
@@ -596,20 +619,20 @@ Future<Uint8List> _checkMp3(
     ..declaredBytes = declaredBytes;
   if (frames == 0) frames = null;
   if (frames != null && frames < 4) invalid(Mp3TimingIssue.frameCount);
-  // QQ can retag a stream without updating its optional byte count. Only
-  // the HTTP response bounds reads and seeks during foreground playback.
-  final sizeHint = qqPlayback ? null : declaredBytes;
+  // Either provider can retag a stream without updating its optional byte
+  // count. Foreground reads and seeks are bounded by the HTTP representation.
+  final sizeHint = frameClock ? null : declaredBytes;
   final id3Bytes = probe.offset - prefix.length;
   final includesId3 = id3Bytes > 0 && declaredBytes == audioBytes + id3Bytes;
   if (sizeHint != null && sizeHint > audioBytes && !includesId3) {
-    invalid(Mp3TimingIssue.byteCount);
+    invalid(Mp3TimingIssue.byteCount, optionalSize: true);
   }
   inspection?.timingStep = Mp3TimingStep.prefix;
   final parts = BytesBuilder()..add(prefix);
   // The Info/Xing carrier can use a different bitrate from the audio frames.
   final audioFrame = tag == null ? first : next;
   var constant = audioFrame.kbps == next.kbps;
-  final sampleFrames = qqPlayback && frames != null ? 4 : 8;
+  final sampleFrames = frameClock && frames != null ? 4 : 8;
   var sampled = 2;
   while (sampled < sampleFrames && parts.length + next.size <= audioBytes) {
     final bytes = await probe.read(next.size);
@@ -631,18 +654,18 @@ Future<Uint8List> _checkMp3(
     invalid(Mp3TimingIssue.payloadBounds);
   }
   final checkCount =
-      !qqPlayback && (includesId3 || (sizeHint == 0 && frames != null));
+      !frameClock && (includesId3 || (sizeHint == 0 && frames != null));
   if (checkCount &&
       (!constant ||
           frames == null ||
           !_fitsCbrCount(audioBytes - first.size, frames, audioFrame))) {
-    invalid(Mp3TimingIssue.countSizeMismatch);
+    invalid(Mp3TimingIssue.countSizeMismatch, optionalSize: true);
   }
   final payload = sizeHint == null || sizeHint == 0 || includesId3
       ? audioBytes
       : sizeHint;
   if (payload < parts.length + next.size - 4) {
-    invalid(Mp3TimingIssue.payloadBounds);
+    invalid(Mp3TimingIssue.payloadBounds, optionalSize: true);
   }
   if (frames == null) {
     return _withoutCount(
@@ -657,12 +680,16 @@ Future<Uint8List> _checkMp3(
       audioFrame,
       tag == null ? 0 : first.size,
       constant,
-      countTaggedXing: qqPlayback && tag == Mp3TimingHeader.xing && includesId3,
+      countVbr:
+          frameClock &&
+          (!constant ||
+              tag == Mp3TimingHeader.xing ||
+              tag == Mp3TimingHeader.vbri),
     );
   }
   // Info signals CBR. A Xing/VBRI stream can start with equal-rate frames
   // even when the rest of the track uses a different bitrate.
-  final cbrInfo = qqPlayback && tag == Mp3TimingHeader.info && constant;
+  final cbrInfo = playback && tag == Mp3TimingHeader.info && constant;
   if (cbrInfo) {
     // A preview can retain the full track's frame count. Allow one slot for
     // the carrier in that count and one for a partial last frame. Padding is
@@ -671,6 +698,30 @@ Future<Uint8List> _checkMp3(
     if (audioBytes < minimum) invalid(Mp3TimingIssue.countSizeMismatch);
   }
   final ms = frames * (first.version == 3 ? 1152 : 576) * 1000 / first.rate;
+  // VBR intros can run much faster or slower than the rest. A retained
+  // whole-file size is a reason to count frames only if the unexplained
+  // deficit at the declared mean rate exceeds the timing tolerance. Allow
+  // for encoders that counted the ID3 tag. Never time audio by this hint.
+  if (frameClock &&
+      !cbrInfo &&
+      declaredBytes != null &&
+      declaredBytes > audioBytes &&
+      check.durationMatches(ms)) {
+    final gap = declaredBytes - audioBytes;
+    final missing = math.min(gap, (gap - id3Bytes).abs());
+    if (missing * ms / declaredBytes >
+        LxAudioCheck.toleranceMs(check.expectedMs!)) {
+      if (audioBytes > lxMaximumAudioMetadata - id3Bytes) throw _unknownMp3;
+      return _countMp3(
+        check,
+        probe,
+        parts.takeBytes(),
+        audioBytes,
+        first,
+        first.size,
+      );
+    }
+  }
   // Trailing artwork contributes to the response size, never the CBR tier.
   final bps = cbrInfo ? audioFrame.kbps * 1000.0 : payload * 8000 / ms;
   inspection?.observeMp3Timing(Mp3TimingMethod.header, bps);
@@ -724,7 +775,9 @@ bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
   }
   inspection?.stage = LxMediaProbeStage.contentLength;
   final length = int.tryParse(single('content-length') ?? '');
-  inspection?.contentLength = length;
+  // A capped 206 has already recorded the wire headers in _segment. The
+  // joined stream's logical bounds must not replace those observations.
+  inspection?.contentLength ??= length;
   if (length == null || length < 1 || length > _maximumMediaBytes) {
     throw _rangeError;
   }
@@ -737,9 +790,9 @@ bool _fitsCbrCount(int bytes, int frames, _Mp3Frame frame) {
     final end = range == null ? null : int.tryParse(range[2]!);
     final total = range == null ? null : int.tryParse(range[3]!);
     inspection
-      ?..rangeStart = start
-      ..rangeEnd = end
-      ..rangeTotal = total;
+      ?..rangeStart ??= start
+      ..rangeEnd ??= end
+      ..rangeTotal ??= total;
     if (start != offset ||
         end != offset + length - 1 ||
         total != offset + length) {

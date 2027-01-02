@@ -165,6 +165,201 @@ void main() {
       }
     },
   );
+  for (final marker in ['Info', 'Xing', 'VBRI']) {
+    test(
+      'script playback accepts a retagged $marker but still checks all four headers',
+      () async {
+        final bytes = mp3Fixture(id3: false, timing: true)
+          ..setAll(36, marker.codeUnits);
+        final data = ByteData.sublistView(bytes);
+        if (marker == 'VBRI') data.setUint32(50, 460);
+        data.setUint32(marker == 'VBRI' ? 46 : 48, bytes.length + 365);
+        const playback = LxAudioCheck(
+          12000,
+          playbackQuality: OnlineQuality.standard,
+        );
+        final wire = EncodedFixtureTransport(bytes);
+        (await openLxAudio(wire, PcmCancellation(), check: playback)).close();
+        expect(wire.opens, [(0, null)]);
+        expect(wire.readers.single.offset, 3 * 417 + 4);
+        await expectLater(
+          downloadLxAudio(
+            EncodedFixtureTransport(bytes),
+            PcmCancellation(),
+            (_) async => fail('unexpected write'),
+            (_) => fail('unexpected size'),
+            check: const LxAudioCheck(
+              12000,
+              downloadQuality: OnlineQuality.standard,
+            ),
+          ),
+          throwsA(isA<FixtureMediaException>()),
+        );
+        bytes[3 * 417] = 0;
+        await expectLater(
+          openLxAudio(
+            EncodedFixtureTransport(bytes),
+            PcmCancellation(),
+            check: playback,
+          ),
+          throwsA(isA<FixtureMediaException>()),
+        );
+      },
+    );
+  }
+  for (final marker in ['Xing', 'VBRI']) {
+    test(
+      'a fast $marker intro and a small size drift do not force a full VBR read',
+      () async {
+        final bytes = _frames(921, (i) => i.isOdd ? 320 : 128)
+          ..setAll(36, marker.codeUnits);
+        ByteData.sublistView(bytes)
+          ..setUint32(40, 3)
+          ..setUint32(marker == 'VBRI' ? 50 : 44, 920)
+          ..setUint32(marker == 'VBRI' ? 46 : 48, bytes.length + 365);
+        for (final expectedCodec in ['mp3', null]) {
+          final wire = EncodedFixtureTransport(bytes);
+          final info = LxMediaInspection();
+          final input = await openLxAudio(
+            wire,
+            PcmCancellation(),
+            check: LxAudioCheck(
+              24000,
+              expectedCodec: expectedCodec,
+              playbackQuality: OnlineQuality.high,
+              inspection: info,
+            ),
+          );
+          input.close();
+          expect(info.timingMethod, Mp3TimingMethod.header);
+          expect(info.probeBytes, lessThan(4096));
+          expect(wire.opens, [(0, null)]);
+        }
+      },
+    );
+
+    test(
+      'a low-rate $marker intro cannot conceal a missing high-rate ending',
+      () async {
+        // The first frames are 128k. The clipped response could hold 60 s
+        // at that rate, but the actual 320k frames last only 26 s.
+        int rate(int i) => i < 7 ? 128 : 320;
+        final clip = _frames(1001, rate)..setAll(36, marker.codeUnits);
+        ByteData.sublistView(clip)
+          ..setUint32(40, 3)
+          ..setUint32(marker == 'VBRI' ? 50 : 44, 2297)
+          ..setUint32(marker == 'VBRI' ? 46 : 48, _frames(2298, rate).length);
+        final info = LxMediaInspection();
+        await expectLater(
+          openLxAudio(
+            EncodedFixtureTransport(clip),
+            PcmCancellation(),
+            check: LxAudioCheck(
+              60000,
+              playbackQuality: OnlineQuality.standard,
+              inspection: info,
+            ),
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'issue',
+              LxAudioCheckIssue.wrongDuration,
+            ),
+          ),
+        );
+        expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+        expect(info.measuredMs, 26122);
+      },
+    );
+
+    test(
+      'a $marker clip retaining a full-file count and size is never timed as the original',
+      () async {
+        final bytes = mp3Fixture(id3: false, frames: 2297, timing: true)
+          ..setAll(36, marker.codeUnits);
+        if (marker == 'VBRI') {
+          ByteData.sublistView(bytes)
+            ..setUint32(46, bytes.length)
+            ..setUint32(50, 2297);
+        }
+        for (final expectedCodec in ['mp3', null]) {
+          final clip = Uint8List.sublistView(bytes, 0, 1148 * 417);
+          final wire = EncodedFixtureTransport(clip);
+          final info = LxMediaInspection();
+          await expectLater(
+            openLxAudio(
+              wire,
+              PcmCancellation(),
+              check: LxAudioCheck(
+                60000,
+                expectedCodec: expectedCodec,
+                playbackQuality: OnlineQuality.standard,
+                inspection: info,
+              ),
+            ),
+            throwsA(
+              isA<LxAudioCheckFailure>().having(
+                (e) => e.issue,
+                'issue',
+                LxAudioCheckIssue.wrongDuration,
+              ),
+            ),
+          );
+          expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+          expect(info.measuredMs, closeTo(30000, 50));
+          expect(wire.readers.single.closed, isTrue);
+        }
+      },
+    );
+  }
+  test(
+    'an absent VBRI count can be recovered after a constant prefix',
+    () async {
+      final bytes = _frames(921, (i) => i < 12 || i.isEven ? 320 : 128)
+        ..setAll(36, 'VBRI'.codeUnits);
+      ByteData.sublistView(bytes).setUint32(46, bytes.length);
+      final wire = EncodedFixtureTransport(bytes);
+      final info = LxMediaInspection();
+      final input = await openLxAudio(
+        wire,
+        PcmCancellation(),
+        check: LxAudioCheck(
+          24000,
+          playbackQuality: OnlineQuality.high,
+          inspection: info,
+        ),
+      );
+      input.close();
+      expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+      expect(info.measuredMs, 24033);
+      expect(wire.opens, [(0, null)]);
+    },
+  );
+  test(
+    'an ETag does not preclude counting mixed-rate audio without a frame clock',
+    () async {
+      final bytes = xingVbrFixture();
+      // Discard the optional size flag. The prefix still contains mixed rates.
+      ByteData.sublistView(bytes).setUint32(74 + 40, 0);
+      final wire = EncodedFixtureTransport(bytes);
+      final info = LxMediaInspection();
+      final input = await openLxAudio(
+        wire,
+        PcmCancellation(),
+        check: LxAudioCheck(
+          24000,
+          playbackQuality: OnlineQuality.high,
+          inspection: info,
+        ),
+      );
+      input.close();
+      expect(info.timingMethod, Mp3TimingMethod.countedFrames);
+      expect(info.measuredMs, 24033);
+      expect(wire.opens, [(0, null)]);
+      expect(wire.readers.single.closed, isTrue);
+    },
+  );
   test(
     'Info uses the 128k audio frames despite a 320k carrier and APEv2 cover',
     () async {

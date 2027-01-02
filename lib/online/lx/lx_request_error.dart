@@ -13,6 +13,7 @@ final class LxMediaServerFailure extends OnlineException {
 /// A range response was insufficient to authenticate this representation.
 final class LxInconclusiveRange extends OnlineException {
   const LxInconclusiveRange() : super(OnlineErrorKind.unsupportedFormat);
+  const LxInconclusiveRange.qq() : super(OnlineErrorKind.malformedResponse);
 }
 
 /// Problems with one server reply, never a permission to follow a refused hop.
@@ -144,6 +145,9 @@ final class LxRequestException extends OnlineException {
 /// Only a candidate failure permits advancing to another selected source.
 /// Authorization, network policy, cooldowns and cancellation are terminal.
 bool canTryNextSource(OnlineException error) {
+  // A malformed CDN range is local to the media candidate. Keep a malformed
+  // ticket, catalog or account response on its existing failure path.
+  if (error is LxInconclusiveRange) return true;
   if (error is LxRequestException &&
       (error.terminalTls ||
           const {

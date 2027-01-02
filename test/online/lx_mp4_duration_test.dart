@@ -5,6 +5,7 @@ import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/online/domain/playback_source.dart';
 import 'package:motif/online/lx/fixture/lx_fixture_wave.dart';
 import 'package:motif/online/lx/lx_audio_check.dart';
+import 'package:motif/online/lx/lx_audio_media.dart';
 import 'package:motif/online/lx/lx_download.dart';
 
 import '../support/lx_encoded_fixture.dart';
@@ -98,6 +99,34 @@ void main() {
   });
 
   for (final wide in [false, true]) {
+    test(
+      'a 12-second M4A repeated by edits cannot satisfy a 60-second playback request (wide $wide)',
+      () async {
+        final bytes = m4aFixture(
+          wideEdits: wide,
+          edits: List.filled(5, (12000, 0)),
+        );
+        final wire = EncodedFixtureTransport(bytes);
+        await expectLater(
+          openLxAudio(
+            wire,
+            PcmCancellation(),
+            check: const LxAudioCheck(
+              60000,
+              playbackQuality: OnlineQuality.standard,
+            ),
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'issue',
+              LxAudioCheckIssue.wrongDuration,
+            ),
+          ),
+        );
+        expect(wire.readers.every((reader) => reader.closed), isTrue);
+      },
+    );
     test('empty edits cannot pad a preview (wide $wide)', () async {
       final bytes = m4aFixture(
         wideEdits: wide,
@@ -135,6 +164,15 @@ void main() {
         ),
       );
       expect(await download(bytes, 5000), 'm4a');
+      final input = await openLxAudio(
+        EncodedFixtureTransport(bytes),
+        PcmCancellation(),
+        check: const LxAudioCheck(
+          5000,
+          playbackQuality: OnlineQuality.standard,
+        ),
+      );
+      input.close();
     });
   }
 

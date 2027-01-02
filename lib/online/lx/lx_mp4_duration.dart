@@ -46,12 +46,13 @@ final class _Mp4Info {
     this.durationMs,
     this.audioMs,
     this.bitRate, {
+    required this.mediaMs,
     required this.requiresSeek,
     this.depth,
     this.rate,
   });
   final String codec;
-  final double durationMs, audioMs, bitRate;
+  final double durationMs, audioMs, mediaMs, bitRate;
   final bool requiresSeek;
   final int? depth, rate;
 }
@@ -318,6 +319,7 @@ Future<_Mp4Info> _readMp4(
     durationMs,
     audioMs,
     bitRate,
+    mediaMs: trackDuration * 1000.0 / track.timescale,
     requiresSeek: requiresSeek,
     depth: track.depth,
     rate: track.rate,

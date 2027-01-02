@@ -20,6 +20,13 @@ void main() {
       (30000, 32001, false),
       (200000, 196000, true),
       (200000, 195999, false),
+      (265000, 259700, true),
+      (265000, 259699, false),
+      (265000, 270300, true),
+      (265000, 270301, false),
+      (265000, 24607, false),
+      (25000, 24607, true),
+      (12000, 12000, true),
       (279000, 306000, false),
       (0, 30000, false),
     ]) {
@@ -29,6 +36,25 @@ void main() {
         pass ? returnsNormally : throwsA(isA<LxAudioCheckFailure>()),
       );
     }
+  });
+  test('fractional measurements are compared before display rounding', () {
+    const check = LxAudioCheck(265000);
+    for (final value in [259699.99, 270300.01, double.infinity, double.nan]) {
+      expect(check.durationMatches(value), isFalse);
+    }
+    expect(
+      () => check.verify('mp3', 24607.35),
+      throwsA(
+        isA<LxAudioCheckFailure>()
+            .having((e) => e.issue, 'issue', LxAudioCheckIssue.wrongDuration)
+            .having((e) => e.toString(), 'measurement', contains('24.607'))
+            .having((e) => e.toString(), 'original', contains('265')),
+      ),
+    );
+    expect(
+      () => check.verify('mp3', 310000),
+      throwsA(predicate((e) => !e.toString().contains('试听'))),
+    );
   });
   test(
     'FLAC depth and rate distinguish ordinary lossless from Hi-Res, both ways',

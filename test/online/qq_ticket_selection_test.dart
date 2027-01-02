@@ -183,6 +183,33 @@ void main() {
       );
     },
   );
+  test('prefer ordinary URLs before the six-candidate limit, preserving signed queries', () {
+    final data = ticket();
+    data['midurlinfo'] = [
+      for (var i = 0; i < 6; i++) {'result': 0, 'purl': '$file?token=$i&SrC=1'},
+      {'result': 0, 'purl': '$file?token=ordinary'},
+    ];
+    expect(qqPlaybackCandidates(data, track, high).map((u) => u.query), [
+      'token=ordinary',
+      for (var i = 0; i < 5; i++) 'token=$i&SrC=1',
+    ]);
+  });
+  for (final warm in [false, true]) {
+    test(
+      'an unmarked clip loses to verified full audio carrying src (warm=$warm)',
+      () async {
+        signed.reply = (r) async => accountModuleResponse(
+          r,
+          ticket('$file?src=1', 'https://short.fixture.invalid/$file'),
+        );
+        await play(track, warm: warm);
+        expect(opens.map((u) => u.host.split('.').first), ['short', 'first']);
+        expect(opens.last.query, 'src=1');
+        expect(signed.requests, hasLength(1));
+        expect(public.requests, isEmpty);
+      },
+    );
+  }
   for (final warm in [true, false]) {
     for (final wifi in [true, false]) {
       test(
@@ -380,6 +407,28 @@ void main() {
       },
     );
   }
+  test('detail correction cannot exhaust the media budget on six known clips before Web', () async {
+    full = mp3Fixture(kbps: 320, frames: 1148, timing: true);
+    // App has six 2.6 s clips. The exact detail says 12 s. Only the Web
+    // ticket matches the original 30 s timing.
+    signed.reply = (r) async {
+      final params = (r.jsonBody!['req_1'] as Map)['param'] as Map;
+      return accountModuleResponse(
+        r,
+        params['platform'] == '20'
+            ? ticket()
+            : ticket(file, null, [
+                for (var i = 0; i < 6; i++) 'https://short.$i.fixture.invalid/',
+              ]),
+      );
+    };
+    await play(song(ms: 30000));
+    expect(public.requests, hasLength(1));
+    expect(signed.requests, hasLength(2));
+    expect(opens, hasLength(7));
+    expect(opens.toSet(), hasLength(7));
+    expect(opens.last.host, 'first.fixture.invalid');
+  });
   test('web compatibility is a single same-account same-tier ticket, not a lower tier', () async {
     signed.reply = (r) async {
       final p = ((r.jsonBody!['req_1'] as Map)['param'] as Map);
@@ -567,6 +616,48 @@ void main() {
     );
     expect(track.matchesDetail(song(media: 'otherMedia')), false);
   });
+  test(
+    'early file lookup does not discard a valid original duration',
+    () async {
+      // The detail provides the file name, but its 12 s duration is stale.
+      full = mp3Fixture(kbps: 320, frames: 1148, timing: true);
+      await play(song(ms: 30000, media: null));
+      expect(public.requests, hasLength(1));
+      expect(signed.requests, hasLength(1));
+      expect(opens, hasLength(1));
+    },
+  );
+  test('a previously fetched exact detail can still correct a stale list duration once', () async {
+    await play(song(ms: 30000, media: null));
+    expect(public.requests, hasLength(1));
+    expect(signed.requests, hasLength(1));
+    expect(opens, hasLength(2));
+  });
+  test(
+    'a detail missing both known recording IDs cannot legitimize a short clip',
+    () async {
+      public.reply = (r) async => moduleResponse({
+        'track_info': {
+          'mid': 'song1',
+          'type': 7,
+          'name': 'Fixture',
+          'interval': 12,
+        },
+      });
+      await expectLater(
+        play(song(ms: 265000)),
+        throwsA(
+          isA<LxAudioCheckFailure>().having(
+            (e) => e.issue,
+            'issue',
+            LxAudioCheckIssue.wrongDuration,
+          ),
+        ),
+      );
+      expect(public.requests, hasLength(1));
+      expect(opens, hasLength(1));
+    },
+  );
   for (final q in [OnlineQuality.high, OnlineQuality.hiRes]) {
     test('same codec does not certify a lower spec under ${q.name}', () async {
       full = q == high ? mp3Fixture(timing: true) : flacFixture();

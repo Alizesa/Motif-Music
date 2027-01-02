@@ -107,14 +107,13 @@ Future<Uint8List> _withoutCount(
   _Mp3Frame reference,
   int carrier,
   bool constant, {
-  required bool countTaggedXing,
+  required bool countVbr,
 }) async {
   final work = probe.cancellation, budget = probe.budget;
   final remaining = size - prefix.length;
-  // If Xing reports the full tagged size but no frame count, a strong ETag
-  // still cannot establish VBR timing from samples. Use the same bounded
-  // read of the original response as for files without a validator.
-  final scanLimit = validator == null || countTaggedXing
+  // An ETag authenticates a representation but cannot establish VBR timing
+  // from samples. Use the same bounded count as for files without a validator.
+  final scanLimit = validator == null || countVbr
       ? lxMaximumAudioMetadata - offset
       : 512 * 1024;
   if (size <= scanLimit &&

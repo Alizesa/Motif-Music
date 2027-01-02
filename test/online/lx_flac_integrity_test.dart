@@ -112,6 +112,75 @@ void main() {
       expect(wire.inner.readers.every((body) => body.closed), isTrue);
     }
   });
+  for (final warm in [false, true]) {
+    test(
+      'a complete small FLAC without a validator still plays (warm=$warm)',
+      () async {
+        final bytes = flacFixture(withVerbatimFrames: true);
+        final wire = EncodedFixtureTransport(bytes)
+          ..tag = null
+          ..ranges = false;
+        final input = await openLxAudio(
+          wire,
+          PcmCancellation(),
+          check: const LxAudioCheck(
+            12000,
+            playbackQuality: OnlineQuality.lossless,
+          ),
+          preload: warm ? LxPreloadBudget() : null,
+        );
+        expect(wire.opens, [(0, null)]);
+        expect(wire.readers.single.offset, bytes.length);
+        input.close();
+      },
+    );
+    test(
+      'a small sequential FLAC still checks the last frame against STREAMINFO (warm=$warm)',
+      () async {
+        final wire = EncodedFixtureTransport(_staleStreamInfo(large: true))
+          ..tag = null
+          ..ranges = false;
+        await expectLater(
+          openLxAudio(
+            wire,
+            PcmCancellation(),
+            check: const LxAudioCheck(
+              12000,
+              playbackQuality: OnlineQuality.lossless,
+            ),
+            preload: warm ? LxPreloadBudget() : null,
+          ),
+          throwsA(
+            isA<LxAudioCheckFailure>().having(
+              (e) => e.issue,
+              'issue',
+              LxAudioCheckIssue.incompleteFlac,
+            ),
+          ),
+        );
+        expect(wire.opens, [(0, null)]);
+        expect(wire.readers.single.closed, isTrue);
+      },
+    );
+  }
+  test(
+    'failed If-Range still checks a small FLAC using only the original body',
+    () async {
+      final wire = _TailTransport(_staleStreamInfo(large: true), fault: 'etag');
+      await expectLater(
+        _play(wire),
+        throwsA(
+          isA<LxAudioCheckFailure>().having(
+            (e) => e.issue,
+            'issue',
+            LxAudioCheckIssue.incompleteFlac,
+          ),
+        ),
+      );
+      expect(wire.inner.opens, hasLength(2));
+      expect(wire.inner.readers.every((reader) => reader.closed), isTrue);
+    },
+  );
 
   test(
     'a FLAC with a damaged header CRC or a damaged last frame cannot start',

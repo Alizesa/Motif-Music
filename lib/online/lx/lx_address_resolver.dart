@@ -135,6 +135,7 @@ final class LxAddressResolver {
       late final script = store.read(source);
       final cache = playback ? store.urls : null;
       final canRefresh = playback && preloadBudget == null;
+      final manualRetry = canRefresh && backends.manualRetry;
       final durationScope = (
         prepared.identity,
         prepared.songId,
@@ -186,6 +187,7 @@ final class LxAddressResolver {
                 quality,
                 scope,
                 allowQualityFallback: allowQualityFallback,
+                refreshMiss: manualRetry,
                 supportedQualities: supported,
                 selection: backends.catalog,
               );
@@ -222,9 +224,40 @@ final class LxAddressResolver {
           key = cache == null
               ? ''
               : _cacheKey(prepared, platform, music, actual);
-          var cached = cache == null
-              ? null
-              : await scope.until(cache.lookup(key, actual));
+          void recordCooldown(OnlineException error) {
+            trace?.record(DiagnosticEvent.lxCooldown, {
+              DiagnosticField.platform: platform,
+              DiagnosticField.quality: actual,
+              ...diagnosticFailure(error),
+            });
+          }
+
+          void checkCandidate(String? binding, Uri url) {
+            backends.checkProbe(url);
+            try {
+              cache?.candidate(
+                binding,
+                url,
+                actual,
+                durationScope: durationScope,
+              );
+            } on OnlineException catch (error) {
+              recordCooldown(error);
+              rethrow;
+            }
+          }
+
+          Uri? cached;
+          if (cache != null) {
+            try {
+              cached = await scope.until(
+                cache.lookup(key, actual, manualRetry: manualRetry),
+              );
+            } on OnlineException catch (error) {
+              recordCooldown(error);
+              rethrow;
+            }
+          }
           while (true) {
             final Uri uri;
             scope.check();
@@ -256,21 +289,14 @@ final class LxAddressResolver {
               );
             }
             requesting = false;
-            backends.checkProbe(uri);
-            cache?.candidate(key, uri, actual, durationScope: durationScope);
+            checkCandidate(key, uri);
             scope.check();
             var destination = uri;
             var alreadyCooled = false;
             void redirect(Uri next) {
               destination = next;
               alreadyCooled = true;
-              backends.checkProbe(next);
-              cache?.candidate(
-                null,
-                next,
-                actual,
-                durationScope: durationScope,
-              );
+              checkCandidate(null, next);
               alreadyCooled = false;
             }
 
@@ -332,14 +358,20 @@ final class LxAddressResolver {
                   }
                 } else if (error is LxAudioCheckFailure &&
                     error.issue == LxAudioCheckIssue.wrongDuration) {
+                  // A previously verified binding may now deliver a clip.
+                  // Keep rejecting that URL for this recording, but leave
+                  // the script free to return a new one in the foreground.
                   unawaited(
                     cache.rejectDuration(
-                      failedKey,
+                      cached == null ? failedKey : null,
                       destination,
                       durationScope,
                       error,
                     ),
                   );
+                  if (cached != null) {
+                    unawaited(cache.discardBinding(key, uri));
+                  }
                 } else {
                   // The same representation can still satisfy another tier.
                   final onlyQuality =
@@ -360,7 +392,9 @@ final class LxAddressResolver {
                   cache != null &&
                   !cache.superseded(key, uri) &&
                   (error is LxExpiredMediaAddress ||
-                      error is LxMediaServerFailure) &&
+                      error is LxMediaServerFailure ||
+                      error is LxAudioCheckFailure &&
+                          error.issue == LxAudioCheckIssue.wrongDuration) &&
                   backends.takeCachedRefresh()) {
                 // Forget this binding before checking the replacement. A 5xx
                 // is deduplicated only for this selection, without a cooldown.

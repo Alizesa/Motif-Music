@@ -55,6 +55,16 @@ class QqTrack {
           mediaMid == other.mediaMid) &&
       (songType == other.songType || songId != null && songId == other.songId);
 
+  /// Filling missing fields needs less evidence than overriding a known
+  /// duration. If the row has recording IDs, require positive agreement.
+  bool canCorrectDurationFrom(QqTrack other) {
+    if (!matchesDetail(other)) return false;
+    final sameSong = songId != null && songId == other.songId;
+    final sameFile = mediaMid != null && mediaMid == other.mediaMid;
+    if (songType != other.songType) return sameSong && sameFile;
+    return sameSong || sameFile || (songId == null && mediaMid == null);
+  }
+
   QqTrack withDetail(QqTrack detail) => QqTrack(
     mid: mid,
     title: title,

@@ -178,13 +178,25 @@ List<Uri> qqPlaybackCandidates(
       }
     }
   }
+  // LX tries ordinary addresses first. A src parameter is only a hint.
+  // Preserve ticket order within each group and apply the cap afterwards so
+  // six marked candidates cannot hide an ordinary seventh file.
+  final marked = <Uri>{};
   final urls = <Uri>{};
+  final src = RegExp(r'(?:^|&)src=', caseSensitive: false);
   for (var i = 0; i < 10; i++) {
     for (final group in groups) {
-      if (i < group.length) urls.add(group[i]);
+      if (i >= group.length) continue;
+      final url = group[i];
+      if (src.hasMatch(url.query)) {
+        marked.add(url);
+        continue;
+      }
+      urls.add(url);
       if (urls.length == 6) return List.unmodifiable(urls);
     }
   }
+  urls.addAll(marked.take(6 - urls.length));
   if (urls.isNotEmpty) return List.unmodifiable(urls);
   if (refusal != null) {
     throw QqRpcException(

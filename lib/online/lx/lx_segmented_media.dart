@@ -22,7 +22,15 @@ final class _SegmentedTransport implements FixtureRangeTransport {
     final end = int.tryParse(m?[2] ?? ''), total = int.tryParse(m?[3] ?? '');
     if (end == null || total == null || end + 1 >= total) return r;
     try {
-      final e = _segment(r, offset, total, validator, inspection);
+      // Keep the opening response visible in diagnostics even when a tail
+      // probe later also needs several ranges.
+      final e = _segment(
+        r,
+        offset,
+        total,
+        validator,
+        offset == 0 ? inspection : null,
+      );
       final body = _Segments(
         origin,
         r.body,

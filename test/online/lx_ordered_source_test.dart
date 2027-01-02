@@ -665,6 +665,82 @@ void main() {
     expect(opens, ['A', 'A', 'A']);
   });
 
+  for (final warm in [false, true]) {
+    for (final relay in [false, true]) {
+      test(
+        'a cached recording replaced by a clip can obtain a new URL (warm=$warm relay=$relay)',
+        () async {
+          expect(
+            await manager.selectPlatform(ids['A']!, LxPlatform.tx),
+            isTrue,
+          );
+          if (relay) redirects['A'] = 'B';
+          (await play()).input.close();
+          media[relay ? 'B' : 'A'] = mp3Fixture(frames: 200, timing: true);
+          addresses['tx/A'] = 'C';
+          if (warm) {
+            await expectLater(
+              preload(backups: const []),
+              throwsA(isA<LxAudioCheckFailure>()),
+            );
+            expect(attempts, ['tx/A/128k']);
+          }
+          final result = await play();
+          expect(result.sourceId, ids['A']);
+          result.input.close();
+          (await play()).input.close();
+          expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+          expect(opens, ['A', if (relay) 'B', 'A', if (relay) 'B', 'C', 'C']);
+          expect(bodies.every((t) => t.readers.single.closed), isTrue);
+        },
+      );
+    }
+  }
+  test(
+    'refreshing a clip once cannot re-open the same URL via another script',
+    () async {
+      (await play()).input.close();
+      media['A'] = mp3Fixture(frames: 100, timing: true);
+      addresses['tx/B'] = 'A';
+      order.add(ids['C']!);
+      final result = await play();
+      expect(result.sourceId, ids['C']);
+      result.input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
+      expect(opens, ['A', 'A', 'C']);
+    },
+  );
+
+  test(
+    'an inconclusive Info size during preload cannot cool foreground playback',
+    () async {
+      final bytes = media['A']!;
+      ByteData.sublistView(bytes).setUint32(74 + 48, bytes.length + 365);
+      await expectLater(preload(), throwsA(isA<LxPreloadLimit>()));
+      expect(attempts, ['tx/A/128k']);
+      final stream = await play();
+      expect(stream.sourceId, ids['A']);
+      stream.input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A']);
+      expect(bodies.every((t) => t.readers.single.closed), isTrue);
+    },
+  );
+  for (final warm in [false, true]) {
+    test(
+      'a clip with the original Info count and updated size advances to B (warm=$warm)',
+      () async {
+        final clip = media['A'] = mp3Fixture(frames: 230, timing: true);
+        ByteData.sublistView(clip).setUint32(74 + 44, 460);
+        final stream = warm ? (await preload())! : await play();
+        expect(stream.sourceId, ids['B']);
+        expect(opens, ['A', 'B']);
+        expect(bodies.first.readers.single.closed, isTrue);
+        stream.input.close();
+      },
+    );
+  }
+
   test('a cached TX format failure still allows KW on the next play', () async {
     media['A'] = Uint8List(64);
     addresses['kw/A'] = 'B';

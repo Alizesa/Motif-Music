@@ -1,4 +1,4 @@
-import '../../diagnostics/diagnostic_recorder.dart' show DiagnosticMedium;
+import '../../diagnostics/diagnostic_recorder.dart';
 import 'lx_media_type.dart';
 
 /// Observations about checks which the reader already performs. Nothing in
@@ -78,6 +78,32 @@ final class LxMediaInspection {
   Mp3TimingIssue? timingIssue;
   DiagnosticMedium? measuredMedium;
   int? measuredMs;
+
+  // Identical probe evidence for QQ tickets and script URLs. Never export a
+  // URL, tag value, header string, or any part of the media itself.
+  DiagnosticFacts get facts => {
+    DiagnosticField.measuredMs: measuredMs,
+    DiagnosticField.medium: measuredMedium,
+    DiagnosticField.contentType: contentType,
+    DiagnosticField.contentLength: contentLength,
+    DiagnosticField.rangeStart: rangeStart,
+    DiagnosticField.rangeEnd: rangeEnd,
+    DiagnosticField.rangeTotal: rangeTotal,
+    DiagnosticField.signature: signature,
+    DiagnosticField.probeBytes: probeBytes,
+    DiagnosticField.audioOffset: audioOffset,
+    DiagnosticField.timingHeader: timingHeader,
+    DiagnosticField.timingMethod: timingMethod,
+    DiagnosticField.timingStep: timingStep,
+    DiagnosticField.timingIssue: timingIssue,
+    DiagnosticField.prefixFrames: prefixFrames,
+    DiagnosticField.strongEtag: strongEtag,
+    DiagnosticField.sampleRate: sampleRate,
+    DiagnosticField.audioBitrate: audioBitrate,
+    DiagnosticField.declaredFrames: declaredFrames,
+    DiagnosticField.declaredBytes: declaredBytes,
+    DiagnosticField.readError: readIssue,
+  };
 
   void observeMp3Timing(Mp3TimingMethod method, double bps) {
     timingMethod = method;

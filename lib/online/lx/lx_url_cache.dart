@@ -92,10 +92,19 @@ final class LxUrlCache {
     });
   }
 
-  Future<Uri?> lookup(String key, OnlineQuality quality) async {
+  Future<Uri?> lookup(
+    String key,
+    OnlineQuality quality, {
+    bool manualRetry = false,
+  }) async {
     await _loaded;
     final failure = _failedSources[key];
-    if (failure != null && failure.until > _now) throw failure.error;
+    if (failure != null && failure.until > _now) {
+      // Give the script a chance to issue a different URL. candidate() still
+      // rejects a known bad representation, even for a manual retry.
+      if (manualRetry) return null;
+      throw failure.error;
+    }
     final entry = _entries[key];
     return entry?.actualQuality == quality.name ? entry?.url : null;
   }
