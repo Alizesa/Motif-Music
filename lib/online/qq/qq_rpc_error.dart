@@ -27,6 +27,11 @@ final class QqRpcException extends OnlineException
   final int? apiCode;
 
   @override
+  bool get canRetryPlaybackFailure =>
+      kind == OnlineErrorKind.operationRejected && apiCode == 104003 ||
+      super.canRetryPlaybackFailure;
+
+  @override
   OnlineException withRetryAt(DateTime value) => QqRpcException(
     kind,
     httpStatus: httpStatus,

@@ -36,6 +36,14 @@ class OnlineException implements Exception {
   /// Soft per-ticket misses may change immediately; protective cooldowns are separate.
   bool get cacheFailure => kind != OnlineErrorKind.trustStoreUnavailable;
 
+  /// Only an explicit playback retry may revisit a cached transient miss.
+  /// Authorization, account state and rate-limit failures keep their scope.
+  bool get canRetryPlaybackFailure => const {
+    OnlineErrorKind.transport,
+    OnlineErrorKind.unavailable,
+    OnlineErrorKind.malformedResponse,
+  }.contains(kind);
+
   OnlineException withRetryAt(DateTime value) =>
       OnlineException(kind, retryAt: value);
 

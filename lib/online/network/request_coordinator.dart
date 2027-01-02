@@ -48,6 +48,7 @@ class RequestCoordinator {
     required Future<T> Function() request,
     PcmCancellation? speculative,
     bool refresh = false,
+    bool retrySoftFailure = false,
   }) {
     if (_closed) {
       return Future.error(const OnlineException(OnlineErrorKind.closed));
@@ -57,16 +58,29 @@ class RequestCoordinator {
       return Future.error(const PcmCancelled());
     }
     if (speculative != null && _isBlocked) return Future.error(_blockedError);
-    final cached = _cache.remove(key);
-    // User refresh bypasses a positive result, never a cached refusal/cooldown.
+    final cached = _cache[key];
+    // Playback retries can revisit a transient miss. Refusals, account
+    // failures and source-wide cooldowns retain their normal protection.
+    final error = cached?.error;
+    final retryableFailure =
+        retrySoftFailure &&
+        speculative == null &&
+        error != null &&
+        error.canRetryPlaybackFailure &&
+        !(error.retryAt?.isAfter(_now()) ?? false);
     if (cached != null &&
         _now().isBefore(cached.until) &&
-        (!refresh || cached.error != null)) {
+        (!refresh || error != null && !retryableFailure)) {
+      _cache.remove(key);
       _cache[key] = cached;
-      return cached.error != null
-          ? Future.error(cached.error!)
+      return error != null
+          ? Future.error(error)
           : Future.value(cached.value as T);
     }
+    // A blocked refresh cannot replace the old response. Leave ordinary
+    // cache reads available until the original expiry.
+    if (_isBlocked) return Future.error(_blockedError);
+    _cache.remove(key);
     if (speculative != null) {
       // Background work doesn't displace an existing user request or join a
       // transport with a different cancellation owner.

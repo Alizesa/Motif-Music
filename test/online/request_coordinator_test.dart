@@ -11,6 +11,105 @@ Matcher kind(OnlineErrorKind value) =>
     isA<OnlineException>().having((error) => error.kind, 'kind', value);
 
 void main() {
+  for (final reason in [
+    OnlineErrorKind.transport,
+    OnlineErrorKind.unavailable,
+    OnlineErrorKind.malformedResponse,
+    OnlineErrorKind.rateLimited,
+    OnlineErrorKind.rejected,
+    OnlineErrorKind.operationRejected,
+    OnlineErrorKind.sessionExpired,
+    OnlineErrorKind.authenticationRequired,
+    OnlineErrorKind.certificate,
+    OnlineErrorKind.sessionChanged,
+  ]) {
+    test('explicit playback retry scopes cached $reason correctly', () async {
+      final gate = TestClock().coordinator();
+      addTearDown(gate.close);
+      var calls = 0;
+      Future<int> run({bool manual = false}) => gate.run(
+        'ticket',
+        ttl: const Duration(seconds: 30),
+        refresh: manual,
+        retrySoftFailure: manual,
+        request: () async {
+          calls++;
+          if (calls == 1) throw OnlineException(reason);
+          return calls;
+        },
+      );
+      await expectLater(run(), throwsA(kind(reason)));
+      await expectLater(run(), throwsA(kind(reason)));
+      final soft = const {
+        OnlineErrorKind.transport,
+        OnlineErrorKind.unavailable,
+        OnlineErrorKind.malformedResponse,
+      }.contains(reason);
+      if (soft) {
+        expect(await run(manual: true), 2);
+      } else {
+        await expectLater(run(manual: true), throwsA(kind(reason)));
+        expect(calls, 1);
+      }
+    });
+  }
+
+  test('manual ticket retry observes an explicit retry deadline', () async {
+    final clock = TestClock();
+    final gate = clock.coordinator();
+    addTearDown(gate.close);
+    var calls = 0;
+    Future<int> read() => gate.run(
+      'ticket',
+      ttl: const Duration(seconds: 30),
+      refresh: true,
+      retrySoftFailure: true,
+      request: () async {
+        if (++calls == 1) {
+          throw OnlineException(
+            OnlineErrorKind.transport,
+            retryAt: clock.now().add(const Duration(seconds: 5)),
+          );
+        }
+        return calls;
+      },
+    );
+    await expectLater(read(), throwsA(kind(OnlineErrorKind.transport)));
+    await expectLater(read(), throwsA(kind(OnlineErrorKind.transport)));
+    expect(calls, 1);
+    clock.advance(const Duration(seconds: 5));
+    expect(await read(), 2);
+  });
+
+  test('a blocked ticket refresh preserves the previous cache entry', () async {
+    final gate = TestClock().coordinator();
+    addTearDown(gate.close);
+    var calls = 0;
+    Future<int> read({bool manual = false}) => gate.run(
+      'ticket',
+      ttl: const Duration(seconds: 30),
+      refresh: manual,
+      retrySoftFailure: manual,
+      request: () async => ++calls,
+    );
+    expect(await read(), 1);
+    await expectLater(
+      gate.run<int>(
+        'limited',
+        ttl: Duration.zero,
+        request: () async =>
+            throw const OnlineException(OnlineErrorKind.rateLimited),
+      ),
+      throwsA(kind(OnlineErrorKind.rateLimited)),
+    );
+    await expectLater(
+      read(manual: true),
+      throwsA(kind(OnlineErrorKind.rateLimited)),
+    );
+    expect(await read(), 1);
+    expect(calls, 1);
+  });
+
   test('manual refresh replaces a positive cache entry, joins a pending refresh and respects cached failures', () async {
     final clock = TestClock();
     final gate = clock.coordinator();
