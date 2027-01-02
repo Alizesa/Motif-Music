@@ -164,6 +164,28 @@ void main() {
     expect(qq.calls, isEmpty);
   });
 
+  test('a failed preload handoff releases its owner and opens only the selected backup', () async {
+    await start();
+    await progress();
+    final ready = source.lastWarm!;
+    final gate = Completer<void>();
+    engine.openWait = gate.future;
+    final next = playback.next();
+    await _flush();
+    expect(engine.controlled, same(ready.input));
+    engine.reportError('decoder rejected the warm input');
+    await _flush();
+    gate.complete();
+    expect(await next, isTrue);
+    expect(ready.owner.cancelled, isTrue);
+    expect(source.played, [tracks.first]);
+    expect(backup.played, [tracks[1]]);
+    expect(engine.controlled, same(backup.lastForeground!.input));
+    expect(playback.currentTrack, tracks[1]);
+    expect(qq.calls, isEmpty);
+    expect(localChecks, 3);
+  });
+
   test('manual skip before stable playback uses foreground immediately, then starts fresh', () async {
     await start();
     await progress(last: 2);

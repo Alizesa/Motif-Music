@@ -90,6 +90,7 @@ class TrackPlaybackResolver {
     List<String>? fallbackOrder,
     List<String> scriptOrder = const [],
     bool manualRetry = false,
+    PlaybackRecovery? recovery,
     AudioQuality? reportedQuality,
     PcmCancellation? cancellation,
     DiagnosticTrace? trace,
@@ -99,7 +100,27 @@ class TrackPlaybackResolver {
       if (!isCurrent()) throw const PlaybackCancelled();
     }
 
+    Future<ResolvedPlaybackTrack> online() async {
+      final stream = await sources.resolve(
+        track,
+        quality,
+        preferredSourceId: preferredSourceId,
+        fallbackSourceId: fallbackSourceId,
+        fallbackOrder: fallbackOrder,
+        scriptOrder: scriptOrder,
+        manualRetry: manualRetry,
+        recovery: recovery,
+        checkActive: checkCurrent,
+        cancellation: cancellation,
+        trace: trace,
+      );
+      return ResolvedPlaybackTrack(uri: stream.uri.toString(), stream: stream);
+    }
+
     checkCurrent();
+    // Only a failed online open can re-enter this selection. Local identity,
+    // the user's choice and the one-shot preload handoff were already handled.
+    if (recovery?.reselecting == true) return online();
     final local = await matchLocal(track, reportedQuality);
     checkCurrent();
     trace?.record(DiagnosticEvent.localMatch, {
@@ -145,20 +166,7 @@ class TrackPlaybackResolver {
       warmed?.input.close();
       rethrow;
     }
-    final stream =
-        warmed ??
-        await sources.resolve(
-          track,
-          quality,
-          preferredSourceId: preferredSourceId,
-          fallbackSourceId: fallbackSourceId,
-          fallbackOrder: fallbackOrder,
-          scriptOrder: scriptOrder,
-          manualRetry: manualRetry,
-          checkActive: checkCurrent,
-          cancellation: cancellation,
-          trace: trace,
-        );
-    return ResolvedPlaybackTrack(uri: stream.uri.toString(), stream: stream);
+    if (warmed == null) return online();
+    return ResolvedPlaybackTrack(uri: warmed.uri.toString(), stream: warmed);
   }
 }

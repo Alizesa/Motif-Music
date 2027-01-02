@@ -14,8 +14,10 @@ import '../../library/domain/library_playback_error.dart';
 import '../../settings/online_playback_preferences.dart';
 import '../../settings/online_playback_settings_controller.dart';
 import '../../settings/playback_session_store.dart';
+import '../domain/music_source_registry.dart' show PlaybackRecovery;
 import '../domain/online_error.dart';
 import '../domain/playback_source.dart';
+import '../lx/lx_request_error.dart';
 import '../qq/qq_track.dart';
 import 'next_track_preloader.dart';
 import 'preload_disk_cache.dart';
@@ -202,6 +204,7 @@ class OnlinePlaybackController extends ChangeNotifier {
   QqTrack? _requested;
   AudioTrack? _external;
   String? _currentUri;
+  PlaybackMedia? _playingMedia;
   PcmCancellation? _intent;
   void Function()? _watchControlled;
   AudioQueueSnapshot _nativeQueue = AudioQueueSnapshot.empty;
@@ -687,12 +690,23 @@ class OnlinePlaybackController extends ChangeNotifier {
     var stage = DiagnosticStage.preferences;
     var committed = false;
     var failed = false;
+    final interrupted =
+        manualRetry &&
+        _engineFailed &&
+        _error == null &&
+        _current?.identity == track.identity &&
+        _playingMedia != null;
+    final recovery = PlaybackRecovery(
+      previous: interrupted ? _playingMedia : null,
+    );
+    final retryPosition = interrupted ? _position : null;
+    final replacements = PcmCancellation();
+    final unlink = intent.listen(replacements.cancel);
+    Timer? deadline;
     _loading = true;
     _requested = track;
     _error = null;
     _notify();
-    ControlledOnlineStream? managed;
-    var ownedByEngine = false;
     try {
       await settings.initialize();
       if (!isCurrent()) return false;
@@ -700,7 +714,9 @@ class OnlinePlaybackController extends ChangeNotifier {
       final preferences = settings.value;
       final preloadPreferences = _preloadPreferences;
       stage = DiagnosticStage.resolve;
-      final resolved = await resolver.resolve(
+      Future<ResolvedPlaybackTrack> resolve(
+        PcmCancellation work,
+      ) => resolver.resolve(
         track,
         preferences.quality,
         preferredSourceId: preferences.preferredSourceId,
@@ -708,6 +724,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         fallbackOrder: preferences.fallbackOrder,
         scriptOrder: preferences.scriptOrder,
         manualRetry: manualRetry,
+        recovery: recovery,
         confirm: (track, local) async {
           _preloader.cancel();
           // Check after matching: the screen may have turned off during I/O.
@@ -727,15 +744,111 @@ class OnlinePlaybackController extends ChangeNotifier {
           }
         },
         isCurrent: isCurrent,
-        cancellation: intent,
+        cancellation: work,
         trace: trace,
-        takePreloaded: () => _preloader.take(track, preloadPreferences, intent),
+        takePreloaded: () {
+          // The local version picker has no deadline. Once online selection
+          // begins, a failed engine open must not restart the whole clock.
+          deadline = Timer(const Duration(seconds: 60), replacements.cancel);
+          return _preloader.take(track, preloadPreferences, intent);
+        },
       );
-      if (resolved.stream case ControlledOnlineStream stream) managed = stream;
-      if (!isCurrent()) return false;
-      await _serializeEngine(() async {
-        if (!isCurrent()) return;
+      var resolved = await resolve(intent);
+      while (true) {
         stage = DiagnosticStage.engine;
+        try {
+          await _openResolved(
+            track,
+            resolved,
+            commitQueue,
+            generation: generation,
+            intent: intent,
+            resume: resume,
+            retryPosition: retryPosition,
+            trace: trace,
+          );
+          committed = true;
+          break;
+        } on PlaybackOpenFailure {
+          if (!isCurrent()) return false;
+          final stream = resolved.stream;
+          if (stream == null) rethrow;
+          recovery.reject(stream);
+          _engineFailed = true;
+          stage = DiagnosticStage.resolve;
+          try {
+            replacements.check();
+            resolved = await replacements.until(
+              resolve(replacements),
+              discard: (late) {
+                if (late.stream case ControlledOnlineStream stream) {
+                  stream.owner.cancel();
+                  stream.input.close();
+                }
+              },
+            );
+          } on PcmCancelled {
+            intent.check();
+            if (!replacements.cancelled) rethrow;
+            throw const LxRequestException(LxRequestFailure.timeout);
+          }
+        }
+      }
+      if (!isCurrent()) return false;
+      if (mode != PlaybackMode.repeatOne) unawaited(continuation.check());
+      return true;
+    } on PlaybackCancelled {
+      return false;
+    } on PcmCancelled {
+      return false;
+    } catch (error) {
+      if (isCurrent()) {
+        failed = true;
+        if (stage == DiagnosticStage.engine) _engineFailed = true;
+        _report(error, stage: stage, trace: trace);
+      }
+      return false;
+    } finally {
+      if (!committed && !failed) {
+        trace?.record(DiagnosticEvent.playbackCancelled, {
+          DiagnosticField.stage: stage,
+        });
+      }
+      deadline?.cancel();
+      unlink();
+      if (identical(_intent, intent)) _intent = null;
+      if (isCurrent()) {
+        _resetPreload();
+        if (isRestored) _playing = false;
+        _loading = false;
+        _schedulePreloadCheck();
+        _requested = null;
+        _notify();
+      }
+    }
+  }
+
+  Future<void> _openResolved(
+    QqTrack track,
+    ResolvedPlaybackTrack resolved,
+    void Function() commitQueue, {
+    required int generation,
+    required PcmCancellation intent,
+    required bool resume,
+    required Duration? retryPosition,
+    required DiagnosticTrace? trace,
+  }) async {
+    bool isCurrent() => !_closed && generation == _generation;
+    final managed = switch (resolved.stream) {
+      ControlledOnlineStream stream => stream,
+      _ => null,
+    };
+    var ownedByEngine = false;
+    var opening = false;
+    var committed = false;
+    try {
+      await _serializeEngine(() async {
+        if (!isCurrent()) throw const PlaybackCancelled();
         _beginOpening(generation);
         final input = managed?.input;
         final medium = switch (input) {
@@ -772,11 +885,20 @@ class OnlinePlaybackController extends ChangeNotifier {
                       0,
                 ),
         };
-        final start = resume && seekable != false ? _resumeStart(length) : null;
+        final point = retryPosition == null || resolved.stream == null
+            ? Duration.zero
+            : _safePosition(retryPosition, length);
+        final start = seekable == false
+            ? null
+            : resume
+            ? _resumeStart(length)
+            : point > Duration.zero
+            ? point
+            : null;
         trace?.record(DiagnosticEvent.engineOpening, {
           DiagnosticField.medium: medium,
           DiagnosticField.quality:
-              resolved.stream?.effectiveQuality ?? preferences.quality,
+              resolved.stream?.effectiveQuality ?? settings.value.quality,
           DiagnosticField.seekable: seekable,
         });
         // A local match can be a different release. Leave the catalog image
@@ -786,6 +908,7 @@ class OnlinePlaybackController extends ChangeNotifier {
                 resolved.localFile == null
             ? track.artwork
             : null;
+        opening = true;
         if (managed case final stream?) {
           final player = engine;
           stream.owner.check();
@@ -835,9 +958,18 @@ class OnlinePlaybackController extends ChangeNotifier {
             ),
           ]);
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) throw const PlaybackCancelled();
+        if (_engineFailed) {
+          // A native error event can precede a successful command reply.
+          // Cancelling the owner stops a controlled decoder in the finally.
+          if (managed == null) await engine.pause();
+          throw const PlaybackOpenFailure();
+        }
+        opening = false;
         if (_sleepPausedGeneration == generation) await engine.pause();
-        if (!isCurrent()) return;
+        if (!isCurrent()) throw const PlaybackCancelled();
+        managed?.owner.check();
+        if (_engineFailed) throw const PlaybackOpenFailure();
         _stopWatchingControlled();
         commitQueue();
         _error = null;
@@ -851,6 +983,9 @@ class OnlinePlaybackController extends ChangeNotifier {
         _seekAllowed = seekable ?? true;
         _external = null;
         _currentUri = resolved.uri;
+        _playingMedia = resolved.stream == null
+            ? null
+            : resolved.stream!.media ?? PlaybackMedia(resolved.stream!.uri);
         _playingTrace = trace;
         if (managed case final stream?) {
           _watchControlled = stream.owner.listen(() {
@@ -870,35 +1005,28 @@ class OnlinePlaybackController extends ChangeNotifier {
         });
         committed = true;
       });
-      if (!isCurrent()) return false;
-      if (mode != PlaybackMode.repeatOne) unawaited(continuation.check());
-      return true;
-    } on PlaybackCancelled {
-      return false;
     } on PcmCancelled {
-      return false;
+      rethrow;
+    } on PlaybackCancelled {
+      rethrow;
     } catch (error) {
-      if (isCurrent()) {
-        failed = true;
-        if (stage == DiagnosticStage.engine) _engineFailed = true;
-        _report(error, stage: stage, trace: trace);
+      if (!isCurrent()) throw const PlaybackCancelled();
+      intent.check();
+      managed?.owner.check();
+      // Never switch online for a failed local choice, revoked stream,
+      // credential failure or an error committing the application queue.
+      if (!opening ||
+          resolved.stream == null ||
+          error is OnlineException && !canTryNextSource(error)) {
+        rethrow;
       }
-      return false;
+      trace?.record(DiagnosticEvent.engineOpenFailed, diagnosticFailure(error));
+      throw const PlaybackOpenFailure();
     } finally {
-      if (!committed && !failed) {
-        trace?.record(DiagnosticEvent.playbackCancelled, {
-          DiagnosticField.stage: stage,
-        });
-      }
-      if (!ownedByEngine) managed?.input.close();
-      if (identical(_intent, intent)) _intent = null;
-      if (isCurrent()) {
-        _resetPreload();
-        if (isRestored) _playing = false;
-        _loading = false;
-        _schedulePreloadCheck();
-        _requested = null;
-        _notify();
+      if (_openingGeneration == generation) _openingGeneration = null;
+      if (!committed && managed != null) {
+        managed.owner.cancel();
+        if (!ownedByEngine) managed.input.close();
       }
     }
   }
@@ -996,6 +1124,7 @@ class OnlinePlaybackController extends ChangeNotifier {
         _external = track;
         _seekAllowed = true;
         _currentUri = track.uri;
+        _playingMedia = null;
         _playingTrace = trace;
         _commitTimeline(length, start);
         trace?.record(DiagnosticEvent.playbackReady, {
@@ -1056,6 +1185,7 @@ class OnlinePlaybackController extends ChangeNotifier {
     _localFile = null;
     _shuffle.reset();
     _current = null;
+    _playingMedia = null;
     _requested = null;
     _loading = false;
     _retry = null;
@@ -1292,6 +1422,7 @@ class OnlinePlaybackController extends ChangeNotifier {
       _seekAllowed = true;
       _playingTrace = null;
       _currentUri = snapshot.currentTrack?.uri;
+      _playingMedia = null;
       _rememberQueue();
     }
     _notify();

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:motif/audio/audio_engine.dart';
+import 'package:motif/audio/controlled_pcm.dart';
 import 'package:motif/diagnostics/diagnostic_recorder.dart';
 import 'package:motif/library/domain/local_playback_matcher.dart';
 import 'package:motif/online/application/online_playback_controller.dart';
@@ -259,6 +260,166 @@ void main() {
     expect(playback.currentTrack?.mid, 'songMid3');
   });
 
+  void useDistinctBackup() {
+    custom.reply = (_, quality) async => OnlineStream(
+      uri: Uri.https('backup.invalid', '/secret'),
+      sourceId: custom.sourceId,
+      requestedQuality: quality,
+    );
+  }
+
+  for (final signal in [false, true]) {
+    test(
+      'native open failure continues once on the selected backup (event=$signal)',
+      () async {
+        diagnostics.setEnabled(true);
+        useDistinctBackup();
+        await settings.save(
+          signal
+              ? const OnlinePlaybackPreferences(fallbackOrder: ['custom'])
+              : const OnlinePlaybackPreferences(fallbackSourceId: 'custom'),
+        );
+        var matches = 0;
+        match = (_) async {
+          matches++;
+          return noMatch();
+        };
+        final attempts = <String>[];
+        engine.beforeOpen = (track) async {
+          attempts.add(Uri.parse(track.uri).host);
+          if (attempts.length > 1) return;
+          if (!signal) throw StateError('private decoder details');
+          engine.reportError('private decoder details');
+          await Future<void>.delayed(Duration.zero);
+        };
+        final song = playbackTrack(1);
+        expect(await playback.playQueue([song]), isTrue);
+        expect(attempts, ['audio.example', 'backup.invalid']);
+        expect(matches, 1);
+        expect(qq.calls, hasLength(1));
+        expect(custom.calls, hasLength(1));
+        expect(playback.currentTrack, song);
+        expect(playback.error, isNull);
+        final log = utf8.decode(diagnostics.export({}).bytes);
+        for (final secret in [
+          'audio.example',
+          'private decoder details',
+          'secret',
+          'songMid1',
+        ]) {
+          expect(log, isNot(contains(secret)));
+        }
+        final events = jsonDecode(log)['events'] as List;
+        expect(events.every((e) => e['operationId'] == 1), isTrue);
+        expect(
+          events.map((e) => e['event']),
+          containsAllInOrder([
+            'engineOpening',
+            'engineOpenFailed',
+            'sourceFallback',
+            'engineOpening',
+            'playbackReady',
+          ]),
+        );
+        expect(
+          events.where((e) => e['event'] == 'playbackReady'),
+          hasLength(1),
+        );
+      },
+    );
+  }
+
+  test(
+    'a second provider returning the same failed URL cannot reopen it',
+    () async {
+      await settings.save(
+        const OnlinePlaybackPreferences(fallbackOrder: ['custom']),
+      );
+      engine.openError = StateError('cannot play');
+      expect(await playback.playQueue([playbackTrack(1)]), isFalse);
+      expect(qq.calls, hasLength(1));
+      expect(custom.calls, hasLength(1));
+      expect(engine.openCount, 1);
+      expect(playback.currentTrack, isNull);
+      expect(playback.canRetry, isTrue);
+    },
+  );
+
+  test(
+    'a decoder event alone cannot commit a failed queue replacement',
+    () async {
+      final old = playbackTrack(1);
+      await playback.playQueue([old]);
+      engine.beforeOpen = (_) async {
+        engine.reportError('decoder error');
+        await Future<void>.delayed(Duration.zero);
+      };
+      expect(await playback.playQueue([playbackTrack(2)]), isFalse);
+      expect(playback.currentTrack, old);
+      expect(playback.queue.tracks, [old]);
+      expect(custom.calls, isEmpty);
+      expect(playback.canRetry, isTrue);
+    },
+  );
+
+  test('a cancelled or protected engine open cannot switch sources', () async {
+    await settings.save(
+      const OnlinePlaybackPreferences(fallbackOrder: ['custom']),
+    );
+    for (final error in [
+      const PcmCancelled(),
+      const OnlineException(OnlineErrorKind.certificate),
+      const OnlineException(OnlineErrorKind.sessionChanged),
+      const OnlineException(OnlineErrorKind.rateLimited),
+    ]) {
+      engine.openError = error;
+      expect(await playback.playQueue([playbackTrack(1)]), isFalse);
+      expect(custom.calls, isEmpty);
+    }
+  });
+
+  test(
+    'a superseded open cannot retry or overwrite a newer play request',
+    () async {
+      await settings.save(
+        const OnlinePlaybackPreferences(fallbackOrder: ['custom']),
+      );
+      final entered = Completer<void>(), release = Completer<void>();
+      engine.beforeOpen = (track) async {
+        if (track.title != 'Song 1') return;
+        entered.complete();
+        await release.future;
+        throw StateError('late decoder error');
+      };
+      final old = playback.playQueue([playbackTrack(1)]);
+      await entered.future;
+      final next = playback.playQueue([playbackTrack(2)]);
+      release.complete();
+      expect(await old, isFalse);
+      expect(await next, isTrue);
+      expect(playback.currentTrack?.mid, 'songMid2');
+      expect(custom.calls, isEmpty);
+      expect(playback.error, isNull);
+    },
+  );
+
+  test('retry after a native interruption skips the failed URL and restores safe progress', () async {
+    useDistinctBackup();
+    await settings.save(
+      const OnlinePlaybackPreferences(fallbackOrder: ['custom']),
+    );
+    expect(await playback.playQueue([playbackTrack(1)]), isTrue);
+    engine.positions.add(const Duration(seconds: 36));
+    await Future<void>.delayed(Duration.zero);
+    engine.reportError('native error');
+    await Future<void>.delayed(Duration.zero);
+    expect(await playback.retry(), isTrue);
+    expect(engine.opened.single.uri, contains('backup.invalid'));
+    expect(engine.opened.single.start, const Duration(seconds: 36));
+    expect(playback.position, const Duration(seconds: 36));
+    expect(playback.error, isNull);
+  });
+
   test(
     'external replacement clears the failed request and its retry',
     () async {
@@ -504,6 +665,18 @@ void main() {
     candidates: [playbackFile(2)],
   );
 
+  test('failure opening an explicitly chosen local file cannot start an online retry', () async {
+    await settings.save(
+      const OnlinePlaybackPreferences(fallbackOrder: ['custom']),
+    );
+    match = (_) async => ambiguous();
+    choice.complete(const LocalPlaybackChoice.file(2));
+    engine.openError = StateError('local failure');
+    expect(await playback.playQueue([playbackTrack(1)]), isFalse);
+    expect(qq.calls, isEmpty);
+    expect(custom.calls, isEmpty);
+  });
+
   test(
     'screen off during local lookup lets EOF and media keys continue online',
     () async {
@@ -719,6 +892,13 @@ void main() {
 }
 
 class _EventEngine extends FakeAudioEngine {
+  Future<void> Function(AudioTrack)? beforeOpen;
+  @override
+  Future<void> openQueue(List<AudioTrack> tracks) async {
+    if (beforeOpen case final hook?) await hook(tracks.single);
+    await super.openQueue(tracks);
+  }
+
   final positions = StreamController<Duration>.broadcast();
   final seekStarted = Completer<void>();
   Completer<void>? seekGate;

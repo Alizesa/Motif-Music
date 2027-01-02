@@ -36,6 +36,7 @@ enum DiagnosticEvent {
   albumTracksFailure,
   lxMediaReady,
   engineOpening,
+  engineOpenFailed,
   playbackReady,
   playbackFailed,
   playbackCancelled,
