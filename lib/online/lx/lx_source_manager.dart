@@ -1005,8 +1005,8 @@ final class _ManagedLxSource implements LxPreloadSource {
         ),
         FixtureMediaFailure.transport || FixtureMediaFailure.truncated =>
           const OnlineException(OnlineErrorKind.transport),
-        FixtureMediaFailure.denied => const OnlineException(
-          OnlineErrorKind.rejected,
+        FixtureMediaFailure.denied => LxPlaybackCandidateFailure(
+          const OnlineException(OnlineErrorKind.rejected),
         ),
       };
     } on LxRequestException catch (error) {
@@ -1014,7 +1014,16 @@ final class _ManagedLxSource implements LxPreloadSource {
       if (inspection?.stage != LxMediaProbeStage.openResponse) {
         record(failure: error);
       }
-      rethrow;
+      selection.check();
+      throw lxPlaybackCandidateFailure(error);
+    } on OnlineException catch (error) {
+      record(failure: error);
+      selection.check();
+      // This is a custom media reply, not the official account's refusal.
+      // A 429 remains terminal; the caller can only replace other failed media.
+      throw error.kind == OnlineErrorKind.rejected
+          ? LxPlaybackCandidateFailure(error)
+          : lxPlaybackCandidateFailure(error);
     } on IOException catch (error) {
       record(failure: error);
       throw const OnlineException(OnlineErrorKind.transport);

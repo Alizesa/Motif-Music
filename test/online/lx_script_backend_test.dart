@@ -301,10 +301,10 @@ void main() {
     };
     a = (send, work) async {
       final exchange = LxScriptExchange(work, send);
-      final node = await Process.start(Platform.isWindows ? 'node.exe' : 'node', [
-        'test/online/lx_request_bridge_checks.mjs',
-        '--desktop-binary',
-      ]);
+      final node = await Process.start(
+        Platform.isWindows ? 'node.exe' : 'node',
+        ['test/online/lx_request_bridge_checks.mjs', '--desktop-binary'],
+      );
       final errors = node.stderr.transform(utf8.decoder).join();
       try {
         final request = await node.stdout
@@ -736,17 +736,15 @@ void main() {
           expect(api.map((u) => u.scheme), ['https', 'http']);
           expect(apiHeaders.last.containsKey('x-api-key'), false);
         } else {
-          await expectLater(
-            play(),
-            throwsA(
-              isA<LxRequestException>().having(
-                (e) => e.reason,
-                'reason',
-                LxRequestFailure.apiAddress,
-              ),
-            ),
+          expect(await play(), ids['B']);
+          expect(scripts, ['A', 'B']);
+          expect(api.map((u) => u.toString()), [first]);
+          expect(media.single.path, '/B.mp3');
+          expect(qq.calls, isEmpty);
+          expect(
+            events().singleWhere((e) => e['event'] == 'lxApiFailure')['reason'],
+            'apiAddress',
           );
-          expect(api, hasLength(1));
         }
       },
     );
@@ -855,26 +853,29 @@ void main() {
     },
   );
   for (final peerFirst in [true, false]) {
-    test('an independent answer survives failure with peerFirst=$peerFirst', () async {
-      final both = Completer<void>(), release = Completer<void>();
-      var n = 0;
-      wire = (u, _, _, _, _) async {
-        if (++n == 2) both.complete();
-        await both.future;
-        if ((u.host == next) != peerFirst) await release.future;
-        if (u.host == old) throw issuer;
-        return response();
-      };
-      a = (s, w) async {
-        final bad = ask(s, w, first), good = ask(s, w, second);
-        await (peerFirst ? good : bad);
-        release.complete();
-        expect(await bad, {'error': 'denied'});
-        expect((await good)['response'], isNotNull);
-        return {'url': 'https://$cdn/A.mp3'};
-      };
-      expect(await play(), ids['A']);
-    });
+    test(
+      'an independent answer survives failure with peerFirst=$peerFirst',
+      () async {
+        final both = Completer<void>(), release = Completer<void>();
+        var n = 0;
+        wire = (u, _, _, _, _) async {
+          if (++n == 2) both.complete();
+          await both.future;
+          if ((u.host == next) != peerFirst) await release.future;
+          if (u.host == old) throw issuer;
+          return response();
+        };
+        a = (s, w) async {
+          final bad = ask(s, w, first), good = ask(s, w, second);
+          await (peerFirst ? good : bad);
+          release.complete();
+          expect(await bad, {'error': 'denied'});
+          expect((await good)['response'], isNotNull);
+          return {'url': 'https://$cdn/A.mp3'};
+        };
+        expect(await play(), ids['A']);
+      },
+    );
   }
   for (final status in [401, 403, 407, 429]) {
     test('HTTP $status still enforces authorization and cooldown', () async {

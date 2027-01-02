@@ -57,6 +57,7 @@ void main() {
   late int detailCalls, scriptRequests, admittedRequests;
   Future<Directory> Function()? directory;
   late Map<String, int> requestsForSource;
+  late Set<String> privateApiScripts;
   bool truncate = false;
   Future<void> Function(PcmCancellation)? beforeMedia;
 
@@ -80,6 +81,7 @@ void main() {
     detailCalls = 0;
     scriptRequests = admittedRequests = 0;
     requestsForSource = {};
+    privateApiScripts = {};
     saved = BytesBuilder();
     totals = [];
     truncate = false;
@@ -102,8 +104,11 @@ void main() {
         detailCalls++;
         return catalogTrack(duration: detailDuration);
       },
-      fetch: (_, _) async {
+      fetch: (request, _) async {
         admittedRequests++;
+        if (request.uri.path == '/private-script') {
+          throw const LxRequestException(LxRequestFailure.privateAddress);
+        }
         return {'statusCode': 200};
       },
       run: (_, {required info, event, required onRequest, required cancellation}) async {
@@ -126,6 +131,14 @@ void main() {
         final tier = (event['info'] as Map)['type'];
         attempts.add('$p/$name/$tier');
         if (brokenScripts.contains(name)) return {'error': 'script'};
+        if (privateApiScripts.contains(name)) {
+          await onRequest({
+            'url': 'https://api.fixture.invalid/private-script',
+            'options': <String, Object?>{},
+          }, cancellation);
+          // A late apparent success cannot override the transport refusal.
+          return {'url': 'https://media.fixture.invalid/$name'};
+        }
         for (var i = 0; i < (requestsForSource[name] ?? scriptRequests); i++) {
           await onRequest({
             'url': 'https://api.fixture.invalid/candidate-$i',
@@ -217,17 +230,15 @@ void main() {
     scriptOrder: order,
     cancellation: owner,
   ) as ControlledOnlineStream;
-  Future<OnlineStream> playOne({
-    String? fallback,
-    QqTrack? track,
-  }) => registry.resolve(
-    track ?? catalogTrack(duration: duration),
-    OnlineQuality.standard,
-    preferredSourceId: ids['A']!,
-    fallbackSourceId: fallback,
-    fallbackOrder: fallback == null ? const [] : null,
-    cancellation: owner,
-  );
+  Future<OnlineStream> playOne({String? fallback, QqTrack? track}) =>
+      registry.resolve(
+        track ?? catalogTrack(duration: duration),
+        OnlineQuality.standard,
+        preferredSourceId: ids['A']!,
+        fallbackSourceId: fallback,
+        fallbackOrder: fallback == null ? const [] : null,
+        cancellation: owner,
+      );
   Future<String> download({
     OnlineQuality quality = OnlineQuality.standard,
     Future<void> Function(Uint8List)? write,
@@ -255,6 +266,22 @@ void main() {
     cancellation: owner,
     mayUseOnline: () async => true,
   );
+
+  test('a private-address refusal retires its script and permits the independent selected script', () async {
+    privateApiScripts.add('A');
+    final stream = await play();
+    try {
+      expect(stream.sourceId, ids['B']);
+      expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+      expect(admittedRequests, 1);
+      expect(opens, ['B']);
+      expect(catalog.queries, isEmpty);
+      expect(qq.calls, isEmpty);
+    } finally {
+      stream.input.close();
+      stream.owner.cancel();
+    }
+  });
 
   test('pending persistence and a warm URL hit leave the script file off the playback path', () async {
     final waiting = Completer<Directory>();
@@ -381,36 +408,33 @@ void main() {
     expect(opens, ['A', 'A', 'A']);
   });
 
-  test(
-    'a new foreground attempt after restart can obtain a fresh URL '
-    'when the old CDN keeps returning 503',
-    () async {
-      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
-      (await playOne() as ControlledOnlineStream).input.close();
-      status['A'] = 503;
-      await expectLater(
-        playOne(),
-        throwsA(
-          isA<OnlineException>().having(
-            (error) => error.kind,
-            'kind',
-            OnlineErrorKind.transport,
-          ),
+  test('a new foreground attempt after restart can obtain a fresh URL '
+      'when the old CDN keeps returning 503', () async {
+    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+    (await playOne() as ControlledOnlineStream).input.close();
+    status['A'] = 503;
+    await expectLater(
+      playOne(),
+      throwsA(
+        isA<OnlineException>().having(
+          (error) => error.kind,
+          'kind',
+          OnlineErrorKind.transport,
         ),
-      );
-      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
-      expect(opens, ['A', 'A']);
+      ),
+    );
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'A']);
 
-      await restart();
-      addresses['tx/A'] = 'B';
-      (await playOne() as ControlledOnlineStream).input.close();
-      await restart();
-      (await playOne() as ControlledOnlineStream).input.close();
-      expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/A/128k']);
-      expect(opens, ['A', 'A', 'B', 'B']);
-      expect(bodies.every((t) => t.readers.single.closed), isTrue);
-    },
-  );
+    await restart();
+    addresses['tx/A'] = 'B';
+    (await playOne() as ControlledOnlineStream).input.close();
+    await restart();
+    (await playOne() as ControlledOnlineStream).input.close();
+    expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/A/128k']);
+    expect(opens, ['A', 'A', 'B', 'B']);
+    expect(bodies.every((t) => t.readers.single.closed), isTrue);
+  });
 
   test('a cached relay refreshes only in the foreground after 503', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
@@ -430,39 +454,45 @@ void main() {
     expect(opens, ['A', 'B', 'A', 'B', 'A', 'B', 'C']);
   });
 
-  test('playback rechecks cached media and downloads resolve independently', () async {
-    (await play()).input.close();
-    (await play()).input.close();
-    expect(attempts, ['tx/A/128k']);
-    expect(opens, ['A', 'A']);
-    await download();
-    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
-    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
-    (await play()).input.close();
-    expect(attempts, hasLength(3));
-  });
+  test(
+    'playback rechecks cached media and downloads resolve independently',
+    () async {
+      (await play()).input.close();
+      (await play()).input.close();
+      expect(attempts, ['tx/A/128k']);
+      expect(opens, ['A', 'A']);
+      await download();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      (await play()).input.close();
+      expect(attempts, hasLength(3));
+    },
+  );
 
   for (final ordered in [false, true]) {
-    test('single source refreshes cached 410 once (ordered: $ordered)', () async {
-      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
-      order = [ids['A']!];
-      Future<void> open() async {
-        final stream = ordered
-            ? await play()
-            : await playOne() as ControlledOnlineStream;
-        stream.input.close();
-        stream.owner.cancel();
-      }
+    test(
+      'single source refreshes cached 410 once (ordered: $ordered)',
+      () async {
+        expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+        order = [ids['A']!];
+        Future<void> open() async {
+          final stream = ordered
+              ? await play()
+              : await playOne() as ControlledOnlineStream;
+          stream.input.close();
+          stream.owner.cancel();
+        }
 
-      await open();
-      status['A'] = 410;
-      addresses['tx/A'] = 'B';
-      await open();
-      await open();
-      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
-      expect(opens, ['A', 'A', 'B', 'B']);
-      expect(bodies.every((t) => t.readers.single.closed), isTrue);
-    });
+        await open();
+        status['A'] = 410;
+        addresses['tx/A'] = 'B';
+        await open();
+        await open();
+        expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+        expect(opens, ['A', 'A', 'B', 'B']);
+        expect(bodies.every((t) => t.readers.single.closed), isTrue);
+      },
+    );
   }
 
   test('a late failed probe leaves the concurrent winner playable', () async {
@@ -474,7 +504,10 @@ void main() {
       await release.future;
     };
     status['A'] = 410;
-    final failed = expectLater(playOne(), throwsA(isA<LxExpiredMediaAddress>()));
+    final failed = expectLater(
+      playOne(),
+      throwsA(isA<LxExpiredMediaAddress>()),
+    );
     await started.future;
     addresses['tx/A'] = 'B';
     try {
@@ -541,7 +574,10 @@ void main() {
       test(
         'preload of cached $code leaves a single source eligible (relay: $relay)',
         () async {
-          expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+          expect(
+            await manager.selectPlatform(ids['A']!, LxPlatform.tx),
+            isTrue,
+          );
           if (relay) redirects['A'] = 'B';
           (await playOne() as ControlledOnlineStream).input.close();
           status[relay ? 'B' : 'A'] = code;
@@ -640,30 +676,36 @@ void main() {
     expect(opens, ['A', 'B', 'A', 'B', 'C']);
   });
 
-  test('an expired cached address cools its source and identical URLs', () async {
-    (await play()).input.close();
-    status['A'] = 410;
-    addresses['tx/B'] = 'A';
-    order.add(ids['C']!);
-    final next = await play();
-    next.input.close();
-    expect(next.sourceId, ids['C']);
-    (await play()).input.close();
-    expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
-    expect(opens, ['A', 'A', 'C', 'C']);
-  });
+  test(
+    'an expired cached address cools its source and identical URLs',
+    () async {
+      (await play()).input.close();
+      status['A'] = 410;
+      addresses['tx/B'] = 'A';
+      order.add(ids['C']!);
+      final next = await play();
+      next.input.close();
+      expect(next.sourceId, ids['C']);
+      (await play()).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k', 'tx/B/128k', 'tx/C/128k']);
+      expect(opens, ['A', 'A', 'C', 'C']);
+    },
+  );
 
-  test('a duration mismatch preserves a cached URL for corrected metadata', () async {
-    expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
-    (await playOne() as ControlledOnlineStream).input.close();
-    duration = 60000;
-    await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
-    await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
-    duration = 12000;
-    (await playOne() as ControlledOnlineStream).input.close();
-    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
-    expect(opens, ['A', 'A', 'A']);
-  });
+  test(
+    'a duration mismatch preserves a cached URL for corrected metadata',
+    () async {
+      expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
+      (await playOne() as ControlledOnlineStream).input.close();
+      duration = 60000;
+      await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+      await expectLater(playOne(), throwsA(isA<LxAudioCheckFailure>()));
+      duration = 12000;
+      (await playOne() as ControlledOnlineStream).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+      expect(opens, ['A', 'A', 'A']);
+    },
+  );
 
   for (final warm in [false, true]) {
     for (final relay in [false, true]) {
@@ -753,15 +795,18 @@ void main() {
     expect(opens, ['A', 'B', 'B']);
   });
 
-  test('a high tier mismatch leaves the standard cached URL playable', () async {
-    media['B'] = _highMp3();
-    (await play()).input.close();
-    (await play(OnlineQuality.high)).input.close();
-    (await play()).input.close();
-    (await play(OnlineQuality.high)).input.close();
-    expect(attempts, ['tx/A/128k', 'tx/A/320k', 'tx/B/320k']);
-    expect(opens, ['A', 'A', 'B', 'A', 'B']);
-  });
+  test(
+    'a high tier mismatch leaves the standard cached URL playable',
+    () async {
+      media['B'] = _highMp3();
+      (await play()).input.close();
+      (await play(OnlineQuality.high)).input.close();
+      (await play()).input.close();
+      (await play(OnlineQuality.high)).input.close();
+      expect(attempts, ['tx/A/128k', 'tx/A/320k']);
+      expect(opens, ['A', 'A', 'A', 'A', 'A']);
+    },
+  );
 
   test('a script miss cools only that source and platform', () async {
     unavailable.add('tx/A');
@@ -1185,7 +1230,26 @@ void main() {
     },
   );
 
-  for (final code in [401, 403, 429]) {
+  for (final code in [401, 403]) {
+    test(
+      'refused media HTTP $code closes before preloading the selected backup',
+      () async {
+        status['A'] = code;
+        final stream = (await preload())!;
+        try {
+          expect(stream.sourceId, ids['B']);
+          expect(attempts, ['tx/A/128k', 'tx/B/128k']);
+          expect(opens, ['A', 'B']);
+          expect(bodies.first.readers.single.closed, isTrue);
+          expect(qq.calls, isEmpty);
+        } finally {
+          stream.input.close();
+          stream.owner.cancel();
+        }
+      },
+    );
+  }
+  for (final code in [429]) {
     test(
       'terminal media HTTP $code stops preloading instead of contacting the backup',
       () async {
@@ -1220,39 +1284,36 @@ void main() {
     },
   );
 
-  test(
-    'one selected script preloads with the same album evidence as the foreground',
-    () async {
-      final track = QqTrack(
-        mid: 'originalQQ',
-        songId: 456,
-        songType: 7,
-        title: '曲目',
-        artists: const ['甲', '乙'],
-        album: '',
-        durationMs: 12000,
-      );
-      unavailable.add('tx/A');
-      catalog.rows[LxPlatform.kw] = [
-        kwRow({'DURATION': '12', 'ALBUM': '另一张专辑'}),
-      ];
-      final noMatch = throwsA(
-        isA<OnlineException>().having(
-          (error) => error.kind,
-          'kind',
-          OnlineErrorKind.unavailable,
-        ),
-      );
-      await expectLater(playOne(track: track), noMatch);
-      expect(detailCalls, 1);
-      await restart();
-      await expectLater(preload(track: track, backups: const []), noMatch);
-      expect(detailCalls, 2);
-      expect(catalog.queries, [LxPlatform.kw, LxPlatform.kw]);
-      expect(attempts, ['tx/A/128k', 'tx/A/128k']);
-      expect(opens, isEmpty);
-    },
-  );
+  test('one selected script preloads with the same album evidence as the foreground', () async {
+    final track = QqTrack(
+      mid: 'originalQQ',
+      songId: 456,
+      songType: 7,
+      title: '曲目',
+      artists: const ['甲', '乙'],
+      album: '',
+      durationMs: 12000,
+    );
+    unavailable.add('tx/A');
+    catalog.rows[LxPlatform.kw] = [
+      kwRow({'DURATION': '12', 'ALBUM': '另一张专辑'}),
+    ];
+    final noMatch = throwsA(
+      isA<OnlineException>().having(
+        (error) => error.kind,
+        'kind',
+        OnlineErrorKind.unavailable,
+      ),
+    );
+    await expectLater(playOne(track: track), noMatch);
+    expect(detailCalls, 1);
+    await restart();
+    await expectLater(preload(track: track, backups: const []), noMatch);
+    expect(detailCalls, 2);
+    expect(catalog.queries, [LxPlatform.kw, LxPlatform.kw]);
+    expect(attempts, ['tx/A/128k', 'tx/A/128k']);
+    expect(opens, isEmpty);
+  });
 
   for (final legacy in [true, false]) {
     test(
@@ -1500,22 +1561,55 @@ void main() {
     final stream = await play(OnlineQuality.lossless);
     stream.input.close();
     expect(stream.sourceId, ids['B']);
-    expect(attempts, ['tx/A/flac', 'tx/B/flac']);
+    expect(attempts, ['tx/A/flac', 'tx/A/320k', 'tx/A/128k', 'tx/B/flac']);
     expect(opens, ['A', 'B']);
     expect(bodies.every((body) => body.readers.single.closed), isTrue);
   });
 
-  for (final code in [401, 403, 429]) {
-    test('single-source media status $code stops all fallback', () async {
+  for (final code in [401, 403]) {
+    test(
+      'single-source media status $code permits an explicitly selected backup',
+      () async {
+        status['A'] = code;
+        expect((await playOne(fallback: 'qq')).sourceId, 'qq');
+        expect(attempts, ['tx/A/128k', 'kw/A/128k']);
+        expect(opens, ['A']);
+        expect(bodies.single.readers.single.closed, isTrue);
+        expect(qq.calls, hasLength(1));
+      },
+    );
+    test('download media status $code still stops before writing', () async {
       status['A'] = code;
       await expectLater(
-        playOne(fallback: 'qq'),
-        throwsA(isA<OnlineException>()),
+        download(source: ids['A']!),
+        throwsA(
+          isA<OnlineException>().having(
+            (e) => e.kind,
+            'kind',
+            OnlineErrorKind.operationRejected,
+          ),
+        ),
       );
-      expect(attempts, ['tx/A/128k']);
+      expect(saved.length, 0);
+      expect(totals, isEmpty);
       expect(opens, ['A']);
       expect(qq.calls, isEmpty);
     });
+  }
+  for (final code in [429]) {
+    test(
+      'single-source media status $code retains its protective stop',
+      () async {
+        status['A'] = code;
+        await expectLater(
+          playOne(fallback: 'qq'),
+          throwsA(isA<OnlineException>()),
+        );
+        expect(attempts, ['tx/A/128k']);
+        expect(opens, ['A']);
+        expect(qq.calls, isEmpty);
+      },
+    );
   }
 
   test('untrusted media is refused; only an explicitly selected legacy backup is eligible', () async {
@@ -1581,20 +1675,17 @@ void main() {
       expect(qq.calls, isEmpty);
     },
   );
-  test(
-    'a downgraded request still rejects media below its selected tier',
-    () async {
-      media['B'] = flacFixture();
-      final stream = await play(OnlineQuality.hiRes);
-      expect(stream.sourceId, ids['B']);
-      expect(stream.requestedQuality, OnlineQuality.hiRes);
-      expect(stream.effectiveQuality, OnlineQuality.lossless);
-      expect(attempts, ['tx/A/flac', 'tx/B/flac']);
-      expect(opens, ['A', 'B']);
-      stream.input.close();
-      stream.owner.cancel();
-    },
-  );
+  test('playback validates each lower tier before accepting it', () async {
+    media['B'] = flacFixture();
+    final stream = await play(OnlineQuality.hiRes);
+    expect(stream.sourceId, ids['A']);
+    expect(stream.requestedQuality, OnlineQuality.hiRes);
+    expect(stream.effectiveQuality, OnlineQuality.standard);
+    expect(attempts, ['tx/A/flac', 'tx/A/320k', 'tx/A/128k']);
+    expect(opens, ['A', 'A', 'A']);
+    stream.input.close();
+    stream.owner.cancel();
+  });
   test('playback selects a tier per platform without widening a pin', () async {
     expect(await manager.selectPlatform(ids['A']!, LxPlatform.tx), isTrue);
     unavailable.addAll(['tx/A', 'tx/B']);
@@ -1607,7 +1698,15 @@ void main() {
     final stream = await play(OnlineQuality.hiRes);
     expect(stream.requestedQuality, OnlineQuality.hiRes);
     expect(stream.effectiveQuality, OnlineQuality.standard);
-    expect(attempts, ['tx/A/flac', 'tx/B/flac', 'kw/B/128k']);
+    expect(attempts, [
+      'tx/A/flac',
+      'tx/A/320k',
+      'tx/A/128k',
+      'tx/B/flac',
+      'tx/B/320k',
+      'tx/B/128k',
+      'kw/B/128k',
+    ]);
     expect(catalog.queries, [LxPlatform.kw]);
     expect(qq.calls, isEmpty);
     stream.input.close();
@@ -1712,27 +1811,33 @@ void main() {
     },
   );
   for (final frames in [518, 1600]) {
-    test('wrong ADTS tier falls back before publishing $frames frames', () async {
-      duration = (frames * 1024 * 1000 / 44100).round();
-      media['A'] = aacFixture(frames: frames, payloadBytes: 365);
-      media['B'] = aacFixture(frames: frames, payloadBytes: 920);
-      expect(await download(quality: OnlineQuality.high), 'aac');
-      expect(attempts, ['tx/A/320k', 'tx/B/320k']);
+    test(
+      'wrong ADTS tier falls back before publishing $frames frames',
+      () async {
+        duration = (frames * 1024 * 1000 / 44100).round();
+        media['A'] = aacFixture(frames: frames, payloadBytes: 365);
+        media['B'] = aacFixture(frames: frames, payloadBytes: 920);
+        expect(await download(quality: OnlineQuality.high), 'aac');
+        expect(attempts, ['tx/A/320k', 'tx/B/320k']);
+        expect(opens, ['A', 'B']);
+        expect(totals, [media['B']!.length]);
+        expect(saved.takeBytes(), media['B']);
+      },
+    );
+  }
+
+  test(
+    'an ADTS candidate leaves the lossless download open for FLAC',
+    () async {
+      media['A'] = aacFixture();
+      media['B'] = flacFixture();
+      expect(await download(quality: OnlineQuality.lossless), 'flac');
+      expect(attempts, ['tx/A/flac', 'tx/B/flac']);
       expect(opens, ['A', 'B']);
       expect(totals, [media['B']!.length]);
       expect(saved.takeBytes(), media['B']);
-    });
-  }
-
-  test('an ADTS candidate leaves the lossless download open for FLAC', () async {
-    media['A'] = aacFixture();
-    media['B'] = flacFixture();
-    expect(await download(quality: OnlineQuality.lossless), 'flac');
-    expect(attempts, ['tx/A/flac', 'tx/B/flac']);
-    expect(opens, ['A', 'B']);
-    expect(totals, [media['B']!.length]);
-    expect(saved.takeBytes(), media['B']);
-  });
+    },
+  );
 
   for (final preview in [true, false]) {
     test(

@@ -13,6 +13,7 @@ import 'package:motif/online/lx/lx_address_resolver.dart' show LxFetch;
 import 'package:motif/online/lx/lx_music_platform.dart';
 import 'package:motif/online/lx/lx_native_worker.dart';
 import 'package:motif/online/lx/lx_platform_catalog.dart';
+import 'package:motif/online/lx/lx_preload_budget.dart';
 import 'package:motif/online/lx/lx_request_error.dart';
 import 'package:motif/online/lx/lx_source_manager.dart';
 import 'package:motif/online/lx/lx_source_store.dart';
@@ -119,7 +120,7 @@ void main() {
     diagnostics = DiagnosticRecorder()..setEnabled(true);
     wire = CatalogFixture();
     declared = {
-      for (final p in ['tx', 'kw', 'kg']) p: ['128k', 'flac'],
+      for (final p in ['tx', 'kw', 'kg']) p: ['flac'],
     };
     attempts = [];
     music = [];
@@ -168,6 +169,45 @@ void main() {
   ) => send({'url': 'https://api.example.test/song', 'options': {}}, work);
 
   test(
+    'only explicit playback context can classify a refused candidate as local',
+    () {
+      for (final error in [
+        const LxRequestException(LxRequestFailure.mediaAddress),
+        const LxRequestException(LxRequestFailure.privateAddress),
+        const LxRequestException(LxRequestFailure.headers),
+        const LxRequestException(LxRequestFailure.scriptCancelled),
+        const OnlineException(OnlineErrorKind.operationRejected),
+      ]) {
+        final scoped = lxPlaybackCandidateFailure(error);
+        expect(scoped, isA<LxPlaybackCandidateFailure>());
+        expect((scoped as LxPlaybackCandidateFailure).cause, same(error));
+        expect(scoped.toString(), error.toString());
+        expect(
+          scoped.kind,
+          error is LxRequestException &&
+                  error.reason == LxRequestFailure.privateAddress
+              ? OnlineErrorKind.scriptFailed
+              : error.kind,
+        );
+        expect(canTryNextSource(scoped), isTrue);
+        expect(canTryNextSource(error), isFalse);
+      }
+      for (final error in [
+        const OnlineException(OnlineErrorKind.rateLimited),
+        const OnlineException(OnlineErrorKind.rejected),
+        const OnlineException(OnlineErrorKind.authenticationRequired),
+        const OnlineException(OnlineErrorKind.sessionChanged),
+        const OnlineException(OnlineErrorKind.trustStoreUnavailable),
+        const LxRequestException(LxRequestFailure.certificate),
+        const LxPreloadLimit(),
+      ]) {
+        expect(lxPlaybackCandidateFailure(error), same(error));
+        expect(canTryNextSource(error), isFalse);
+      }
+    },
+  );
+
+  test(
     'a platform switch cannot downgrade a refused HTTPS peer to cleartext',
     () async {
       await install();
@@ -212,27 +252,32 @@ void main() {
       }
     },
   );
-  test('a refreshed KG song ID or selected file hash invalidates the URL', () async {
-    await install();
-    expect(await manager.selectPlatform(id, LxPlatform.kg), isTrue);
-    for (final (song, hash) in [
-      (912, losslessHash),
-      (913, losslessHash),
-      (913, baseHash),
-      (913, baseHash),
-    ]) {
-      manager.dispose();
-      registry.close();
-      wire.rows[LxPlatform.kg] = [kgRow({'Audioid': song, 'SQFileHash': hash})];
-      construct();
-      await manager.initialize();
-      final stream = await play() as ControlledOnlineStream;
-      stream.input.close();
-      stream.owner.cancel();
-    }
-    expect(music.map((row) => row['songmid']), [912, 913, 913]);
-    expect(opens, 4);
-  });
+  test(
+    'a refreshed KG song ID or selected file hash invalidates the URL',
+    () async {
+      await install();
+      expect(await manager.selectPlatform(id, LxPlatform.kg), isTrue);
+      for (final (song, hash) in [
+        (912, losslessHash),
+        (913, losslessHash),
+        (913, baseHash),
+        (913, baseHash),
+      ]) {
+        manager.dispose();
+        registry.close();
+        wire.rows[LxPlatform.kg] = [
+          kgRow({'Audioid': song, 'SQFileHash': hash}),
+        ];
+        construct();
+        await manager.initialize();
+        final stream = await play() as ControlledOnlineStream;
+        stream.input.close();
+        stream.owner.cancel();
+      }
+      expect(music.map((row) => row['songmid']), [912, 913, 913]);
+      expect(opens, 4);
+    },
+  );
 
   test('a KG pin bypasses tx and kw and survives restart; auto restores original order', () async {
     await install();
@@ -415,13 +460,19 @@ void main() {
           await peer;
           return {'url': _url};
         };
-        await expectLater(
-          play(fallback: 'qq'),
-          throwsA(isA<OnlineException>().having((e) => e.kind, 'kind', kind)),
-        );
+        if (status == 0) {
+          // The unsafe script is retired only after all its peers were
+          // cancelled. An independent, explicitly selected source may play.
+          expect((await play(fallback: 'qq')).sourceId, 'qq');
+        } else {
+          await expectLater(
+            play(fallback: 'qq'),
+            throwsA(isA<OnlineException>().having((e) => e.kind, 'kind', kind)),
+          );
+        }
         expect(fetches, 2);
         expect(attempts, ['tx']);
-        expect(qq.calls, isEmpty);
+        expect(qq.calls, hasLength(status == 0 ? 1 : 0));
         expect(wire.requests, isEmpty);
         expect(opens, 0);
         final events =
@@ -634,40 +685,118 @@ void main() {
       },
     );
     test(
-      'catalog $status stops without trying the next platform or script',
+      'catalog $status leaves independent playback platforms and backups eligible',
       () async {
         await install();
         wire.status = status;
-        await expectLater(
-          play(fallback: 'qq'),
-          throwsA(isA<OnlineException>().having((e) => e.kind, 'kind', kind)),
-        );
-        expect(wire.queries, [LxPlatform.kw]);
+        expect((await play(fallback: 'qq')).sourceId, 'qq');
+        expect(wire.queries, [LxPlatform.kw, LxPlatform.kg]);
         expect(attempts, ['tx']);
-        expect(qq.calls, isEmpty);
+        expect(qq.calls, hasLength(1));
+        expect(fetches, 0);
+        expect(opens, 0);
+      },
+    );
+    test('download retains the terminal catalog $status boundary', () async {
+      await install();
+      wire.status = status;
+      await expectLater(
+        download(),
+        throwsA(isA<OnlineException>().having((e) => e.kind, 'kind', kind)),
+      );
+      expect(wire.queries, [LxPlatform.kw]);
+      expect(attempts, ['tx']);
+      expect(qq.calls, isEmpty);
+      expect(downloads, 0);
+    });
+  }
+  for (final status in [403, 429]) {
+    test(
+      'a refused KW catalog $status can recover on KG in the same script',
+      () async {
+        await install();
+        wire.beforeResponse = (_) async {
+          wire.status = wire.queries.last == LxPlatform.kw ? status : 200;
+        };
+        final stream = await play() as ControlledOnlineStream;
+        try {
+          expect(stream.sourceId, id);
+          expect(attempts, ['tx', 'kg']);
+          expect(wire.queries, [LxPlatform.kw, LxPlatform.kg]);
+          expect(opens, 1);
+          expect(qq.calls, isEmpty);
+        } finally {
+          stream.input.close();
+          stream.owner.cancel();
+        }
       },
     );
   }
-  test(
-    'an invalid media destination is never grounds for a platform switch',
-    () async {
-      await install();
-      reply = (_, _, _) async => {'url': 'http://127.0.0.1/no'};
-      await expectLater(
-        play(fallback: 'qq'),
-        throwsA(
-          isA<LxRequestException>().having(
-            (e) => e.reason,
-            'reason',
-            LxRequestFailure.mediaAddress,
-          ),
+  test('invalid media destinations are never opened and independent selected backups can play', () async {
+    await install();
+    reply = (_, _, _) async => {'url': 'http://127.0.0.1/no'};
+    expect((await play(fallback: 'qq')).sourceId, 'qq');
+    expect(attempts, ['tx', 'kw', 'kg']);
+    expect(qq.calls, hasLength(1));
+    expect(wire.queries, [LxPlatform.kw, LxPlatform.kg]);
+    expect(opens, 0);
+    expect(fetches, 0);
+  });
+  test('download still stops on an invalid media destination', () async {
+    await install();
+    reply = (_, _, _) async => {'url': 'http://127.0.0.1/no'};
+    await expectLater(
+      download(),
+      throwsA(
+        isA<LxRequestException>().having(
+          (e) => e.reason,
+          'reason',
+          LxRequestFailure.mediaAddress,
         ),
-      );
-      expect(attempts, ['tx']);
-      expect(qq.calls, isEmpty);
-      expect(wire.queries, isEmpty);
-    },
-  );
+      ),
+    );
+    expect(attempts, ['tx']);
+    expect(qq.calls, isEmpty);
+    expect(wire.queries, isEmpty);
+    expect(downloads, 0);
+  });
+  for (final failure in ['cancelled', 'unknown', 'unsafe', 'headers']) {
+    test(
+      'a script $failure candidate can advance while its owner stays active',
+      () async {
+        await install();
+        reply = (platform, send, work) async {
+          if (platform != 'tx') return {'url': _url};
+          if (failure == 'unsafe') return {'url': 'http://127.0.0.1/no'};
+          if (failure == 'headers') {
+            expect(
+              await send({
+                'url': 'https://api.example.test/song',
+                'options': {
+                  'headers': {'host': 'other.example.test'},
+                },
+              }, work),
+              {'error': 'denied'},
+            );
+            return {'error': 'unavailable'};
+          }
+          return {'error': failure};
+        };
+        final stream = await play() as ControlledOnlineStream;
+        try {
+          expect(stream.sourceId, id);
+          expect(attempts, ['tx', 'kw']);
+          expect(wire.queries, [LxPlatform.kw]);
+          expect(opens, 1);
+          expect(fetches, 0);
+          expect(qq.calls, isEmpty);
+        } finally {
+          stream.input.close();
+          stream.owner.cancel();
+        }
+      },
+    );
+  }
   test(
     'fifth and later candidates can resolve on the same or a matched platform',
     () async {

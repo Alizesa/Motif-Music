@@ -509,15 +509,15 @@ void main() {
   );
 
   test(
-    'unsafe media URLs and API rate limits terminate without QQ fallback',
+    'an unsafe media URL never opens or enrolls an unselected source',
     () async {
       final id = await enable();
       mediaUrl = 'https://127.0.0.1/track.wav';
-      Future<OnlineStream> resolve() => registry.resolve(
+      Future<OnlineStream> resolve({String? backup}) => registry.resolve(
         track,
         OnlineQuality.standard,
         preferredSourceId: id,
-        fallbackSourceId: 'qq',
+        fallbackSourceId: backup,
       );
       await expectLater(
         resolve(),
@@ -531,21 +531,35 @@ void main() {
       );
       expect(opened, isEmpty);
       expect(qq.calls, 0);
-      blocked = true;
-      await expectLater(
-        resolve(),
-        throwsA(
-          isA<OnlineException>().having(
-            (error) => error.kind,
-            'kind',
-            OnlineErrorKind.rateLimited,
-          ),
-        ),
-      );
-      expect(fetched, hasLength(2));
-      expect(qq.calls, 0);
+      expect((await resolve(backup: 'qq')).sourceId, 'qq');
+      expect(qq.calls, 1);
+      expect(fetched, hasLength(1));
+      expect(opened, isEmpty);
     },
   );
+
+  test('script API limits stop even with an explicit QQ backup', () async {
+    final id = await enable();
+    blocked = true;
+    await expectLater(
+      registry.resolve(
+        track,
+        OnlineQuality.standard,
+        preferredSourceId: id,
+        fallbackSourceId: 'qq',
+      ),
+      throwsA(
+        isA<OnlineException>().having(
+          (error) => error.kind,
+          'kind',
+          OnlineErrorKind.rateLimited,
+        ),
+      ),
+    );
+    expect(fetched, hasLength(1));
+    expect(opened, isEmpty);
+    expect(qq.calls, 0);
+  });
 
   test('a failed replacement keeps playback and a valid replacement is ready immediately', () async {
     final id = await enable();
@@ -971,7 +985,10 @@ void main() {
         open: (uri, headers, scope) async {
           scope.check();
           expect(headers['range'], 'bytes=0-');
-          expect(headers.keys, unorderedEquals(['accept', 'range', 'user-agent']));
+          expect(
+            headers.keys,
+            unorderedEquals(['accept', 'range', 'user-agent']),
+          );
           expect(headers['user-agent'], contains('Mobile Safari'));
           calls.add(uri);
           final reader = _Read();

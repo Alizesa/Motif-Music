@@ -20,6 +20,7 @@ import 'lx_backend_selection.dart';
 import 'lx_platform_catalog.dart';
 import 'lx_playback_source.dart';
 import 'lx_request_error.dart';
+import 'lx_selection_failure.dart';
 import 'lx_source_store.dart';
 
 typedef LxRun = Future<Map<String, Object?>> Function(
@@ -106,7 +107,7 @@ final class LxAddressResolver {
   }) async {
     final tiers = lxQualityCandidates(
       quality,
-      allowQualityFallback: allowQualityFallback,
+      allowQualityFallback: playback && allowQualityFallback,
     );
     if (!tiers.any(source.qualities.contains)) {
       throw const OnlineException(OnlineErrorKind.unsupportedQuality);
@@ -142,288 +143,321 @@ final class LxAddressResolver {
         prepared.mediaMid,
         prepared.durationMs,
       );
-      OnlineException? firstFailure;
-      OnlineException? mediaFailure;
+      OnlineException? firstDownloadFailure;
+      final failures = LxSelectionFailures();
       for (final platform
           in onlyPlatform == null ? LxPlatform.values : [onlyPlatform]) {
-        final supported = tiers
-            .where((q) => source.supports(platform, q))
-            .toSet();
+        final supported = tiers.where((q) => source.supports(platform, q));
         if (supported.isEmpty) continue;
-        final OnlineQuality actual;
-        scope.check();
-        late final String key;
-        var requesting = false;
-        try {
-          Map<String, Object?>? music;
-          if (platform == LxPlatform.tx) {
-            // LX permits 128k on sparse QQ rows without size hints.
-            final tier = supported
-                .where(
-                  (q) =>
-                      !allowQualityFallback ||
-                      q == OnlineQuality.standard ||
-                      (prepared.qualitySizes[q] ?? 0) > 0,
-                )
-                .firstOrNull;
-            if (tier == null) {
-              firstFailure ??= const OnlineException(
-                OnlineErrorKind.unsupportedQuality,
-              );
-              continue;
-            }
-            actual = tier;
-            music = lxQqMusicInfo(prepared);
-          } else {
-            trace?.record(DiagnosticEvent.lxPlatformMatch, {
-              DiagnosticField.platform: platform,
-              DiagnosticField.state: DiagnosticResult.started,
-            });
-            final LxPlatformMatch match;
-            try {
-              match = await catalog.match(
-                platform,
-                prepared,
-                quality,
-                scope,
-                allowQualityFallback: allowQualityFallback,
-                refreshMiss: manualRetry,
-                supportedQualities: supported,
-                selection: backends.catalog,
-              );
-            } on OnlineException catch (error) {
+        // LX permits 128k on sparse QQ rows without size hints. A tier that
+        // cannot be requested isn't an additional failed media candidate.
+        final available =
+            platform == LxPlatform.tx && playback && allowQualityFallback
+            ? supported.where(
+                (q) =>
+                    q == OnlineQuality.standard ||
+                    (prepared.qualitySizes[q] ?? 0) > 0,
+              )
+            : supported;
+        if (available.isEmpty) {
+          failures.record(
+            const OnlineException(OnlineErrorKind.unsupportedQuality),
+            source: DiagnosticSource.lx,
+          );
+          continue;
+        }
+        // A catalog tier is provisional until its media passes validation.
+        // Playback may descend within this script/platform; downloads supply
+        // exactly one tier and never enter a lower-quality request.
+        for (final actual in available) {
+          scope.check();
+          late final String key;
+          var requesting = false;
+          try {
+            Map<String, Object?>? music;
+            if (platform == LxPlatform.tx) {
+              music = lxQqMusicInfo(prepared);
+            } else {
               trace?.record(DiagnosticEvent.lxPlatformMatch, {
                 DiagnosticField.platform: platform,
-                DiagnosticField.state: DiagnosticResult.failed,
+                DiagnosticField.quality: actual,
+                DiagnosticField.state: DiagnosticResult.started,
+              });
+              final LxPlatformMatch match;
+              try {
+                match = await catalog.match(
+                  platform,
+                  prepared,
+                  actual,
+                  scope,
+                  playback: playback,
+                  refreshMiss: manualRetry,
+                  selection: backends.catalog,
+                );
+              } on OnlineException catch (error) {
+                trace?.record(DiagnosticEvent.lxPlatformMatch, {
+                  DiagnosticField.platform: platform,
+                  DiagnosticField.quality: actual,
+                  DiagnosticField.state: DiagnosticResult.failed,
+                  ...diagnosticFailure(error),
+                });
+                // Retain the exact-tier download behavior. During playback a
+                // bad page is scoped to this platform by the catalog.
+                if (!playback &&
+                    error.kind == OnlineErrorKind.malformedResponse) {
+                  break;
+                }
+                rethrow;
+              }
+              scope.check();
+              music = match.music;
+              trace?.record(DiagnosticEvent.lxPlatformMatch, {
+                DiagnosticField.platform: platform,
+                DiagnosticField.quality: actual,
+                DiagnosticField.reason: match.reason,
+                DiagnosticField.cached: match.cached,
+                DiagnosticField.state:
+                    match.reason == LxMatchReason.insufficientMetadata
+                    ? DiagnosticResult.skipped
+                    : music == null
+                    ? DiagnosticResult.mismatched
+                    : DiagnosticResult.succeeded,
+              });
+              if (music == null) {
+                if (playback) {
+                  failures.record(
+                    OnlineException(
+                      match.reason == LxMatchReason.missingQuality
+                          ? OnlineErrorKind.unsupportedQuality
+                          : OnlineErrorKind.unavailable,
+                    ),
+                    source: DiagnosticSource.lx,
+                  );
+                }
+                if (match.reason != LxMatchReason.missingQuality) break;
+                continue;
+              }
+            }
+            // A fallback shares the cache and cooldown of its actual tier.
+            key = cache == null
+                ? ''
+                : _cacheKey(prepared, platform, music, actual);
+            void recordCooldown(OnlineException error) {
+              trace?.record(DiagnosticEvent.lxCooldown, {
+                DiagnosticField.platform: platform,
+                DiagnosticField.quality: actual,
                 ...diagnosticFailure(error),
               });
-              // An unreadable catalog isn't a script/runtime failure. Skip this
-              // catalog only; cancellation, policy and cooldowns still stop.
-              if (error.kind == OnlineErrorKind.malformedResponse) {
-                continue;
-              }
-              rethrow;
             }
-            scope.check();
-            music = match.music;
-            trace?.record(DiagnosticEvent.lxPlatformMatch, {
-              DiagnosticField.platform: platform,
-              DiagnosticField.reason: match.reason,
-              DiagnosticField.cached: match.cached,
-              DiagnosticField.state:
-                  match.reason == LxMatchReason.insufficientMetadata
-                  ? DiagnosticResult.skipped
-                  : music == null
-                  ? DiagnosticResult.mismatched
-                  : DiagnosticResult.succeeded,
-            });
-            if (music == null) continue;
-            actual = match.quality!;
-          }
-          // A fallback shares the cache and cooldown of its actual tier.
-          key = cache == null
-              ? ''
-              : _cacheKey(prepared, platform, music, actual);
-          void recordCooldown(OnlineException error) {
-            trace?.record(DiagnosticEvent.lxCooldown, {
-              DiagnosticField.platform: platform,
-              DiagnosticField.quality: actual,
-              ...diagnosticFailure(error),
-            });
-          }
 
-          void checkCandidate(String? binding, Uri url) {
-            backends.checkProbe(url);
-            try {
-              cache?.candidate(
-                binding,
-                url,
-                actual,
-                durationScope: durationScope,
-              );
-            } on OnlineException catch (error) {
-              recordCooldown(error);
-              rethrow;
-            }
-          }
-
-          Uri? cached;
-          if (cache != null) {
-            try {
-              cached = await scope.until(
-                cache.lookup(key, actual, manualRetry: manualRetry),
-              );
-            } on OnlineException catch (error) {
-              recordCooldown(error);
-              rethrow;
-            }
-          }
-          while (true) {
-            final Uri uri;
-            scope.check();
-            if (cached != null) {
-              backends.check(cached);
-              uri = cached;
-            } else {
-              // Check the digest immediately before executing. A catalog miss,
-              // cooldown or verified URL hit needs no script bytes at all.
-              final LxScriptDocument document;
+            void checkCandidate(String? binding, Uri url) {
               try {
-                document = await scope.until(script);
-              } on FileSystemException {
-                throw const OnlineException(OnlineErrorKind.scriptFailed);
-              } on FormatException {
-                throw const OnlineException(OnlineErrorKind.scriptFailed);
+                backends.checkProbe(url);
+                cache?.candidate(
+                  binding,
+                  url,
+                  actual,
+                  durationScope: durationScope,
+                );
+              } on OnlineException catch (error) {
+                recordCooldown(error);
+                rethrow;
               }
-              scope.check();
-              uri = await _scriptAddress(
-                document,
-                platform,
-                music,
-                actual,
-                scope,
-                trace,
-                onDispatch: () => requesting = true,
-                preloadBudget: preloadBudget,
-                backends: backends,
-              );
-            }
-            requesting = false;
-            checkCandidate(key, uri);
-            scope.check();
-            var destination = uri;
-            var alreadyCooled = false;
-            void redirect(Uri next) {
-              destination = next;
-              alreadyCooled = true;
-              checkCandidate(null, next);
-              alreadyCooled = false;
             }
 
-            try {
-              final result = await accept(
-                (
-                  uri: uri,
-                  cached: cached != null,
-                  durationMs: prepared.durationMs,
-                  quality: actual,
-                  onRedirect: cache == null ? null : redirect,
-                ),
-                scope,
-                platform,
-              );
-              deadline.cancel();
-              if (cache != null && !scope.cancelled) {
-                // accept publishes in memory synchronously. Disk persistence
-                // is serialized by the cache and may finish after playback.
-                unawaited(
-                  cache.accept(
-                    key,
-                    uri,
-                    actual,
-                    durationScope: durationScope,
-                    resolvedUrl: destination,
-                  ),
+            Uri? cached;
+            if (cache != null) {
+              try {
+                cached = await scope.until(
+                  cache.lookup(key, actual, manualRetry: manualRetry),
                 );
+              } on OnlineException catch (error) {
+                recordCooldown(error);
+                rethrow;
               }
-              return result;
-            } on OnlineException catch (error) {
+            }
+            while (true) {
+              final Uri uri;
               scope.check();
-              final inconclusive =
-                  error is LxPreloadLimit ||
-                  error is LxInconclusiveRange ||
-                  error.kind == OnlineErrorKind.transport ||
-                  (error is LxAudioCheckFailure && !error.provesBadMedia);
-              if (inconclusive &&
-                  !alreadyCooled &&
-                  canTryNextSource(error) &&
-                  !(error is LxRequestException && error.isTlsFailure)) {
-                backends.failedProbe(destination, error);
-              }
-              if (cache != null &&
-                  !inconclusive &&
-                  !alreadyCooled &&
-                  !cache.superseded(key, uri)) {
-                // A relay may choose a different destination on its next GET.
-                final failedKey = destination == uri ? key : null;
-                if (preloadBudget != null &&
-                    cached != null &&
-                    error is LxExpiredMediaAddress) {
-                  // Expiry invalidates the cached address, not a fresh script
-                  // result. Leave the foreground free to resolve without a
-                  // source cooldown; preloads never refresh.
-                  unawaited(cache.discard(destination));
-                  if (destination != uri) {
-                    unawaited(cache.discardBinding(key, uri));
-                  }
-                } else if (error is LxAudioCheckFailure &&
-                    error.issue == LxAudioCheckIssue.wrongDuration) {
-                  // A previously verified binding may now deliver a clip.
-                  // Keep rejecting that URL for this recording, but leave
-                  // the script free to return a new one in the foreground.
-                  unawaited(
-                    cache.rejectDuration(
-                      cached == null ? failedKey : null,
-                      destination,
-                      durationScope,
-                      error,
-                    ),
-                  );
-                  if (cached != null) {
-                    unawaited(cache.discardBinding(key, uri));
-                  }
-                } else {
-                  // The same representation can still satisfy another tier.
-                  final onlyQuality =
-                      error.kind == OnlineErrorKind.unsupportedQuality
-                      ? actual
-                      : null;
-                  if (_coolDown(error)) {
-                    cache.fail(failedKey, error, destination, onlyQuality);
-                  }
-                  unawaited(cache.discard(destination, onlyQuality));
+              if (cached != null) {
+                backends.check(cached);
+                uri = cached;
+              } else {
+                // Check the digest immediately before executing. A catalog miss,
+                // cooldown or verified URL hit needs no script bytes at all.
+                final LxScriptDocument document;
+                try {
+                  document = await scope.until(script);
+                } on FileSystemException {
+                  throw const OnlineException(OnlineErrorKind.scriptFailed);
+                } on FormatException {
+                  throw const OnlineException(OnlineErrorKind.scriptFailed);
                 }
                 scope.check();
+                uri = await _scriptAddress(
+                  document,
+                  platform,
+                  music,
+                  actual,
+                  scope,
+                  trace,
+                  onDispatch: () => requesting = true,
+                  preloadBudget: preloadBudget,
+                  backends: backends,
+                );
               }
-              // One refresh across the foreground order, within the original
-              // deadline. Fresh URLs, downloads and preloads never retry.
-              if (canRefresh &&
-                  cached != null &&
-                  cache != null &&
-                  !cache.superseded(key, uri) &&
-                  (error is LxExpiredMediaAddress ||
-                      error is LxMediaServerFailure ||
-                      error is LxAudioCheckFailure &&
-                          error.issue == LxAudioCheckIssue.wrongDuration) &&
-                  backends.takeCachedRefresh()) {
-                // Forget this binding before checking the replacement. A 5xx
-                // is deduplicated only for this selection, without a cooldown.
-                unawaited(cache.discardBinding(key, uri));
-                cached = null;
-                continue;
+              requesting = false;
+              var destination = uri;
+              var alreadyCooled = false;
+              void redirect(Uri next) {
+                destination = next;
+                alreadyCooled = true;
+                checkCandidate(null, next);
+                alreadyCooled = false;
               }
-              if (onlyPlatform != null || !canTryNextSource(error)) rethrow;
-              if (error is LxAudioCheckFailure || mediaFailure == null) {
-                mediaFailure = error;
+
+              try {
+                // A peer may already have rejected the cached URL. Treat that
+                // cooldown exactly like a rejected probe so this binding can
+                // refresh, without reopening the known bad representation.
+                alreadyCooled = true;
+                // Do not bind a peer's cooldown to a speculative lookup. The
+                // foreground may get a new address from this same script.
+                checkCandidate(preloadBudget == null ? key : null, uri);
+                alreadyCooled = false;
+                scope.check();
+                final result = await accept(
+                  (
+                    uri: uri,
+                    cached: cached != null,
+                    durationMs: prepared.durationMs,
+                    quality: actual,
+                    onRedirect: cache == null ? null : redirect,
+                  ),
+                  scope,
+                  platform,
+                );
+                deadline.cancel();
+                if (cache != null && !scope.cancelled) {
+                  // accept publishes in memory synchronously. Disk persistence
+                  // is serialized by the cache and may finish after playback.
+                  unawaited(
+                    cache.accept(
+                      key,
+                      uri,
+                      actual,
+                      durationScope: durationScope,
+                      resolvedUrl: destination,
+                    ),
+                  );
+                }
+                return result;
+              } on OnlineException catch (error) {
+                scope.check();
+                if (cache == null ||
+                    !canTryNextSource(error) ||
+                    error.kind == OnlineErrorKind.scriptFailed) {
+                  rethrow;
+                }
+                // Keep evidence even if the replacement lookup itself fails.
+                failures.record(error, source: DiagnosticSource.lx);
+                final inconclusive =
+                    error is LxInconclusiveRange ||
+                    error.kind == OnlineErrorKind.transport ||
+                    error is LxAudioCheckFailure && !error.provesBadMedia;
+                if (inconclusive) {
+                  if (!alreadyCooled &&
+                      !(error is LxRequestException && error.isTlsFailure)) {
+                    backends.failedProbe(destination, error);
+                  }
+                } else if (!alreadyCooled && !cache.superseded(key, uri)) {
+                  // A relay can choose another destination on its next GET.
+                  final failedKey = destination == uri ? key : null;
+                  if (error is LxAudioCheckFailure &&
+                      error.issue == LxAudioCheckIssue.wrongDuration) {
+                    // A clip is bad for this recording across all tiers. A
+                    // speculative or cached result must not prevent the next
+                    // foreground lookup from obtaining a different URL.
+                    unawaited(
+                      cache.rejectDuration(
+                        cached == null && preloadBudget == null
+                            ? failedKey
+                            : null,
+                        destination,
+                        durationScope,
+                        error,
+                      ),
+                    );
+                  } else if (preloadBudget != null &&
+                      cached != null &&
+                      error is LxExpiredMediaAddress) {
+                    unawaited(cache.discard(destination));
+                  } else {
+                    // The same representation can still satisfy another tier.
+                    final onlyQuality =
+                        error.kind == OnlineErrorKind.unsupportedQuality
+                        ? actual
+                        : null;
+                    if (_coolDown(error)) {
+                      cache.fail(failedKey, error, destination, onlyQuality);
+                    }
+                    unawaited(cache.discard(destination, onlyQuality));
+                  }
+                }
+                // A preloaded or peer-cooled binding can be discarded without
+                // spending the one foreground refresh. Retain the URL cooldown.
+                if (cached != null && !cache.superseded(key, uri)) {
+                  final refresh =
+                      canRefresh &&
+                      (!inconclusive || error is LxMediaServerFailure) &&
+                      backends.takeCachedRefresh();
+                  if (refresh || !inconclusive) {
+                    unawaited(
+                      cache.discardBinding(
+                        key,
+                        uri,
+                        releaseSourceFailure: true,
+                      ),
+                    );
+                  }
+                  if (refresh) {
+                    cached = null;
+                    continue;
+                  }
+                }
+                break;
               }
+            }
+          } on OnlineException catch (caught) {
+            scope.check();
+            if (!playback) {
+              if (onlyPlatform != null ||
+                  caught.kind == OnlineErrorKind.scriptFailed ||
+                  !canTryNextSource(caught)) {
+                rethrow;
+              }
+              firstDownloadFailure ??= caught;
+              continue;
+            }
+            final error = lxPlaybackCandidateFailure(caught);
+            if (!canTryNextSource(error)) throw error;
+            if (requesting && _coolDown(error)) cache?.fail(key, error);
+            failures.record(error, source: DiagnosticSource.lx);
+            if (error.kind == OnlineErrorKind.scriptFailed) {
+              throw failures.finish();
+            }
+            // Don't spend the next script's deadline repeating a stalled
+            // action or querying the same refused catalog for a lower tier.
+            if (error is LxPlatformCatalogFailure ||
+                error is LxRequestException &&
+                    error.reason == LxRequestFailure.scriptTimeout) {
               break;
             }
           }
-        } on OnlineException catch (error) {
-          scope.check();
-          if (requesting && _coolDown(error)) cache?.fail(key, error);
-          // Initialization failures can advance to another script only.
-          if (onlyPlatform != null ||
-              error.kind == OnlineErrorKind.scriptFailed ||
-              !canTryNextSource(error)) {
-            rethrow;
-          }
-          firstFailure ??= error;
-          continue;
         }
       }
-      throw mediaFailure ??
-          firstFailure ??
+      if (playback) throw failures.finish();
+      throw firstDownloadFailure ??
           const OnlineException(OnlineErrorKind.unavailable);
     } on PcmCancelled {
       work.check();
@@ -502,6 +536,7 @@ final class LxAddressResolver {
     final broker = _LxRequestBroker(fetch, trace, preloadBudget, backends);
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
+      DiagnosticField.quality: quality,
       DiagnosticField.state: DiagnosticResult.started,
     });
     final Map<String, Object?> result;
@@ -529,6 +564,7 @@ final class LxAddressResolver {
         work.check();
       } on PcmCancelled {
         work.check();
+        if (broker.terminal case final failure?) throw failure;
         if (!timedOut) rethrow;
         throw const LxRequestException(LxRequestFailure.scriptTimeout);
       } on OnlineException catch (error) {
@@ -543,6 +579,7 @@ final class LxAddressResolver {
       final failure = broker.terminal ?? error;
       trace?.record(DiagnosticEvent.lxScript, {
         DiagnosticField.platform: platform,
+        DiagnosticField.quality: quality,
         DiagnosticField.state: DiagnosticResult.failed,
         ...diagnosticFailure(failure),
       });
@@ -556,14 +593,17 @@ final class LxAddressResolver {
     work.check();
     final uri = checkedLxUrl(result['url'], allowPublicIp: true);
     final refusal = uri == null ? null : backends.refusal(uri);
+    final rejected =
+        result['error'] == 'rateLimited' || result['error'] == 'cancelled';
     trace?.record(DiagnosticEvent.lxScript, {
       DiagnosticField.platform: platform,
+      DiagnosticField.quality: quality,
       if (broker.terminal case final error?) ...diagnosticFailure(error),
       if (refusal != null) ...diagnosticFailure(refusal),
-      if (uri == null && broker.terminal == null)
+      if ((uri == null || rejected) && broker.terminal == null)
         DiagnosticField.reason: _scriptFailure(result['error']),
       DiagnosticField.state:
-          uri == null || refusal != null || broker.terminal != null
+          uri == null || refusal != null || broker.terminal != null || rejected
           ? DiagnosticResult.failed
           : DiagnosticResult.succeeded,
     });
